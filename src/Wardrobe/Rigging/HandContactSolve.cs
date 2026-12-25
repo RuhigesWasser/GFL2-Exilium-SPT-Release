@@ -264,6 +264,16 @@ namespace Gfl2.Destroyer
             }
             bool followsClip=s==0 && supportAway && valid;
             if(followsClip)factor=1-Mathf.InverseLerp(.012f,.100f,supportTravel);
+            // LOOK moves the wrist before the generic release threshold.
+            // Fade the grip from actual travel, including the return stroke.
+            bool b25Look=s==0 && b25Surface>=0 && valid && attached && art==null &&
+                frame.Column && !frame.Paired && motion==SignatureAction.Inspect &&
+                !interacting && !watchingGesture && lastGestureBlend<.001f && !player.IsInventoryOpened &&
+                player.HandsController is EFT.Player.FirearmController rifle &&
+                rifle.CurrentOperation is EFT.Player.FirearmController.UtilityOperation look &&
+                look._utilityOperationType==EFT.Player.FirearmController.UtilityOperation.EUtilityType.ExamineWeapon;
+            if(b25Look && wristKnown)
+                factor=1-Mathf.InverseLerp(.003f,.078f,awayDistance);
             // A top-carry animation and an underslung display can have
             // opposite wrist normals. Share that turn over the free
             // approach instead of flipping the palm on the last two frames.
@@ -353,7 +363,7 @@ namespace Gfl2.Destroyer
                 w>.995f && factor>.995f;
             bool cacheable=(settled || aligned) && w>.9999f && factor>.9999f &&
                 (art!=null || sections[i]==null || !sections[i].Moving);
-            if(!FromContactPose(s,frame,art) && !RestoreRestingPose(s,frame,art,cacheable))
+            if(!FromContactPose(s,frame,art,b25Look) && !RestoreRestingPose(s,frame,art,cacheable))
             {
                 bool measuredContact=s==0?PlaceOffsetHand(frame,art):PlacePrimaryHand(frame,art);
                 if(!measuredContact)FitContact(s,frame);

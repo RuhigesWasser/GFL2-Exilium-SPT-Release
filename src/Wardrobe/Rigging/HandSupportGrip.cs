@@ -471,19 +471,44 @@ namespace Gfl2.Destroyer
         }
 
         private int handleKey;
+        private int b25Surface=-1;
         private void TrackSupportGeometry(Transform root)
         {
             int key=0;
-            foreach(var part in surfaces)
+            b25Surface=-1;
+            for(int i=0;i<surfaces.Count;i++)
             {
+                var part=surfaces[i];
                 if(!part || !part.enabled || !part.gameObject.activeInHierarchy || !SupportBranch(part.transform,root))continue;
                 key=unchecked(key*31+part.GetInstanceID());
+                if(part.name.StartsWith("foregrip_all_zenit_b25u_rk_1_LOD",StringComparison.OrdinalIgnoreCase))
+                    b25Surface=i;
             }
             if(key==handleKey)return;
             handleKey=key;
             retainedSurface[0]=null;sections[0]=null;chosen[0]=-1;preparedGrip[0]=default;
             consecutive[0]=0;nativeLocal[0]=default;
             haveShape[0]=false;settledPose[0]=default;neutralContact[0]=default;
+        }
+
+        // RK-1 on B-25U combines the rail adapter and the 45-degree handle
+        // in one mesh. Both EFT hand poses wrap the shaft 65 mm from the
+        // mount origin. Use the attachment root since the LOD origins differ.
+        private static Vector3 B25Seat(Matrix4x4 mount,ref Matrix4x4 rig,out Vector3 right,out Vector3 up,out Vector3 front)
+        {
+            var center=mount.MultiplyPoint3x4(new Vector3(.05110f,.04082f,-.00340f));
+            up=mount.MultiplyVector(new Vector3(-1,-1,0)).normalized;
+            right=Vector3.Cross(up,Vector3.down).normalized;
+            front=Vector3.Cross(right,up).normalized;
+            // NativeHandSection reads columns in (x,-y,z). Rotate its
+            // triangle samples into the very same frame as the hand.
+            var align=Matrix4x4.identity;
+            align.SetRow(0,right);
+            align.SetRow(1,-front);
+            align.SetRow(2,up);
+            rig=align*rig;
+            var point=align.MultiplyPoint3x4(center);
+            return new Vector3(point.x,point.z,-point.y);
         }
 
         private bool FindSupportGeometry(Matrix4x4 rig,Vector3 hand,out int found,out Vector3 center,out Vector3 extent)

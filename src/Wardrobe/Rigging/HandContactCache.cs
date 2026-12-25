@@ -34,6 +34,8 @@ namespace Gfl2.Destroyer
             internal CommanderView Display;
             internal HandSurface Section;
             internal Vector3 Wrist;
+            internal Vector3 WristFromDriver;
+            internal Quaternion BasisFromDriver;
             internal bool WaitForTrigger;
         }
         private readonly RestContact[] neutralContact=new RestContact[2];
@@ -41,7 +43,7 @@ namespace Gfl2.Destroyer
         private readonly Quaternion[] sourceReference=new Quaternion[Total];
         private readonly Quaternion[] beforeContact=new Quaternion[Total];
 
-        private bool FromContactPose(int s,HandSurface f,CommanderView display)
+        private bool FromContactPose(int s,HandSurface f,CommanderView display,bool b25Look)
         {
             int side=s==0?0:1;
             ref var sample=ref neutralContact[side];
@@ -83,8 +85,16 @@ namespace Gfl2.Destroyer
                 if(!spawning)sample.WaitForTrigger=false;
             }
             var basis=Quaternion.LookRotation(f.Axis,f.Across);
-            p[s+Wrist]=f.Center+basis*sample.Wrist;
-            if(profile!=null && !(s==0 && f.OffsetLoop && f.Overhand && measuredHandle))
+            if(b25Look)
+            {
+                // Transport the fitted glove with the animated wrist. Holding
+                // it in rail space here would discard the start of the arc.
+                var source=driver[Wrist];
+                basis=source.rotation*sample.BasisFromDriver;
+                p[Wrist]=source.position+source.rotation*sample.WristFromDriver;
+            }
+            else p[s+Wrist]=f.Center+basis*sample.Wrist;
+            if(!b25Look && profile!=null && !(s==0 && f.OffsetLoop && f.Overhand && measuredHandle))
             {
                 // A native presentation is depth-compressed by the camera.
                 // Turning it during inspection changes the apparent span,
@@ -136,9 +146,17 @@ namespace Gfl2.Destroyer
                 (driver[SideCount+Wrist].position-references[1].position).sqrMagnitude<.000016f &&
                 (display!=null || consecutive[side]>=1);
             if(!joined && (neutralTime<.12f || steadyMarker[side]<2 || motion!=SignatureAction.Idle || changeMix>.001f))return;
-            var inv=Quaternion.Inverse(Quaternion.LookRotation(f.Axis,f.Across));
+            var basis=Quaternion.LookRotation(f.Axis,f.Across);
+            var inv=Quaternion.Inverse(basis);
             neutralContact[side]=new RestContact{Display=display,Body=shell,Native=profile,Section=f,Wrist=inv*(p[s+Wrist]-f.Center),
                 WaitForTrigger=joined && side==1 && HasPrimaryProfile(f,display,out _)};
+            if(s==0 && b25Surface>=0 && display==null && f.Column)
+            {
+                var source=driver[Wrist];
+                var local=Quaternion.Inverse(source.rotation);
+                neutralContact[0].WristFromDriver=local*(p[Wrist]-source.position);
+                neutralContact[0].BasisFromDriver=local*basis;
+            }
             for(int k=s+Wrist;k<s+SideCount;k++)
             {
                 sourceReference[k]=beforeContact[k];

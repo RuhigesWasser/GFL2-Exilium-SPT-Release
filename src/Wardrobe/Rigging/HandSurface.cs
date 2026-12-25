@@ -450,8 +450,17 @@ namespace Gfl2.Destroyer
             }
             int selectedHandle=-1;
             Vector3 hit=default,span=default;
-            bool handle=left && !pair && !over && FindSupportGeometry(toRig,center,out selectedHandle,out hit,out span);
-            if(handle)
+            bool canted=left && !pair && b25Surface>=0;
+            bool handle=canted || left && !pair && !over && FindSupportGeometry(toRig,center,out selectedHandle,out hit,out span);
+            if(canted)
+            {
+                if(!ActiveB25(root))return false;
+                best=b25Surface;vertical=true;over=false;
+                var mount=toRig*surfaces[best].transform.parent.localToWorldMatrix;
+                pick=B25Seat(mount,ref toRig,out right,out up,out front);
+                ext=new Vector3(.01874f,.0331f,.01874f);
+            }
+            else if(handle)
             {
                 best=selectedHandle;pick=hit;ext=span;vertical=true;
             }
@@ -529,7 +538,7 @@ namespace Gfl2.Destroyer
             nativeLocal[index]=basis;
             nativePivots[index]=pivot;
             result=FromNative(basis,pivot);
-            bool usable=result.Horizontal<.0368f && (offsetLoop || Mathf.Abs(basis.Center.x)<.029f) &&
+            bool usable=result.Horizontal<.0368f && (canted || offsetLoop || Mathf.Abs(basis.Center.x)<.029f) &&
                 (result.Center-root.position).sqrMagnitude<1.35f*1.35f;
             bool commit=capture && consecutive[index]>=4 && usable;
             if(pair)
@@ -545,10 +554,13 @@ namespace Gfl2.Destroyer
             var sample=pick;
             if(handle && (supportApproach || candidate.Section?.DuringDraw==true))
             {
-                var mesh=surfaces[best];
-                var centre=(toRig*mesh.transform.localToWorldMatrix).MultiplyPoint3x4(mesh.localBounds.center);
-                sample.y=centre.z;
-                samplingFrame.Center+=samplingFrame.Axis*(sample.y-pick.y);
+                if(!canted)
+                {
+                    var mesh=surfaces[best];
+                    var centre=(toRig*mesh.transform.localToWorldMatrix).MultiplyPoint3x4(mesh.localBounds.center);
+                    sample.y=centre.z;
+                    samplingFrame.Center+=samplingFrame.Axis*(sample.y-pick.y);
+                }
                 if(supportApproach){drawing=true;arriving=true;}
             }
             bool matches=candidate.Same(surfaces[best],outerShell,pivot,samplingFrame);
@@ -591,6 +603,13 @@ namespace Gfl2.Destroyer
             }
             return true;
         }
+        private bool ActiveB25(Transform root)
+        {
+            if(!root || b25Surface<0 || b25Surface>=surfaces.Count)return false;
+            var part=surfaces[b25Surface];
+            return part && part.enabled && part.gameObject.activeInHierarchy && part.transform.IsChildOf(root);
+        }
+
         private void RefreshContact()
         {
             if(!player)return;
@@ -598,10 +617,12 @@ namespace Gfl2.Destroyer
             var root=hands?.WeaponRoot;
             if(drawGeometry!=null && (Time.unscaledTime-drawGeometry.TimeStarted>2.4f || neutralTime>.18f))
                 drawGeometry=null;
-            if(referenceFrame==root && ReferenceEquals(item,hands?.Item) && Time.unscaledTime<scan)return;
+            // The same weapon can lose the adapter or switch LOD mid-scan.
+            if(referenceFrame==root && ReferenceEquals(item,hands?.Item) && Time.unscaledTime<scan &&
+               (b25Surface<0 || ActiveB25(root)))return;
             if(referenceFrame!=root || !ReferenceEquals(item,hands?.Item))
             {
-                handleKey=0;drawGeometry=null;drawArrival=priorDrawArrival=1;drawGripSeated=false;
+                handleKey=0;b25Surface=-1;drawGeometry=null;drawArrival=priorDrawArrival=1;drawGripSeated=false;
                 drawSteady=0;approachedGrip=false;drawAnchor=null;
                 neutralTime=0;handoff=0;handoffDelta=Vector3.zero;detailKey=0;
                 supportAway=spanKnown=supportClosing=false;supportReset=supportTravel=0;supportSpan=default;
