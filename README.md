@@ -1,0 +1,78 @@
+# 逃离塔科夫 · 追放 / GFL2 Exilium for SPT
+
+**SPT 4.1.6 Demo** · Windows x64 · Unity Mono · BepInEx 5 · [MITNC-1.1](LICENSE)
+
+[中文](#zh) · [English](#en) · [资产要求 / Assets](docs/assets.md) · [生成数据 / Generated data](docs/generated.md) · [第三方声明 / Notices](THIRD_PARTY.md)
+
+<a id="zh"></a>
+## 中文
+
+本分支提供 SPT 4.1.6 Demo 的模组源码。舰桥、整备室、人形外观、战局渲染、表情语音、护航队伍和服务端逻辑均从源码构建。客户端使用 Mono 和 BepInEx 5。请使用同一版本的客户端和服务端。
+
+**仓库只含源码、空接口、输入清单和使用说明。** 游戏与模组依赖、模型、贴图、动作、着色器、语音、音乐、字体、语言文件以及根据素材生成的数据均需自行准备。完整构建使用获授权且格式匹配的独立文件。只有原始素材、已安装的玩家版或其他版本的资源都不足以完成构建。
+
+### 选择模式
+
+| 模式 | 用途 | 需要准备 |
+| --- | --- | --- |
+| `Check` | 编译七个引用程序集，检查类型及依赖 | 4.1.6 编译环境，无需模组资产 |
+| `Assets` | 核对清单中的文件和部分配置字段 | 三组外部输入，无需游戏或 SDK |
+| `Modules` | 构建六个客户端 DLL 和一个单独的服务端 DLL | 编译环境、28 份生成数据源码、492 项嵌入资源 |
+| `Build` | 生成独立安装目录 | `Modules` 的全部输入及 9,901 份运行时文件 |
+
+`Check` 使用空契约，输出带 `ReferenceAssembly` 标记，无法用于游戏。`Modules` 只编译组件。正常安装应使用 `Build`。请阅读[目录要求](docs/assets.md)和[数据接口](docs/generated.md)，尤其是生成表、骨架与音频索引之间的对应关系。
+
+### 编译环境
+
+- Windows x64、PowerShell 7.2 或以上、.NET 10 SDK，包含 .NET 和 ASP.NET Core 10.0.x 运行时。
+- SPT 4.1.6，配套 EFT 0.16.9.5 build 40743、Unity 2022.3、BepInEx 5.4.23.5。需有 `EscapeFromTarkov_Data/Managed`、`BepInEx/core`、`BepInEx/plugins/spt` 和服务端程序集。
+- 护航行为依赖 BigBrain 1.5.0，编译引用为 `BepInEx/plugins/DrakiaXYZ-BigBrain.dll`。建议配合 Waypoints 1.9.0，导航网格对整张地图生效。EngineFixes 0.33.3 可选。联机时另行配置匹配的 Fika。无需额外安装全局 SAIN。
+
+### 构建与安装
+
+在仓库根目录运行以下命令。按需选择模式，检查代码时只需前两条变量和 `Check` 命令。输出父目录要在源码、游戏、服务端和资产目录之外。每次构建指定一个尚不存在的输出子目录。
+
+```powershell
+$game = Read-Host 'SPT 4.1.6 root'
+$work = Read-Host 'External output parent'
+./Build.ps1 -Mode Check -GameRoot $game -Output "$work/check"
+
+$assets = Read-Host 'External asset root'
+./Build.ps1 -Mode Assets -AssetRoot $assets
+./Build.ps1 -Mode Modules -GameRoot $game -AssetRoot $assets -Output "$work/modules"
+./Build.ps1 -Mode Build -GameRoot $game -AssetRoot $assets -Output "$work/install"
+```
+
+编译脚本默认从 `dotnet --list-sdks` 选择 .NET 10 SDK。可用 `-Compiler` 指定其 Roslyn `csc.dll`。默认从游戏目录的 `SPT_Runtime` 或 `SPT` 查找服务端，也可用 `-ServerRoot` 指向包含 `SPTarkov.Server.Core.dll` 的目录。
+
+请在干净的测试安装上使用同一次完整构建。关闭客户端与服务端，合并输出中的 `BepInEx/` 到客户端根目录，将 `SPT_Runtime/user/mods/ExiliumDemo/` 放入对应服务端的 `user/mods/`。保留许可与第三方声明。脚本不会写入游戏目录或复制玩家配置。先启动服务端，确认模组加载，再启动客户端，检查舰桥、换装、试听和护航出击。
+
+<a id="en"></a>
+## English
+
+This branch builds the **SPT 4.1.6 Demo** for the Mono client and BepInEx 5. It includes the bridge, refit room, character rendering, expressions, audio integration, escort logic and server module.
+
+**Source only.** Supply the game, dependencies and authorized matching data separately. Models, textures, animations, shaders, voices, music, fonts, language files and generated tables are external. Raw art, a player installation or assets from another version alone are insufficient. Read the [asset requirements](docs/assets.md) and [data interfaces](docs/generated.md).
+
+### Requirements and modes
+
+Use Windows x64, PowerShell 7.2+, the .NET 10 SDK and both .NET and ASP.NET Core 10.0.x runtimes. Supply SPT 4.1.6 with EFT 0.16.9.5 build 40743, Unity 2022.3, BepInEx 5.4.23.5, SPT client and server libraries and BigBrain 1.5.0 in `BepInEx/plugins/DrakiaXYZ-BigBrain.dll`. Waypoints 1.9.0 is recommended for map-wide navigation. EngineFixes 0.33.3 is optional. Co-op requires a separate matching Fika setup. Global SAIN is optional.
+
+Run the PowerShell commands above from the source root. Use fresh output directories outside the input trees. Use `-Compiler` to specify an SDK 10 Roslyn `csc.dll` and `-ServerRoot` for a separate directory containing `SPTarkov.Server.Core.dll`. The default server search checks `SPT_Runtime` then `SPT`.
+
+| Mode | Inputs and result |
+| --- | --- |
+| `Check` | Build environment only. Seven reference assemblies use empty contracts and cannot run in the game. |
+| `Assets` | All three external input groups. Checks inventory and selected configuration fields without the game or SDK. |
+| `Modules` | Build environment, 28 generated C# files and 492 embedded resources. Compiles six client modules and one server module. |
+| `Build` | All module inputs and 9,901 runtime files. Produces a separate install tree. |
+
+### Installation
+
+Start with a clean test installation and stop both processes. Merge the output `BepInEx/` directory into the client root. Put `SPT_Runtime/user/mods/ExiliumDemo/` in the server's `user/mods/` directory. Keep the license and third-party notices. Use client and server files from the same build. Start the server first, confirm module loading, then test the bridge, outfits, audio and an escort raid. The build script leaves the game directory and player settings untouched.
+
+## 许可 / License
+
+[MIT + No Capture 1.1](LICENSE) · `LicenseRef-MITNC-1.1`。本许可属于源码可用许可，含使用限制，未经 OSI 认证。第三方组件和外部资产适用各自的条款。
+
+This source-available license contains use restrictions and is not OSI approved. External dependencies and assets retain their own terms.

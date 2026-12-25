@@ -1,0 +1,394 @@
+using System;
+using System.Collections.Generic;
+using EFT;
+using EFT.NextObservedPlayer;
+using UnityEngine;
+using Item = EFT.InventoryLogic.Item;
+
+namespace Gfl2.Destroyer
+{
+    internal sealed partial class OriginalRig
+    {
+        internal int WorldBodyFrame = -1;
+
+        // Read contact in the wardrobe proxy, never the engine's animator.
+        internal bool TryCosmeticPalm(out Vector3 point)
+        {
+            point=Vector3.zero;
+            if (!Alive || limbs==null || limbs.Length<2 || limbs[1]==null) return false;
+            var hand=limbs[1];
+            if (!proxy[hand.End]) return false;
+            point=proxy[hand.End].TransformPoint(hand.SourcePalm);
+            return true;
+        }
+    }
+
+    public sealed partial class DestroyerAppearance
+    {
+        // World views use the bound wardrobe identity, never the commander's
+        // first-person switches. The scene object belongs to the costume, not the pool.
+        private sealed class WorldDoll
+        {
+            internal BodyOwner Owner;
+            internal OriginalRig Rig;
+            internal ObservedPlayerView Remote;
+            internal string Character;
+            internal SignatureBook.Look Look;
+            internal CommanderView View;
+            internal int Revision;
+            internal int Touched;
+            internal bool Visible;
+            internal float KeepUntil;
+        }
+
+        private readonly Dictionary<int, WorldDoll> worldDolls = new Dictionary<int, WorldDoll>();
+        private readonly List<int> worldDollExpired = new List<int>();
+        private readonly List<int> deferredWorldDolls=new List<int>(8);
+        private int worldDollFrame=-1, worldLookRevision;
+        private readonly Plane[] worldDollFrustum = new Plane[6];
+        private readonly Plane[] worldDollOpticFrustum = new Plane[6];
+        private readonly Plane[] worldDollPassFrustum = new Plane[6];
+        private GameWorld worldDollWorld;
+        private WorldDoll worldDollLocal;
+        internal int CommanderWorldViewCount { get; private set; }
+        internal GameObject CommanderWorldLocalRoot => worldDollLocal?.View.Root;
+        internal int CommanderWorldLocalType => worldDollLocal?.View.Type ?? 0;
+        internal int CommanderWorldLocalSkin => worldDollLocal?.Look.skin ?? 0;
+        internal float DollSupportWeight => worldDollLocal?.View.DollSupportWeight ?? -1;
+        internal float DollSupportResidual => worldDollLocal?.View.DollSupportResidual ?? -1;
+
+        // The first rendering camera populates Unity's skinned vertex stream.
+        // Solve once alongside the wardrobe pose before any camera can cache it.
+        private void PoseWorldDoll(int id,OriginalRig rig)
+        {
+            if (worldDolls.Count==0 || !worldDolls.TryGetValue(id,out var d) || d.Rig!=rig ||
+                !d.Visible || d.Touched!=Time.frameCount || !d.View.Root || d.Owner.WasDead ||
+                d.Owner.IsCorpse || d.Character!=d.Owner.BoundCharacterId) return;
+            try
+            {
+                if (!d.View.Current()) return;
+                if (!d.Owner.Own && rig.WorldBodyFrame != Time.frameCount)
+                    PoseLateBody(id,rig,d.View);
+                d.View.PrepareDollArm();
+            }
+            catch (Exception ex)
+            {
+                d.View.ReleaseDollArm();
+                WarnOnce("world-doll-pose:"+ex.GetType().Name,"Doll pose unavailable: "+ex.Message);
+            }
+        }
+
+        // A camera activated after the regular character pass can expose
+        // a new participant. Its wrists must never read an earlier frame.
+        private void PoseLateBody(int id, OriginalRig rig, CommanderView view)
+        {
+            var camera = Camera.current;
+            if (!camera && EFT.CameraControl.CameraManager.Exist)
+                camera = EFT.CameraControl.CameraManager.Instance.Camera;
+            float distance = 0f;
+            if (camera)
+            {
+                float zoom = Mathf.Clamp(60f / Mathf.Max(4f,camera.fieldOfView),1f,12f);
+                distance = (rig.Holder.position - camera.transform.position).sqrMagnitude / (zoom * zoom);
+            }
+            view.ReleaseDollArm();
+            if (bodyPlayers.TryGetValue(id,out var player) && player && !false &&
+                bodyPacks.TryGetValue(id,out var pack) && !pack.IsEnemyPack)
+                rig.CheckSoles(pack.SolePoints);
+            rig.Pose(false,false,distance<=196f,false,distance>784f,distance>484f,
+                distance>196f && distance<=784f,distance);
+            rig.WorldBodyFrame = Time.frameCount;
+            bodyVisibleFrame[id] = Time.frameCount;
+        }
+
+        private void ClearWorldDolls()
+        {
+            foreach (var entry in worldDolls.Values)
+            {
+                entry.View.ReleaseDollArm();
+                entry.View.Dispose();
+            }
+            worldDolls.Clear();
+            worldDollExpired.Clear();
+            deferredWorldDolls.Clear();
+            worldDollFrame=-1;
+            worldDollWorld = null;
+            worldDollLocal = null;
+            CommanderWorldViewCount = 0;
+        }
+
+        private bool IsWorldDollParticipant(BodyOwner owner, Player player, ObservedPlayerView observed, bool local)
+        {
+            if (local || owner.Own) return false;
+            IPlayer actor = player ? (IPlayer)player : observed;
+            if (actor == null || string.IsNullOrEmpty(actor.ProfileId)) return false;
+            // Remote human squad members also have CachedIsFriendly. Require an
+            // escort binding or a known friendly bot, including Fika proxies.
+            return IsEscortActor(actor.ProfileId, owner.Body.Equipment?.Id) ||
+                   (owner.CachedIsFriendly && (actor.IsAI || actors?.KnownAI(actor.ProfileId) == true));
+        }
+
+        private bool WorldDollModel(BodyOwner owner, Player player, ObservedPlayerView remote,
+            out Transform tree, out Transform anchor, out Item item)
+        {
+            tree = anchor = null;
+            item = null;
+            if (player)
+            {
+                var hands = player.HandsController;
+                if (!CommanderView.HasVisuals(hands) || !hands.ControllerGameObject ||
+                    !hands.ControllerGameObject.activeInHierarchy) return false;
+                tree = hands.HandsHierarchy?.Self ?? hands.ControllerGameObject.transform;
+                anchor = hands.WeaponRoot;
+                item = hands.Item;
+            }
+            else if (remote)
+            {
+                var bones = remote.BundleAnimationBones;
+                var hierarchy = bones?._handsHierarchy;
+                tree = hierarchy?.Self ?? bones?._itemInHands?.transform;
+                if (!tree) return false; // Never fall back to a character skeleton as a masking boundary.
+                anchor = hierarchy?.GetTransformOutOfRangeSafe(ECharacterWeaponBones.Weapon_root);
+                ResolveLiveHeldWeaponState(owner.Body, out _, out _, out item);
+            }
+            if (!tree || !tree.gameObject.activeInHierarchy || CommanderCategory.Resolve(item) == 0) return false;
+            if (!anchor || !anchor.IsChildOf(tree)) anchor = tree;
+            return anchor.gameObject.activeInHierarchy;
+        }
+
+        private void ReleaseWorldDollPose(int id)
+        {
+            if (worldDolls.Count!=0 && worldDolls.TryGetValue(id,out var entry))
+                entry.View.ReleaseDollArm();
+        }
+
+        private bool TryDollBounds(int id,out Bounds box)
+        {
+            box=default;
+            if (!bodyRenderers.TryGetValue(id,out var meshes)) return false;
+            for (int i=0;i<meshes.Count;++i)
+            {
+                if (!meshes[i]) continue;
+                box=meshes[i].bounds;
+                // Some wardrobe meshes already include the extended arm and prop.
+                // Only pad small meshes, so a narrow view cannot clip the body
+                // bounds while still exposing a piece of the original model.
+                box.Expand(Vector3.Max(Vector3.zero,Vector3.one*3f-box.size));
+                return true;
+            }
+            return false;
+        }
+
+        private static bool DollInView(Bounds box, Vector3 eye, Plane[] planes)
+        {
+            return (box.center-eye).sqrMagnitude<=12.25f || GeometryUtility.TestPlanesAABB(planes,box);
+        }
+
+        private void UpdateWorldDolls(GameWorld world, Camera main, Player local)
+        {
+            if (!ReferenceEquals(world, worldDollWorld) || !world || !main || catalog == null || wardrobe?.IsOpen == true)
+                ClearWorldDolls();
+            if (!world || !main || catalog == null || wardrobe?.IsOpen == true) return;
+            worldDollWorld = world;
+            worldDollLocal = null;
+            CommanderWorldViewCount = 0;
+            int frame = Time.frameCount;
+            deferredWorldDolls.Clear();
+            worldDollFrame=frame;
+            worldLookRevision=Signatures?.Revision ?? 0;
+            GeometryUtility.CalculateFrustumPlanes(main,worldDollFrustum);
+            var optic=EFT.CameraControl.CameraManager.Instance.OpticCameraManager?.Camera;
+            if (!optic || optic==main || !optic.isActiveAndEnabled || optic.cameraType!=CameraType.Game)
+                optic=null;
+            if (optic) GeometryUtility.CalculateFrustumPlanes(optic,worldDollOpticFrustum);
+            foreach (var pair in originals)
+                UpdateWorldDoll(pair.Key,pair.Value,local,main,worldDollFrustum,optic,true);
+            worldDollExpired.Clear();
+            foreach (var pair in worldDolls)
+                if (pair.Value.Touched != frame) worldDollExpired.Add(pair.Key);
+            foreach (int id in worldDollExpired)
+            {
+                worldDolls[id].View.ReleaseDollArm();
+                worldDolls[id].View.Dispose();
+                worldDolls.Remove(id);
+            }
+        }
+
+        private void UpdateWorldDoll(int id,OriginalRig rig,Player local,Camera primary,Plane[] planes,
+            Camera optic,bool defer)
+        {
+            int frame=Time.frameCount;
+            float now=Time.unscaledTime;
+            if (rig == null || !rig.Alive || !rig.Active || rig.WearsTarkovGear ||
+                !bodies.TryGetValue(id,out var owner) || !owner.Body || owner.Portrait || owner.IsCorpse ||
+                owner.WasDead || string.IsNullOrEmpty(owner.BoundCharacterId)) return;
+            try
+            {
+                var doll = Signatures?.Find(owner.BoundCharacterId);
+                if (doll == null) return;
+                bodyPlayers.TryGetValue(id, out var player);
+                bodyObserved.TryGetValue(id, out var remote);
+                if (!player && !remote) return;
+                IPlayer actor = player ? (IPlayer)player : remote;
+                if (actor.PlayerBody != owner.Body || (actor.HealthController != null && !actor.HealthController.IsAlive) ||
+                    (!string.IsNullOrEmpty(owner.ProfileId) && actor.ProfileId != owner.ProfileId)) return;
+                bool self = player && (player == local || player.IsYourPlayer || player is HideoutPlayer);
+                if (!IsWorldDollParticipant(owner,player,remote,self)) return;
+
+                worldDolls.TryGetValue(id,out var entry);
+                bool visible = true;
+                Camera prepareCamera=primary;
+                if (!self)
+                {
+                    if (!TryDollBounds(id,out var box)) return;
+                    // Do not restore the host at an arbitrary world distance
+                    // while the actor is still visible in a managed view.
+                    visible=DollInView(box,primary.transform.position,planes);
+                    if (!visible && optic && DollInView(box,optic.transform.position,worldDollOpticFrustum))
+                    {
+                        visible=true;
+                        prepareCamera=optic;
+                    }
+                    if (!visible)
+                    {
+                        if (!defer) return;
+                        deferredWorldDolls.Add(id);
+                        if (entry==null || now>=entry.KeepUntil) return;
+                    }
+                }
+
+                if (!WorldDollModel(owner,player,remote,out var tree,out var anchor,out var item))
+                {
+                    ParkDoll(entry,owner,rig,remote,doll.id,frame);
+                    return;
+                }
+                // A replacement firearm must never look like a firing sword.
+            if (doll.type==7 && CommanderCategory.Resolve(item)!=7)
+            {
+                ParkDoll(entry,owner,rig,remote,doll.id,frame);
+                return;
+            }
+            bool replace = entry == null || entry.Owner != owner || entry.Rig != rig || entry.Remote != remote ||
+                    entry.Character != doll.id || !entry.View.Matches(player,tree,anchor,item);
+                SignatureBook.Look look = null;
+                if (!replace && entry.Revision != Signatures.Revision)
+                {
+                    look = Signatures.Read(doll);
+                    replace = !look.Same(entry.Look);
+                    if (!replace) entry.Revision = Signatures.Revision;
+                }
+                if (replace)
+                {
+                    if (!visible) return;
+                    look = look ?? Signatures.Read(doll);
+                    if (!Signatures.Installed(Signatures.Skin(look.skin))) return;
+                    if (entry!=null)
+                    {
+                        entry.View.ReleaseDollArm();
+                        entry.View.Dispose();
+                    }
+                    entry = new WorldDoll {
+                        Owner = owner, Rig = rig, Remote = remote, Character = doll.id, Look = look,
+                        Revision = Signatures.Revision,
+                        View = new CommanderView(player,tree,anchor,item,doll.type,look,false,owner.Body,rig)
+                    };
+                    entry.View.ConfigureDollPose(Signatures.Skin(look.skin).model,Signatures.Skin(doll.skinId)?.model,
+                        !self && (owner.CachedIsFriendly || IsEscortActor(actor.ProfileId,null)));
+                    worldDolls[id] = entry;
+                }
+                entry.Touched = frame;
+                entry.Visible = false;
+                if (!visible) { entry.View.Park(Time.unscaledTimeAsDouble); return; }
+                entry.KeepUntil = now + 1.25f;
+                try { entry.View.Prepare(Signatures,prepareCamera); }
+                catch { entry.View.ReleaseDollArm(); entry.View.Suspend(); throw; }
+                if (!entry.View.Root) { entry.View.ReleaseDollArm(); return; }
+                entry.Visible = true;
+                // Let the upcoming pose pass sample the current skeleton.
+                // A late or additional camera still needs the pose immediately
+                // if the character pass for this frame has already run.
+                if (lastPose==frame) PoseWorldDoll(id,rig);
+                CommanderWorldViewCount++;
+                if (self) worldDollLocal = entry;
+            }
+            catch (Exception error)
+            {
+                WarnOnce("world-look:" + owner.BoundCharacterId + ":" + error.GetType().Name,
+                    "World cosmetic fallback for " + owner.BoundCharacterId + ": " + error.Message);
+            }
+        }
+
+        // An optic can be enabled, reoriented or manually rendered after LateUpdate.
+        // Only revisit eligible party members that neither earlier frustum covered.
+        private void PrepareLateDolls(Camera camera,Vector3 eye)
+        {
+            for (int i=deferredWorldDolls.Count-1;i>=0;--i)
+            {
+                int id=deferredWorldDolls[i];
+                if (!TryDollBounds(id,out var box) || !DollInView(box,eye,worldDollPassFrustum) ||
+                    !originals.TryGetValue(id,out var rig)) continue;
+                deferredWorldDolls.RemoveAt(i);
+                UpdateWorldDoll(id,rig,worldDollWorld.MainPlayer,camera,worldDollPassFrustum,null,false);
+            }
+        }
+
+        private void CollectWorldDolls(Camera camera, List<CommanderView> views)
+        {
+            if (!camera || !worldDollWorld || wardrobe?.IsOpen==true ||
+                !Rendering.EftSceneBridge.IsRaidWorldCamera(camera)) return;
+            // A committed look can arrive between LateUpdate and pre-cull.
+            // Rebuild on a fresh pass, never under a suspended parent's views.
+            bool refit=appearanceDepth==1 && ActiveAppearance.Views.Count==0 &&
+                worldLookRevision!=(Signatures?.Revision ?? 0);
+            if (worldDollFrame!=Time.frameCount || refit)
+            {
+                var main=EFT.CameraControl.CameraManager.Instance.Camera;
+                if (!main || !ReferenceEquals(worldDollWorld,appearanceWorld)) return;
+                UpdateWorldDolls(worldDollWorld,main,worldDollWorld.MainPlayer);
+            }
+            if (worldDolls.Count==0 && deferredWorldDolls.Count==0) return;
+            bool optic=Rendering.EftSceneBridge.IsOpticCamera(camera);
+            Vector3 eye=camera.transform.position;
+            GeometryUtility.CalculateFrustumPlanes(camera,worldDollPassFrustum);
+            if (deferredWorldDolls.Count!=0) PrepareLateDolls(camera,eye);
+            foreach (var pair in worldDolls)
+            {
+                var d = pair.Value;
+                if (!d.Visible || d.Touched != Time.frameCount || !d.View.Root ||
+                    !bodies.TryGetValue(pair.Key,out var owner) || owner != d.Owner || !owner.Body ||
+                    owner.Portrait || owner.WasDead || owner.IsCorpse || owner.BoundCharacterId != d.Character ||
+                    !originals.TryGetValue(pair.Key,out var rig) || rig != d.Rig || !rig.Alive || !rig.Active ||
+                    rig.WearsTarkovGear) continue;
+                try
+                {
+                    bodyPlayers.TryGetValue(pair.Key,out var player);
+                    if (!player && (!d.Remote || !bodyObserved.TryGetValue(pair.Key,out var observed) ||
+                        observed!=d.Remote || observed.PlayerBody!=owner.Body ||
+                        (observed.HealthController!=null && !observed.HealthController.IsAlive))) continue;
+                    if (d==worldDollLocal)
+                    {
+                        if (optic || !IsWorldDollParticipant(owner,player,null,true)) continue;
+                    }
+                    else
+                    {
+                        if (!TryDollBounds(pair.Key,out var box) ||
+                            !DollInView(box,eye,worldDollPassFrustum)) continue;
+                    }
+                    if (d.Revision!=Signatures.Revision)
+                    {
+                        var definition=Signatures.Find(d.Character);
+                        if (definition==null || !d.Look.Same(Signatures.Read(definition))) continue;
+                        d.Revision=Signatures.Revision;
+                    }
+                    if (WorldDollModel(owner,player,d.Remote,out var tree,out var anchor,out var item) &&
+                        d.View.Matches(player,tree,anchor,item)) views.Add(d.View);
+                }
+                catch (Exception error)
+                {
+                    WarnOnce("world-look-camera:" + d.Character + ":" + error.GetType().Name,
+                        "Skipping stale world cosmetic: " + error.Message);
+                }
+            }
+        }
+    }
+}
