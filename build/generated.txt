@@ -1,0 +1,14 @@
+Menu/BridgeWatchProfile.cs
+Wardrobe/Facial/RaidEyeData.g.cs
+Wardrobe/Facial/RaidFaceData.g.cs
+Wardrobe/Facial/RaidFaceDirections.g.cs
+Wardrobe/Facial/RaidLineData.g.cs
+Wardrobe/Facial/RaidVoiceCues.g.cs
+Wardrobe/Rigging/HandCalibration.g.cs
+Wardrobe/Rigging/HandGloveFit.cs
+Wardrobe/Rigging/HandReceiverFit.cs
+Wardrobe/Rigging/HandSupportProfiles.cs
+Wardrobe/Rigging/HandSupportProfiles2.cs
+Wardrobe/Signature/HandSurfaceData.cs
+Wardrobe/Signature/SignatureSectionData.cs
+Wardrobe/Signature/SignatureWindowData.cs

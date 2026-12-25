@@ -1,0 +1,1064 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using SPTarkov.Common.Models.Logging;
+using SPTarkov.DI.Annotations;
+using SPTarkov.Server.Core.DI;
+using SPTarkov.Server.Core.Generators.Bot;
+using SPTarkov.Server.Core.Models.Common;
+using SPTarkov.Server.Core.Models.Eft.Common;
+using SPTarkov.Server.Core.Models.Eft.Common.Tables;
+using SPTarkov.Server.Core.Models.Eft.Profile;
+using SPTarkov.Server.Core.Models.Spt.Bots;
+using SPTarkov.Server.Core.Models.Spt.Tables;
+using SPTarkov.Server.Core.Models.Utils;
+using SPTarkov.Server.Core.Servers;
+using SPTarkov.Server.Core.Services;
+using SPTarkov.Server.Core.Services.Bot;
+using SPTarkov.Server.Core.Services.Commerce;
+using SPTarkov.Server.Core.Utils;
+
+namespace Gfl2.CharacterAppearance.Server
+{
+    public sealed partial class EchelonServerService
+    {
+        public string PrepareRaidEchelon(MongoId session, EchelonPrepareRequest request)
+        {
+            try
+            {
+                var sptProfile = GetRealPlayerProfile(session);
+                var pmc = sptProfile?.CharacterData?.PmcData;
+                if (pmc == null)
+                    return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, error = "profile not ready", members = Array.Empty<EchelonGeneratedMember>() });
+
+                if (request?.slots == null || request.slots.Length == 0)
+                {
+                    activeSessionEscorts.TryRemove(session.ToString(), out _);
+                    return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, members = Array.Empty<EchelonGeneratedMember>() });
+                }
+
+                string playerSide = string.Equals(pmc.Info?.Side, "Bear", StringComparison.OrdinalIgnoreCase) ? "Bear" : "Usec";
+                string botRole = playerSide == "Bear" ? "pmcBEAR" : "pmcUSEC";
+                int playerLevel = Math.Clamp(pmc.Info?.Level ?? 30, 20, 79);
+                string location = string.IsNullOrWhiteSpace(request.location) ? "factory4_day" : request.location;
+
+                var generated = new List<EchelonGeneratedMember>(4);
+                var syncPreviews = new List<EscortPreview>(4);
+                var seenSeats = new HashSet<int>();
+
+                foreach (var slot in request.slots.OrderBy(s => s.seat))
+                {
+                    if (slot == null || slot.seat < 1 || slot.seat > 4 || !seenSeats.Add(slot.seat))
+                        continue;
+                    if (string.IsNullOrWhiteSpace(slot.dollId) || slot.dollId == "$original")
+                        continue;
+
+                    var details = new BotGenerationDetails
+                    {
+                        IsPmc = true,
+                        Role = botRole,
+                        RoleLowercase = botRole.ToLowerInvariant(),
+                        Side = playerSide,
+                        PlayerLevel = playerLevel,
+                        BotLevel = playerLevel,
+                        BotCountToGenerate = 1,
+                        BotDifficulty = "hard",
+                        Location = location,
+                        ClearBotContainerCacheAfterGeneration = true
+                    };
+
+                    BotBase bot = botGenerator.PrepareAndGenerateBot(session, details);
+                    MongoId freshBotId = new MongoId();
+                    int dollAid = 8829100 + slot.seat;
+                    bot.Id = freshBotId;
+                    bot.Aid = dollAid;
+
+                    string displayNick = string.IsNullOrWhiteSpace(slot.nickname) ? ("外勤人形 #" + slot.seat) : slot.nickname.Trim();
+                    if (bot.Info != null)
+                    {
+                        bot.Info.Nickname = displayNick;
+                        bot.Info.MainProfileNickname = pmc.Info?.Nickname ?? "";
+                        bot.Info.Side = playerSide;
+                        bot.Info.Level = playerLevel;
+                        bot.Info.MemberCategory = (SPTarkov.Server.Core.Models.Enums.MemberCategory)2; // EMemberCategory.UniqueId (Black-edge gold crown)
+                        bot.Info.SelectedMemberCategory = (SPTarkov.Server.Core.Models.Enums.MemberCategory)2;
+                    }
+
+                    CustomizeDollInventory(bot, slot, sptProfile!, session, out string[] packItemIds, out bool allowPackSelfUse, out bool resolvedSigWpn);
+
+                    try { botCache.CacheBot(bot); }
+                    catch (Exception ce) { log.Warning($"[GFL2-Echelon] Non-fatal CacheBot warning: {ce.Message}"); }
+
+                    string eqId = bot.Inventory?.Equipment?.ToString() ?? "";
+                    var packIdSet = new HashSet<string>(packItemIds, StringComparer.Ordinal);
+                    string[] initialIds = bot.Inventory?.Items != null
+                        ? bot.Inventory.Items.Select(i => i.Id.ToString()).Where(id => !packIdSet.Contains(id)).Distinct(StringComparer.Ordinal).ToArray()
+                        : Array.Empty<string>();
+
+                    string botJson = jsonUtil.Serialize(bot) ?? "";
+                    if (string.IsNullOrEmpty(botJson))
+                        continue;
+
+                    generated.Add(new EchelonGeneratedMember
+                    {
+                        seat = slot.seat,
+                        aid = dollAid,
+                        profileId = freshBotId.ToString(),
+                        equipmentId = eqId,
+                        dollId = slot.dollId,
+                        nickname = displayNick,
+                        profileJson = botJson,
+                        initialItemIds = initialIds,
+                        persistentPackItemIds = packItemIds,
+                        allowPackAiSelfUse = allowPackSelfUse,
+                        resolvedSignatureWeapon = resolvedSigWpn
+                    });
+                    syncPreviews.Add(new EscortPreview(freshBotId.ToString(), eqId, displayNick, slot.seat));
+                }
+
+                activeSessionEscorts[session.ToString()] = syncPreviews.ToArray();
+                log.Info($"[GFL2-Echelon] Prepared {generated.Count} tactical doll companion(s) for session {session}.");
+                return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, members = generated.ToArray() });
+            }
+            catch (Exception e)
+            {
+                log.Error($"[GFL2-Echelon] PrepareRaidEchelon failed: {e}");
+                return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, error = e.Message, members = Array.Empty<EchelonGeneratedMember>() });
+            }
+        }
+
+        private void CustomizeDollInventory(
+            BotBase bot,
+            EchelonSlotRequest slot,
+            SptProfile playerProfile,
+            MongoId session,
+            out string[] persistentPackItemIds,
+            out bool allowPackAiSelfUse,
+            out bool resolvedSignatureWeapon)
+        {
+            persistentPackItemIds = Array.Empty<string>();
+            allowPackAiSelfUse = true;
+            resolvedSignatureWeapon = true;
+            if (bot.Inventory?.Items == null || bot.Inventory.Equipment == null)
+                return;
+
+            string eqId = bot.Inventory.Equipment.Value.ToString();
+            var items = bot.Inventory.Items;
+            string? preferredBagTpl = PickFirstValidTemplate(PreferredBackpacks);
+            ReplaceEquipmentSlotWithSingleItem(items, eqId, "Backpack", preferredBagTpl);
+            ApplySignatureLoadoutToInventory(session, slot.dollId, items, eqId, out resolvedSignatureWeapon);
+            TopUpAllItems(items);
+            PrepareEscortScabbard(items, eqId, slot.dollId);
+            return;
+        }
+
+        private static bool exiliumSigBridgeResolved;
+        private static System.Reflection.PropertyInfo? exiliumSigInstanceProp;
+        private static System.Reflection.MethodInfo? exiliumSigResolveMethod;
+
+        private Dictionary<string, object?>? TryQueryExiliumSignatureLoadout(MongoId session, string? dollId, string eqId)
+        {
+            string slug = ExtractDollSlug(dollId ?? "");
+            if (string.IsNullOrEmpty(slug)) return null;
+
+            if (!exiliumSigBridgeResolved)
+            {
+                exiliumSigBridgeResolved = true;
+                try
+                {
+                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        var t = asm.GetType("Gfl2.ExiliumProgression.Server.ExiliumSignatureWeaponDatabase", throwOnError: false);
+                        if (t != null)
+                        {
+                            exiliumSigInstanceProp = t.GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                            exiliumSigResolveMethod = t.GetMethod("ResolveEscortSignatureLoadout", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                            if (exiliumSigInstanceProp == null || exiliumSigResolveMethod == null)
+                                log.Warning("[GFL2-Echelon] Found ExiliumSignatureWeaponDatabase type but failed to bind Instance/ResolveEscortSignatureLoadout.");
+                            break;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    log.Warning($"[GFL2-Echelon] ExiliumSignatureWeaponDatabase bridge discovery warning: {ex.GetBaseException().Message}");
+                }
+            }
+
+            if (exiliumSigInstanceProp == null || exiliumSigResolveMethod == null)
+                return null;
+
+            try
+            {
+                object? inst = exiliumSigInstanceProp.GetValue(null);
+                if (inst == null) return null;
+                return exiliumSigResolveMethod.Invoke(inst, new object[] { session, slug, eqId }) as Dictionary<string, object?>;
+            }
+            catch (Exception ex)
+            {
+                log.Warning($"[GFL2-Echelon] ExiliumSignatureWeaponDatabase bridge warning for '{slug}': {ex.GetBaseException().Message}");
+                return null;
+            }
+        }
+
+        private void ApplySignatureLoadoutToInventory(
+            MongoId session,
+            string? dollId,
+            List<Item> items,
+            string eqId,
+            out bool resolvedSignatureWeapon)
+        {
+            // Demo / PureVanilla mode (or ExiliumProgression not loaded): RC3 vanilla preset pool
+            var legacyTree = TryBuildSignatureWeaponForDoll(dollId, eqId);
+            if (legacyTree != null && legacyTree.Count > 0)
+            {
+                RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
+                RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
+                items.AddRange(legacyTree);
+                PopulateMatchingMagazinesAndAmmo(items, eqId, legacyTree);
+                resolvedSignatureWeapon = true;
+            }
+            else
+            {
+                log.Warning($"[GFL2-Echelon] All preferred/backup vanilla presets unavailable for '{dollId}'; retaining generated PMC loadout.");
+                resolvedSignatureWeapon = false;
+            }
+        }
+
+        private static void PrepareEscortScabbard(List<Item> items, string eqId, string? dollId)
+        {
+            if (!IsMeleeDoll(dollId))
+            {
+                RemoveSlotSubtree(items, eqId, "Scabbard");
+                return;
+            }
+            // Captured kits and generated PMCs need not include a knife. Give only
+            // empty melee slots a standard ER bayonet so ChangeToMelee can succeed.
+            if (items.Any(i => i.ParentId == eqId && string.Equals(i.SlotId, "Scabbard", StringComparison.OrdinalIgnoreCase))) return;
+            items.Add(new Item
+            {
+                Id = new MongoId(),
+                Template = new MongoId("54491bb74bdc2d09088b4567"),
+                ParentId = eqId,
+                SlotId = "Scabbard"
+            });
+        }
+
+        private List<Item>? TryBuildSignatureWeaponForDoll(string? dollId, string eqId)
+        {
+            string slug = ExtractDollSlug(dollId ?? "");
+            if (!string.IsNullOrEmpty(slug) && DollSignatureWeapons.TryGetValue(slug, out var weaponCandidates))
+            {
+                for (int idx = 0; idx < weaponCandidates.Length; idx++)
+                {
+                    string wTpl = weaponCandidates[idx];
+                    var built = TryBuildWeaponFromGlobalPreset(wTpl, eqId, "FirstPrimaryWeapon");
+                    if (built == null || built.Count == 0)
+                    {
+                        log.Warning($"[GFL2-Echelon] Vanilla preset candidate #{idx + 1} ({wTpl}) missing/unresolvable for '{slug}'.");
+                        continue;
+                    }
+                    if (!IsWeaponSubtreeCompleteAndUsable(built, out string missingVital))
+                    {
+                        log.Warning($"[GFL2-Echelon] Vanilla preset candidate #{idx + 1} ({wTpl}) incomplete for '{slug}' (missing vital '{missingVital}'); trying next candidate.");
+                        continue;
+                    }
+                    if (idx > 0)
+                        log.Info($"[GFL2-Echelon] Doll '{slug}' fell back to backup candidate #{idx + 1} ({wTpl}).");
+                    return built;
+                }
+            }
+            return null;
+        }
+
+        private void LogMissingSnapshotTemplates(EchelonSlotRequest slot, string sourceKind, IEnumerable<Item> items)
+        {
+            if (items == null) return;
+            var itemDb = templates.Items;
+            var missing = items
+                .Where(i => i != null && !itemDb.ContainsKey(i.Template))
+                .Select(i => $"{i.SlotId ?? "item"}:{i.Template}")
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (missing.Count > 0)
+            {
+                log.Warning($"[GFL2-Echelon] Slot #{slot.seat} ({sourceKind}) references {missing.Count} missing/removed mod template(s): [{string.Join(", ", missing)}].");
+            }
+        }
+
+        private bool IsWeaponSubtreeCompleteAndUsable(List<Item> weaponTree, out string missingRequiredSlot)
+        {
+            missingRequiredSlot = "";
+            if (weaponTree == null || weaponTree.Count == 0)
+            {
+                missingRequiredSlot = "weapon_root";
+                return false;
+            }
+
+            var itemDb = templates.Items;
+            var byParent = weaponTree
+                .Where(i => !string.IsNullOrEmpty(i.ParentId))
+                .GroupBy(i => i.ParentId!)
+                .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+
+            foreach (var it in weaponTree)
+            {
+                if (!itemDb.TryGetValue(it.Template, out var tpl))
+                {
+                    missingRequiredSlot = it.SlotId ?? it.Template.ToString();
+                    return false;
+                }
+                if (tpl.Properties?.Slots == null) continue;
+                byParent.TryGetValue(it.Id.ToString(), out var children);
+                foreach (var s in tpl.Properties.Slots)
+                {
+                    if (s == null || s.Required != true || string.IsNullOrEmpty(s.Name))
+                        continue;
+                    // Magazine can be auto-populated by PopulateMatchingMagazinesAndAmmo if at least one valid mag template exists
+                    if (string.Equals(s.Name, "mod_magazine", StringComparison.Ordinal))
+                    {
+                        bool hasMagChild = children != null && children.Any(c => string.Equals(c.SlotId, "mod_magazine", StringComparison.Ordinal));
+                        if (!hasMagChild)
+                        {
+                            var filter = s.Properties?.Filters?.FirstOrDefault()?.Filter;
+                            bool anyValidMagTpl = filter != null && filter.Any(id => itemDb.ContainsKey(id));
+                            if (!anyValidMagTpl)
+                            {
+                                missingRequiredSlot = "mod_magazine";
+                                return false;
+                            }
+                        }
+                        continue;
+                    }
+                    bool filled = children != null && children.Any(c => string.Equals(c.SlotId, s.Name, StringComparison.Ordinal));
+                    if (!filled)
+                    {
+                        missingRequiredSlot = s.Name;
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private static List<Item> CloneSubtreeInPlaceView(List<Item> allItems, string rootId)
+        {
+            var result = new List<Item>();
+            var set = new HashSet<string>(StringComparer.Ordinal) { rootId };
+            var root = allItems.FirstOrDefault(i => i.Id.ToString() == rootId);
+            if (root == null) return result;
+            result.Add(root);
+            bool added = true;
+            while (added)
+            {
+                added = false;
+                foreach (var it in allItems)
+                {
+                    if (!string.IsNullOrEmpty(it.ParentId) && set.Contains(it.ParentId) && set.Add(it.Id.ToString()))
+                    {
+                        result.Add(it);
+                        added = true;
+                    }
+                }
+            }
+            return result;
+        }
+
+        private static void RestoreMissingSlots(List<Item> rebuilt, string equipment, List<Item> original, string oldEquipment)
+        {
+            foreach (string slot in new[] { "Pockets", "SecuredContainer", "Scabbard" })
+            {
+                if (rebuilt.Any(i => i.ParentId == equipment && string.Equals(i.SlotId, slot, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                rebuilt.AddRange(ExtractSubtreeWithNewIds(original, oldEquipment, slot, equipment));
+            }
+        }
+
+        private bool TryApplyCapturedKitSnapshot(BotBase bot, List<Item> snapItems)
+        {
+            var itemDb = templates.Items;
+            var valid = snapItems.Where(i => i != null && itemDb.ContainsKey(i.Template)).ToList();
+            var rootItem = valid.FirstOrDefault(i => string.IsNullOrEmpty(i.ParentId));
+            if (rootItem == null) return false;
+
+            string rootOldId = rootItem.Id.ToString();
+            var idMap = valid.ToDictionary(x => x.Id.ToString(), _ => new MongoId(), StringComparer.Ordinal);
+            var rebuilt = new List<Item>(valid.Count + 16);
+            foreach (var it in valid)
+            {
+                var next = it with { Id = idMap[it.Id.ToString()] };
+                if (!string.IsNullOrEmpty(it.ParentId) && idMap.TryGetValue(it.ParentId, out var mappedParent))
+                    next.ParentId = mappedParent.ToString();
+                else if (it.Id.ToString() == rootOldId)
+                    next.ParentId = null;
+                rebuilt.Add(next);
+            }
+
+            string oldEqId = bot.Inventory!.Equipment!.Value.ToString();
+            MongoId newEqId = idMap[rootOldId];
+            RestoreMissingSlots(rebuilt, newEqId.ToString(), bot.Inventory.Items!, oldEqId);
+
+            bot.Inventory.Equipment = newEqId;
+            bot.Inventory.Items = rebuilt;
+            return true;
+        }
+
+        private bool TryApplyEquipmentBuild(BotBase bot, EquipmentBuild eqBuild)
+        {
+            var itemDb = templates.Items;
+            string rootOldId = eqBuild.Root.ToString();
+            var valid = eqBuild.Items.Where(i => i != null && itemDb.ContainsKey(i.Template)).ToList();
+            var rootItem = valid.FirstOrDefault(i => i.Id.ToString() == rootOldId);
+            if (rootItem == null) return false;
+
+            var blockedSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "SecuredContainer", "Scabbard", "Dogtag" };
+            var idMap = new Dictionary<string, MongoId>(StringComparer.Ordinal);
+            foreach (var it in valid) idMap[it.Id.ToString()] = new MongoId();
+
+            var excludedRoots = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var it in valid)
+            {
+                if (it.ParentId == rootOldId && it.SlotId != null && blockedSlots.Contains(it.SlotId))
+                    excludedRoots.Add(it.Id.ToString());
+            }
+
+            bool IsUnderExcluded(Item item)
+            {
+                string? cur = item.Id.ToString();
+                int guard = 0;
+                while (!string.IsNullOrEmpty(cur) && guard++ < 24)
+                {
+                    if (excludedRoots.Contains(cur)) return true;
+                    var parent = valid.FirstOrDefault(x => x.Id.ToString() == cur)?.ParentId;
+                    cur = parent;
+                }
+                return false;
+            }
+
+            var rebuilt = new List<Item>(valid.Count);
+            foreach (var it in valid)
+            {
+                if (IsUnderExcluded(it)) continue;
+                var next = it with { Id = idMap[it.Id.ToString()] };
+                if (!string.IsNullOrEmpty(it.ParentId) && idMap.TryGetValue(it.ParentId, out var mappedParent))
+                    next.ParentId = mappedParent.ToString();
+                else if (it.Id.ToString() == rootOldId)
+                    next.ParentId = null;
+                rebuilt.Add(next);
+            }
+
+            string oldEqId = bot.Inventory!.Equipment!.Value.ToString();
+            MongoId newEqId = idMap[rootOldId];
+            RestoreMissingSlots(rebuilt, newEqId.ToString(), bot.Inventory.Items!, oldEqId);
+
+            bot.Inventory.Equipment = newEqId;
+            bot.Inventory.Items = rebuilt;
+            return true;
+        }
+
+        private List<Item>? TryBuildWeaponFromGlobalPreset(string weaponTpl, string equipmentId, string targetSlot)
+        {
+            if (globals.ItemPresets == null || !templates.Items.ContainsKey(new MongoId(weaponTpl)))
+                return null;
+
+            Preset? best = null;
+            foreach (var p in globals.ItemPresets.Values)
+            {
+                if (p?.Items == null || p.Items.Count < 3) continue;
+                var root = p.Items.FirstOrDefault(i => i.Id == p.Parent);
+                if (root == null || root.Template.ToString() != weaponTpl) continue;
+                if (p.Items.Any(i => !templates.Items.ContainsKey(i.Template))) continue;
+                if (best == null || (p.ChangeWeaponName == false && best.ChangeWeaponName == true) || p.Items.Count > best.Items.Count)
+                    best = p;
+            }
+            if (best == null) return null;
+            return CloneSubtreeForSlot(best.Items, best.Parent.ToString(), equipmentId, targetSlot);
+        }
+
+        private List<Item>? CloneSubtreeForSlot(IList<Item> srcItems, string rootOldId, string newParentId, string newSlotId)
+        {
+            var itemDb = templates.Items;
+            var valid = srcItems.Where(i => i != null && itemDb.ContainsKey(i.Template)).ToList();
+            if (valid.All(i => i.Id.ToString() != rootOldId)) return null;
+
+            var childrenByParent = valid.Where(i => !string.IsNullOrEmpty(i.ParentId))
+                .GroupBy(i => i.ParentId!)
+                .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+
+            var subset = new List<Item>();
+            var queue = new Queue<string>();
+            queue.Enqueue(rootOldId);
+            var visited = new HashSet<string>(StringComparer.Ordinal) { rootOldId };
+            var rootObj = valid.First(i => i.Id.ToString() == rootOldId);
+            subset.Add(rootObj);
+
+            while (queue.Count > 0)
+            {
+                string cur = queue.Dequeue();
+                if (!childrenByParent.TryGetValue(cur, out var kids)) continue;
+                foreach (var k in kids)
+                {
+                    if (visited.Add(k.Id.ToString()))
+                    {
+                        subset.Add(k);
+                        queue.Enqueue(k.Id.ToString());
+                    }
+                }
+            }
+
+            var idMap = new Dictionary<string, MongoId>(StringComparer.Ordinal);
+            foreach (var it in subset) idMap[it.Id.ToString()] = new MongoId();
+
+            var result = new List<Item>(subset.Count);
+            foreach (var it in subset)
+            {
+                var clone = it with { Id = idMap[it.Id.ToString()] };
+                if (it.Id.ToString() == rootOldId)
+                {
+                    clone.ParentId = newParentId;
+                    clone.SlotId = newSlotId;
+                    clone.Location = null;
+                    clone.Upd = (clone.Upd ?? new Upd()) with
+                    {
+                        Repairable = new UpdRepairable { Durability = 100, MaxDurability = 100 },
+                        Foldable = clone.Upd?.Foldable != null ? new UpdFoldable { Folded = false } : null
+                    };
+                }
+                else if (!string.IsNullOrEmpty(it.ParentId) && idMap.TryGetValue(it.ParentId, out var np))
+                {
+                    clone.ParentId = np.ToString();
+                }
+                result.Add(clone);
+            }
+            return result;
+        }
+
+        private void PopulateMatchingMagazinesAndAmmo(List<Item> allItems, string eqId, List<Item> weaponTree)
+        {
+            var weaponRoot = weaponTree.FirstOrDefault(i => i.ParentId == eqId &&
+                (i.SlotId == "FirstPrimaryWeapon" || i.SlotId == "Holster" || i.SlotId == "SecondPrimaryWeapon"));
+            if (weaponRoot == null || !templates.Items.TryGetValue(weaponRoot.Template, out var wTpl))
+                return;
+
+            var attachedMag = weaponTree.FirstOrDefault(i => i.ParentId == weaponRoot.Id.ToString() && i.SlotId == "mod_magazine");
+            MongoId? magTplId = attachedMag?.Template;
+            if (magTplId == null && wTpl.Properties?.Slots != null)
+            {
+                var magSlot = wTpl.Properties.Slots.FirstOrDefault(s => s.Name == "mod_magazine");
+                var filter = magSlot?.Properties?.Filters?.FirstOrDefault()?.Filter;
+                if (filter != null)
+                {
+                    magTplId = filter
+                        .Where(id => templates.Items.TryGetValue(id, out var mt) && (mt.Properties?.Cartridges?.FirstOrDefault()?.MaxCount ?? 0) >= 20 && (mt.Properties?.Height ?? 2) <= 2)
+                        .OrderByDescending(id => templates.Items[id].Properties?.Cartridges?.FirstOrDefault()?.MaxCount ?? 0)
+                        .FirstOrDefault();
+                    if (magTplId == default(MongoId))
+                        magTplId = filter.FirstOrDefault(id => templates.Items.ContainsKey(id));
+                }
+            }
+
+            var allowedAmmo = new HashSet<MongoId>();
+            if (wTpl.Properties?.Chambers != null)
+            {
+                foreach (var ch in wTpl.Properties.Chambers)
+                {
+                    var f = ch?.Properties?.Filters?.FirstOrDefault()?.Filter;
+                    if (f != null) foreach (var a in f) allowedAmmo.Add(a);
+                }
+            }
+            if (allowedAmmo.Count == 0 && magTplId.HasValue && magTplId.Value != default && templates.Items.TryGetValue(magTplId.Value, out var mTemplate))
+            {
+                var f = mTemplate.Properties?.Cartridges?.FirstOrDefault()?.Properties?.Filters?.FirstOrDefault()?.Filter;
+                if (f != null) foreach (var a in f) allowedAmmo.Add(a);
+            }
+            if (allowedAmmo.Count == 0) return;
+
+            MongoId bestAmmo = allowedAmmo
+                .Where(id => templates.Items.TryGetValue(id, out var at) && (at.Properties?.Damage ?? 0) > 20)
+                .OrderByDescending(id =>
+                {
+                    var p = templates.Items[id].Properties?.PenetrationPower ?? 20;
+                    return p <= 62 ? p : 55;
+                })
+                .FirstOrDefault();
+            if (bestAmmo == default) return;
+
+            if (magTplId.HasValue && magTplId.Value != default && templates.Items.TryGetValue(magTplId.Value, out var magItemTpl))
+            {
+                int magCap = Math.Max(1, (int)(magItemTpl.Properties?.Cartridges?.FirstOrDefault()?.MaxCount ?? 30));
+                if (attachedMag == null)
+                {
+                    attachedMag = new Item
+                    {
+                        Id = new MongoId(),
+                        Template = magTplId.Value,
+                        ParentId = weaponRoot.Id.ToString(),
+                        SlotId = "mod_magazine"
+                    };
+                    allItems.Add(attachedMag);
+                }
+                else
+                {
+                    RemoveChildrenRecursive(allItems, attachedMag.Id.ToString());
+                }
+                allItems.Add(new Item
+                {
+                    Id = new MongoId(),
+                    Template = bestAmmo,
+                    ParentId = attachedMag.Id.ToString(),
+                    SlotId = "cartridges",
+                    Location = 0,
+                    Upd = new Upd { StackObjectsCount = magCap }
+                });
+
+                if (wTpl.Properties?.Chambers != null && wTpl.Properties.Chambers.Any(c => c.Name == "patron_in_weapon"))
+                {
+                    RemoveSlotSubtree(allItems, weaponRoot.Id.ToString(), "patron_in_weapon");
+                    allItems.Add(new Item
+                    {
+                        Id = new MongoId(),
+                        Template = bestAmmo,
+                        ParentId = weaponRoot.Id.ToString(),
+                        SlotId = "patron_in_weapon",
+                        Upd = new Upd { StackObjectsCount = 1 }
+                    });
+                }
+
+                int mw = Math.Max(1, magItemTpl.Properties?.Width ?? 1);
+                int mh = Math.Max(1, magItemTpl.Properties?.Height ?? 2);
+                bool isInternalMag = string.Equals(magItemTpl.Properties?.ReloadMagType?.ToString(), "InternalMagazine", StringComparison.OrdinalIgnoreCase);
+                PopulateRigAndMedSupplies(allItems, eqId, magTplId.Value, bestAmmo, magCap, mw, mh, placeMags: !isInternalMag, forceRigFitForMags: false);
+                return;
+            }
+
+            PopulateRigAndMedSupplies(allItems, eqId, null, bestAmmo, 0, 1, 2, placeMags: false, forceRigFitForMags: false);
+        }
+
+        private void PopulateRigAndMedSupplies(
+            List<Item> allItems,
+            string eqId,
+            MongoId? magTplId,
+            MongoId? ammoTplId,
+            int magCap,
+            int mw,
+            int mh,
+            bool placeMags,
+            bool forceRigFitForMags)
+        {
+            bool hasStandaloneBodyArmor = allItems.Any(i => i.ParentId == eqId && i.SlotId == "ArmorVest");
+            var existingRig = allItems.FirstOrDefault(i => i.ParentId == eqId && i.SlotId == "TacticalVest");
+            Item? rigItem = null;
+            TemplateItem? rigTemplate = null;
+
+            TemplateItem? exRigTpl = null;
+            bool existingRigValid = existingRig != null &&
+                templates.Items.TryGetValue(existingRig.Template, out exRigTpl) &&
+                exRigTpl.Properties?.Grids != null && exRigTpl.Properties.Grids.Any();
+            bool existingRigFits = existingRigValid && exRigTpl != null &&
+                (!placeMags || CountRigMagCapacity(exRigTpl, mw, mh) >= 2 ||
+                 (!forceRigFitForMags && exRigTpl.Properties?.Slots != null && exRigTpl.Properties.Slots.Any()));
+
+            if (!hasStandaloneBodyArmor && existingRigFits && exRigTpl != null)
+            {
+                var gridNames = new HashSet<string>(
+                    exRigTpl!.Properties!.Grids!.Select(g => g.Name ?? "").Where(n => n.Length > 0),
+                    StringComparer.Ordinal);
+                RemoveGridChildrenRecursive(allItems, existingRig!.Id.ToString(), gridNames);
+                rigItem = existingRig;
+                rigTemplate = exRigTpl;
+            }
+            else
+            {
+                string[] rigPool = (placeMags && (mw >= 2 || mh >= 3)) ? PreferredHeavyDrumRigs : PreferredStandardRigs;
+                string? rigTplId = placeMags
+                    ? (PickBestRigForMag(mw, mh, rigPool) ?? PickFirstValidTemplate(rigPool))
+                    : PickFirstValidTemplate(PreferredStandardRigs);
+                if (!string.IsNullOrEmpty(rigTplId) && templates.Items.TryGetValue(new MongoId(rigTplId), out var newRigTpl) && newRigTpl.Properties?.Grids != null)
+                {
+                    rigItem = ReplaceEquipmentSlotWithSingleItem(allItems, eqId, "TacticalVest", rigTplId);
+                    rigTemplate = newRigTpl;
+                }
+            }
+
+            int magsPlaced = 0;
+            const int targetSpareMags = 4;
+            bool medPlaced = false;
+            if (rigItem != null && rigTemplate?.Properties?.Grids != null)
+            {
+                var grids = rigTemplate.Properties.Grids.ToList();
+                foreach (var g in grids)
+                {
+                    if (string.IsNullOrEmpty(g.Name)) continue;
+                    int gh = g.Properties?.CellsH ?? 0;
+                    int gv = g.Properties?.CellsV ?? 0;
+                    if (gh <= 0 || gv <= 0) continue;
+
+                    if (placeMags && magTplId.HasValue && ammoTplId.HasValue &&
+                        magsPlaced < targetSpareMags &&
+                        TryPickMagOrientationForGrid(gh, gv, mw, mh, out int effW, out int effH, out ItemRotation rot, out int cols, out int rows))
+                    {
+                        for (int cy = 0; cy < rows && magsPlaced < targetSpareMags; cy++)
+                        {
+                            for (int cx = 0; cx < cols && magsPlaced < targetSpareMags; cx++)
+                            {
+                                AddFilledSpareMag(allItems, rigItem.Id.ToString(), g.Name, cx * effW, cy * effH, rot, magTplId.Value, ammoTplId.Value, magCap);
+                                magsPlaced++;
+                            }
+                        }
+                    }
+                    else if (!medPlaced && gh >= 1 && gv >= 2 && templates.Items.ContainsKey(new MongoId("544fb45d4bdc2dee738b4568")))
+                    {
+                        allItems.Add(new Item
+                        {
+                            Id = new MongoId(),
+                            Template = new MongoId("544fb45d4bdc2dee738b4568"),
+                            ParentId = rigItem.Id.ToString(),
+                            SlotId = g.Name,
+                            Location = new ItemLocation { X = 0, Y = 0, R = ItemRotation.Horizontal, IsSearched = true },
+                            Upd = new Upd { MedKit = new UpdMedKit { HpResource = 400 } }
+                        });
+                        medPlaced = true;
+                    }
+                }
+            }
+
+            // Overflow remaining spare mags into Backpack main grid so drum/box-mag dolls ALWAYS carry >= 4 spare mags
+            if (placeMags && magTplId.HasValue && ammoTplId.HasValue && magsPlaced < targetSpareMags)
+            {
+                var bp = allItems.FirstOrDefault(i => i.ParentId == eqId && i.SlotId == "Backpack");
+                if (bp != null && templates.Items.TryGetValue(bp.Template, out var bpTpl) && bpTpl.Properties?.Grids != null)
+                {
+                    var mainGrid = bpTpl.Properties.Grids.FirstOrDefault(g => !string.IsNullOrEmpty(g.Name));
+                    int bgh = mainGrid?.Properties?.CellsH ?? 0;
+                    int bgv = mainGrid?.Properties?.CellsV ?? 0;
+                    if (mainGrid != null && !string.IsNullOrEmpty(mainGrid.Name) &&
+                        TryPickMagOrientationForGrid(bgh, bgv, mw, mh, out int effW, out int effH, out ItemRotation rot, out int cols, out int rows))
+                    {
+                        for (int cy = 0; cy < rows && magsPlaced < targetSpareMags; cy++)
+                        {
+                            for (int cx = 0; cx < cols && magsPlaced < targetSpareMags; cx++)
+                            {
+                                AddFilledSpareMag(allItems, bp.Id.ToString(), mainGrid.Name, cx * effW, cy * effH, rot, magTplId.Value, ammoTplId.Value, magCap);
+                                magsPlaced++;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Guarantee a 1x1 heavy-bleed-capable MedKit (AFAK 400 HP, fallback IFAK 300 HP) in an empty Pockets grid,
+            // since EFT's BotFirstAid only scans TacticalVest/Pockets/SecuredContainer and rigs can be filled by spare mags.
+            var pocketsItem = allItems.FirstOrDefault(i => i.ParentId == eqId && i.SlotId == "Pockets");
+            if (pocketsItem != null && templates.Items.TryGetValue(pocketsItem.Template, out var pocketsTpl) && pocketsTpl.Properties?.Grids != null)
+            {
+                var afakTpl = new MongoId("60098ad7c2240c0fe85c570a");
+                var ifakTpl = new MongoId("590c678286f77426c9660122");
+                MongoId? pocketMedTpl = templates.Items.ContainsKey(afakTpl) ? afakTpl
+                                      : templates.Items.ContainsKey(ifakTpl) ? ifakTpl : (MongoId?)null;
+                int pocketMedHp = pocketMedTpl == afakTpl ? 400 : 300;
+                string pocketsId = pocketsItem.Id.ToString();
+                bool hasPocketMed = pocketMedTpl.HasValue && allItems.Any(i =>
+                    i.ParentId == pocketsId && (i.Template == afakTpl || i.Template == ifakTpl));
+                if (pocketMedTpl.HasValue && !hasPocketMed)
+                {
+                    foreach (var g in pocketsTpl.Properties.Grids)
+                    {
+                        if (string.IsNullOrEmpty(g.Name)) continue;
+                        if ((g.Properties?.CellsH ?? 0) < 1 || (g.Properties?.CellsV ?? 0) < 1) continue;
+                        if (allItems.Any(i => i.ParentId == pocketsId && i.SlotId == g.Name)) continue;
+                        allItems.Add(new Item
+                        {
+                            Id = new MongoId(),
+                            Template = pocketMedTpl.Value,
+                            ParentId = pocketsId,
+                            SlotId = g.Name,
+                            Location = new ItemLocation { X = 0, Y = 0, R = ItemRotation.Horizontal, IsSearched = true },
+                            Upd = new Upd { MedKit = new UpdMedKit { HpResource = pocketMedHp } }
+                        });
+                        break;
+                    }
+                }
+            }
+
+            if (ammoTplId.HasValue && templates.Items.TryGetValue(ammoTplId.Value, out var ammoTplObj))
+            {
+                var secContainer = allItems.FirstOrDefault(i => i.ParentId == eqId && i.SlotId == "SecuredContainer");
+                if (secContainer != null && templates.Items.TryGetValue(secContainer.Template, out var secTpl) && secTpl.Properties?.Grids != null)
+                {
+                    var firstSecGrid = secTpl.Properties.Grids.FirstOrDefault();
+                    string? secGridName = firstSecGrid?.Name;
+                    int secW = firstSecGrid?.Properties?.CellsH ?? 0;
+                    int secH = firstSecGrid?.Properties?.CellsV ?? 0;
+                    if (!string.IsNullOrEmpty(secGridName) && secW >= 1 && secH >= 1)
+                    {
+                        RemoveChildrenRecursive(allItems, secContainer.Id.ToString());
+                        int stackMax = Math.Max(30, ammoTplObj.Properties?.StackMaxSize ?? 60);
+                        int stacksToPlace = Math.Min(2, secW);
+                        for (int sx = 0; sx < stacksToPlace; sx++)
+                        {
+                            allItems.Add(new Item
+                            {
+                                Id = new MongoId(),
+                                Template = ammoTplId.Value,
+                                ParentId = secContainer.Id.ToString(),
+                                SlotId = secGridName,
+                                Location = new ItemLocation { X = sx, Y = 0, R = ItemRotation.Horizontal, IsSearched = true },
+                                Upd = new Upd { StackObjectsCount = stackMax }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        private void EnsureLargeEmptyBackpackIfMissing(List<Item> items, string eqId)
+        {
+            if (items.Any(i => i.ParentId == eqId && i.SlotId == "Backpack")) return;
+            ReplaceEquipmentSlotWithSingleItem(items, eqId, "Backpack", PickFirstValidTemplate(PreferredBackpacks));
+        }
+
+        private Item? ReplaceEquipmentSlotWithSingleItem(List<Item> items, string eqId, string slotId, string? tplId)
+        {
+            RemoveSlotSubtree(items, eqId, slotId);
+            if (string.IsNullOrEmpty(tplId) || !templates.Items.ContainsKey(new MongoId(tplId)))
+                return null;
+            var created = new Item
+            {
+                Id = new MongoId(),
+                Template = new MongoId(tplId),
+                ParentId = eqId,
+                SlotId = slotId
+            };
+            items.Add(created);
+            return created;
+        }
+
+        private static void RemoveSlotSubtree(List<Item> items, string parentId, string slotId)
+        {
+            var roots = items.Where(i => i.ParentId == parentId && string.Equals(i.SlotId, slotId, StringComparison.OrdinalIgnoreCase))
+                             .Select(i => i.Id.ToString()).ToList();
+            if (roots.Count == 0) return;
+
+            var toRemove = new HashSet<string>(roots, StringComparer.Ordinal);
+            bool added = true;
+            while (added)
+            {
+                added = false;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var p = items[i].ParentId;
+                    if (!string.IsNullOrEmpty(p) && toRemove.Contains(p) && toRemove.Add(items[i].Id.ToString()))
+                        added = true;
+                }
+            }
+            items.RemoveAll(i => toRemove.Contains(i.Id.ToString()));
+        }
+
+        private static List<Item> ExtractSubtreeWithNewIds(List<Item> items, string oldParentId, string slotId, string newParentId)
+        {
+            var root = items.FirstOrDefault(i => i.ParentId == oldParentId && i.SlotId == slotId);
+            if (root == null) return new List<Item>();
+
+            var collected = new List<Item> { root };
+            var set = new HashSet<string>(StringComparer.Ordinal) { root.Id.ToString() };
+            bool added = true;
+            while (added)
+            {
+                added = false;
+                foreach (var it in items)
+                {
+                    if (!string.IsNullOrEmpty(it.ParentId) && set.Contains(it.ParentId) && set.Add(it.Id.ToString()))
+                    {
+                        collected.Add(it);
+                        added = true;
+                    }
+                }
+            }
+
+            var map = collected.ToDictionary(x => x.Id.ToString(), _ => new MongoId(), StringComparer.Ordinal);
+            var outList = new List<Item>(collected.Count);
+            foreach (var it in collected)
+            {
+                var next = it with { Id = map[it.Id.ToString()] };
+                next.ParentId = it.Id == root.Id ? newParentId : map[it.ParentId!].ToString();
+                outList.Add(next);
+            }
+            return outList;
+        }
+
+        private void TopUpAllItems(List<Item> items)
+        {
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                if (!templates.Items.TryGetValue(it.Template, out var tpl) || tpl.Properties == null)
+                    continue;
+                if (tpl.Properties.MaxDurability.HasValue && tpl.Properties.MaxDurability.Value > 0)
+                {
+                    double maxD = tpl.Properties.MaxDurability.Value;
+                    it.Upd = (it.Upd ?? new Upd()) with { Repairable = new UpdRepairable { Durability = maxD, MaxDurability = maxD } };
+                }
+                if (tpl.Properties.MaxHpResource.HasValue && tpl.Properties.MaxHpResource.Value > 0)
+                {
+                    double maxHp = tpl.Properties.MaxHpResource.Value;
+                    it.Upd = (it.Upd ?? new Upd()) with { MedKit = new UpdMedKit { HpResource = maxHp } };
+                }
+            }
+        }
+
+        private static void RemoveChildrenRecursive(List<Item> items, string parentId)
+        {
+            var roots = items.Where(i => i.ParentId == parentId).Select(i => i.Id.ToString()).ToList();
+            if (roots.Count == 0) return;
+
+            var toRemove = new HashSet<string>(roots, StringComparer.Ordinal);
+            bool added = true;
+            while (added)
+            {
+                added = false;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var p = items[i].ParentId;
+                    if (!string.IsNullOrEmpty(p) && toRemove.Contains(p) && toRemove.Add(items[i].Id.ToString()))
+                        added = true;
+                }
+            }
+            items.RemoveAll(i => toRemove.Contains(i.Id.ToString()));
+        }
+
+        private static void RemoveGridChildrenRecursive(List<Item> items, string containerId, HashSet<string> gridNames)
+        {
+            var roots = items.Where(i => i.ParentId == containerId && i.SlotId != null && gridNames.Contains(i.SlotId))
+                             .Select(i => i.Id.ToString()).ToList();
+            if (roots.Count == 0) return;
+
+            var toRemove = new HashSet<string>(roots, StringComparer.Ordinal);
+            bool added = true;
+            while (added)
+            {
+                added = false;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var p = items[i].ParentId;
+                    if (!string.IsNullOrEmpty(p) && toRemove.Contains(p) && toRemove.Add(items[i].Id.ToString()))
+                        added = true;
+                }
+            }
+            items.RemoveAll(i => toRemove.Contains(i.Id.ToString()));
+        }
+
+        private static bool TryPickMagOrientationForGrid(
+            int gh, int gv, int mw, int mh,
+            out int effW, out int effH, out ItemRotation rot, out int cols, out int rows)
+        {
+            int normalCols = (gh >= mw && gv >= mh) ? (gh / mw) : 0;
+            int normalRows = (gh >= mw && gv >= mh) ? (gv / mh) : 0;
+            int normalCap = normalCols * normalRows;
+
+            int rotCols = (gh >= mh && gv >= mw) ? (gh / mh) : 0;
+            int rotRows = (gh >= mh && gv >= mw) ? (gv / mw) : 0;
+            int rotCap = rotCols * rotRows;
+
+            if (normalCap <= 0 && rotCap <= 0)
+            {
+                effW = effH = cols = rows = 0;
+                rot = ItemRotation.Horizontal;
+                return false;
+            }
+            if (rotCap > normalCap)
+            {
+                effW = mh;
+                effH = mw;
+                rot = ItemRotation.Vertical;
+                cols = rotCols;
+                rows = rotRows;
+                return true;
+            }
+            effW = mw;
+            effH = mh;
+            rot = ItemRotation.Horizontal;
+            cols = normalCols;
+            rows = normalRows;
+            return true;
+        }
+
+        private static int CountRigMagCapacity(TemplateItem rigTpl, int mw, int mh)
+        {
+            if (rigTpl?.Properties?.Grids == null) return 0;
+            int total = 0;
+            foreach (var g in rigTpl.Properties.Grids)
+            {
+                int gh = g.Properties?.CellsH ?? 0;
+                int gv = g.Properties?.CellsV ?? 0;
+                if (TryPickMagOrientationForGrid(gh, gv, mw, mh, out _, out _, out _, out int cols, out int rows))
+                    total += cols * rows;
+            }
+            return total;
+        }
+
+        private string? PickBestRigForMag(int mw, int mh, string[] candidates)
+        {
+            string? bestId = null;
+            int bestCap = 0;
+            foreach (var c in candidates)
+            {
+                if (!templates.Items.TryGetValue(new MongoId(c), out var tpl)) continue;
+                if (tpl.Properties?.Slots != null && tpl.Properties.Slots.Any()) continue;
+                int cap = CountRigMagCapacity(tpl, mw, mh);
+                if (cap >= 4) return c;
+                if (cap > bestCap)
+                {
+                    bestCap = cap;
+                    bestId = c;
+                }
+            }
+            return bestId;
+        }
+
+        private static void AddFilledSpareMag(
+            List<Item> allItems,
+            string containerId,
+            string gridName,
+            int x,
+            int y,
+            ItemRotation rot,
+            MongoId magTpl,
+            MongoId ammoTpl,
+            int magCap)
+        {
+            var spareMag = new Item
+            {
+                Id = new MongoId(),
+                Template = magTpl,
+                ParentId = containerId,
+                SlotId = gridName,
+                Location = new ItemLocation { X = x, Y = y, R = rot, IsSearched = true }
+            };
+            allItems.Add(spareMag);
+            allItems.Add(new Item
+            {
+                Id = new MongoId(),
+                Template = ammoTpl,
+                ParentId = spareMag.Id.ToString(),
+                SlotId = "cartridges",
+                Location = 0,
+                Upd = new Upd { StackObjectsCount = magCap }
+            });
+        }
+
+        private string? PickFirstValidTemplate(string[] candidates)
+        {
+            foreach (var c in candidates)
+            {
+                if (templates.Items.TryGetValue(new MongoId(c), out var tpl) &&
+                    (tpl.Properties?.Slots == null || !tpl.Properties.Slots.Any()))
+                {
+                    return c;
+                }
+            }
+            return null;
+        }
+    }
+}

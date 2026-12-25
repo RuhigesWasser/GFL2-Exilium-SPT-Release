@@ -1,0 +1,207 @@
+using System;
+using UnityEngine;
+using Object=UnityEngine.Object;
+
+namespace Gfl2.Destroyer.Rendering
+{
+    // A small camera-owned lookup shared by the matte receiver and solar history.
+    // Row zero contains projection data. A live rig owns the same row until it goes
+    // out of view. No actor IDs, transforms or buffers are shared across cameras.
+    internal sealed class ReceiverFrame : IDisposable
+    {
+        internal const int Width=14, Capacity=27;
+        private struct View
+        {
+            internal int Frame,W,H,Target,SunId;
+            internal double Time;
+            internal Vector3 Position,Sun;
+            internal Quaternion Rotation;
+            internal Matrix4x4 Stable,InverseView,ViewMatrix;
+            internal float Near,Far,Fov;
+            internal bool Valid;
+            internal bool CanFollow(View prev){
+                return Valid && prev.Valid && Frame==prev.Frame+1 && Time>=prev.Time && Time-prev.Time<.24 &&
+                    Target==prev.Target && SunId==prev.SunId && W==prev.W && H==prev.H &&
+                    (prev.Position-Position).sqrMagnitude<.8f && Quaternion.Angle(prev.Rotation,Rotation)<13f &&
+                    Mathf.Abs(prev.Near-Near)<.00001f && Mathf.Abs(prev.Far-Far)<.02f &&
+                    Mathf.Abs(prev.Fov-Fov)<2f && Vector3.Dot(prev.Sun,Sun)>.993f;
+            }
+        }
+        private struct Pose
+        {
+            internal int Frame;
+            internal Vector3 Body,Head,Left,Right,Forward;
+            internal Quaternion HeadRotation,LeftRotation,RightRotation;
+            internal bool Hands,FirstPerson;
+        }
+        private struct Track
+        {
+            internal SubjectEnvironment Subject;
+            internal Pose Last,Prior;
+        }
+
+        private readonly Track[] tracks=new Track[Capacity+1];
+        private readonly Color[] rows=new Color[(Capacity+1)*Width];
+        private View last,prior,current;
+        private Matrix4x4 firstClip,secondClip;
+        private bool continuous;
+        private int sameFrame=-1;
+        private readonly Texture2D table;
+        internal bool Ready {get;private set;}
+        internal Texture Data=>table;
+        internal float Weight {get;private set;}
+
+        internal ReceiverFrame(){
+            table=new Texture2D(Width,Capacity+1,TextureFormat.RGBAFloat,false,true){
+                name="GFL2 current and previous receiver views",wrapMode=TextureWrapMode.Clamp,filterMode=FilterMode.Point};
+        }
+        private static bool Perspective(Matrix4x4 p){
+            return p.m00>1e-4f && p.m11>1e-4f && Mathf.Abs(p.m32+1)<.00001f && Mathf.Abs(p.m33)<.00001f &&
+                Mathf.Abs(p.m01)+Mathf.Abs(p.m10)+Mathf.Abs(p.m20)+Mathf.Abs(p.m21)+Mathf.Abs(p.m03)+Mathf.Abs(p.m13)<.00001f;
+        }
+        private Matrix4x4 HistoryProjection(View prev,int index){
+            // Build in camera-relative space to avoid subtracting large world positions in the shader.
+            Matrix4x4 relative=prev.ViewMatrix*current.InverseView;
+            var shift=prev.ViewMatrix.MultiplyVector(current.Position-prev.Position);
+            relative.SetColumn(3,new Vector4(shift.x,shift.y,shift.z,1f));
+            var m=prev.Stable*relative;
+            rows[index]=m.GetRow(0);rows[index+1]=m.GetRow(1);rows[index+2]=m.GetRow(3);
+            return prev.Stable*prev.ViewMatrix;
+        }
+        internal bool UseLowLight {get;private set;}
+        internal void Begin(Camera cam,int w,int h,Light sun,bool hasMask,bool useLowLight){
+            UseLowLight=useLowLight;
+            Ready=false;
+            var stable=cam.nonJitteredProjectionMatrix;
+            var render=cam.projectionMatrix;
+            var tr=cam.transform;
+            current=new View{
+                W=w,H=h,Frame=Time.frameCount,Time=Time.unscaledTimeAsDouble,
+                Position=tr.position,Rotation=tr.rotation,Sun=sun!=null?-sun.transform.forward:Vector3.zero,
+                SunId=sun!=null?sun.GetInstanceID():0,
+                Stable=stable,InverseView=cam.cameraToWorldMatrix,ViewMatrix=cam.worldToCameraMatrix,
+                Near=cam.nearClipPlane,Far=cam.farClipPlane,Fov=cam.fieldOfView,
+                Target=cam.targetTexture?cam.targetTexture.GetInstanceID():0,
+                Valid=BattleLighting.Reproject && hasMask && sun!=null && !cam.orthographic && !Gfl2Bool.CameraStereoEnabled(cam) &&
+                      Perspective(render) && Perspective(stable) && Gfl2Bool.UsesReversedZBuffer() &&
+                      Time.frameCount!=sameFrame
+            };
+            sameFrame=current.Frame;
+            continuous=current.CanFollow(last) && last.CanFollow(prior);
+            Weight=0f;
+            // The neck boundary also needs the current projection on first sight,
+            // in indoor cameras, or with temporal processing disabled.
+            if(Perspective(render) && Gfl2Bool.UsesReversedZBuffer() && !cam.orthographic){
+                rows[0]=new Color(1f/render.m00,1f/render.m11,render.m02/render.m00,render.m12/render.m11);
+                rows[8]=new Color(1f/w,1f/h,1f/current.Far,1f/current.Near-1f/current.Far);
+            }else rows[8]=Color.clear;
+            if(continuous){
+                rows[1]=new Color(stable.m00,stable.m11,-stable.m02,-stable.m12);
+                firstClip=HistoryProjection(last,2);
+                secondClip=HistoryProjection(prior,5);
+                Weight=1f-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.12f,.24f,(float)(current.Time-prior.Time)));
+            }
+            // Row 0 has no history of its own. A full table never borrows a different actor's light.
+            rows[Width-1]=Color.clear;
+        }
+        private static Color Shift(Matrix4x4 clip,Vector3 delta,float confidence){
+            var d=clip*new Vector4(delta.x,delta.y,delta.z,0);
+            return new Color(d.x,d.y,d.w,confidence);
+        }
+        private void Pair(int offset,Vector3 now,Vector3 previous,Vector3 old,float confidence){
+            rows[offset]=Shift(firstClip,previous-now,confidence);
+            rows[offset+1]=Shift(secondClip,old-now,confidence);
+        }
+        private Color ViewPoint(Vector3 p){
+            Vector3 q=current.ViewMatrix.MultiplyVector(p-current.Position);
+            return new Color(q.x,q.y,q.z,1f);
+        }
+        private static float Limit(float magnitude,float low,float high){
+            return 1f-Mathf.SmoothStep(0f,1f,Mathf.InverseLerp(low,high,magnitude));
+        }
+        internal int Register(SubjectEnvironment state){
+            int row=0,empty=0;
+            for(int i=1;i<=Capacity;i++){
+                ref var r=ref tracks[i];
+                if(Gfl2Ref.Same(r.Subject,state)){row=i;break;}
+                if(empty==0&&(r.Subject==null||r.Last.Frame<current.Frame-1))empty=i;
+            }
+            if(row==0){
+                if(empty==0)return 0;
+                row=empty;tracks[row]=new Track{Subject=state};
+            }
+            ref var track=ref tracks[row];
+            if(track.Last.Frame==current.Frame && current.Frame!=0)return row;
+            var a=state.Anchor;
+            var head=a.LightHead;
+            var pos=new Pose{Frame=current.Frame,Body=a.ShadowCenter,Head=head?head.position:a.ShadowCenter,
+                HeadRotation=head?head.rotation:Quaternion.identity,Forward=a.Direction(Vector3.forward),
+                FirstPerson=state.IsLocal && state.OwnerPlayer!=null && state.OwnerPlayer.FirstPersonPointOfView};
+            if(pos.FirstPerson){
+                var b=state.OwnerPlayer.PlayerBones;
+                var l=b?.LeftPalm;var r=b?.RightPalm;
+                if(l&&r){
+                    pos.Hands=true;pos.Left=l.position;pos.Right=r.position;
+                    pos.LeftRotation=l.rotation;pos.RightRotation=r.rotation;
+                }
+            }
+            var p=track.Last;var o=track.Prior;int i0=row*Width;
+            bool history=continuous && p.Frame==last.Frame && o.Frame==prior.Frame &&
+                p.FirstPerson==pos.FirstPerson && o.FirstPerson==pos.FirstPerson;
+            // Confidence and fill are per subject even if a neighbour owns the shadow atlas.
+            var fill=state.MeasuredBounceFill;
+            rows[i0]=new Color(fill.r,fill.g,fill.b,history?1f:0f);
+            rows[i0+11]=head?ViewPoint(pos.Head):Color.clear;
+            var light=state.PaintedSun;
+            if(UseLowLight)light*=state.KeySupport;
+            light.a=BattleLighting.StrandShare(state);
+            rows[i0+12]=light;
+            // A lamp supports the rig's existing secondary light. The dark room
+            // response itself uses only the measured neutral field in the shader.
+            // A sheltered receiver loses the unsupported fill. An exposed one
+            // keeps more of EFT's own skylight, without manufacturing new energy.
+            rows[i0+13]=new Color(state.LocalSupport,Mathf.Clamp01(state.Sky),0,0);
+            if(history){
+                float rotation=Vector3.Angle(pos.Forward,p.Forward);
+                float bodyWeight=Limit((pos.Body-p.Body).magnitude,.05f,.30f)*Limit(rotation,2f,18f);
+                float headWeight=Limit((pos.Head-p.Head).magnitude,.05f,.28f)*Limit(Quaternion.Angle(pos.HeadRotation,p.HeadRotation),1.5f,14f);
+
+                if((p.Body-o.Body).sqrMagnitude>.30f*.30f || Vector3.Angle(p.Forward,o.Forward)>18)bodyWeight=0;
+                if((p.Head-o.Head).sqrMagnitude>.28f*.28f || Quaternion.Angle(p.HeadRotation,o.HeadRotation)>14)headWeight=0;
+                Pair(i0+1,pos.Body,p.Body,o.Body,bodyWeight);
+                Pair(i0+3,pos.Head,p.Head,o.Head,headWeight);
+                bool hands=pos.Hands && p.Hands && o.Hands;
+                rows[i0+9]=hands?ViewPoint(pos.Left):Color.clear;
+                rows[i0+10]=hands?ViewPoint(pos.Right):Color.clear;
+                if(hands){
+                    float left=Limit(Quaternion.Angle(pos.LeftRotation,p.LeftRotation),1,9)*Limit((pos.Left-p.Left).magnitude,.03f,.2f);
+                    float right=Limit(Quaternion.Angle(pos.RightRotation,p.RightRotation),1,9)*Limit((pos.Right-p.Right).magnitude,.03f,.2f);
+                    if((p.Left-o.Left).sqrMagnitude>.2f*.2f || Quaternion.Angle(p.LeftRotation,o.LeftRotation)>9)left=0;
+                    if((p.Right-o.Right).sqrMagnitude>.2f*.2f || Quaternion.Angle(p.RightRotation,o.RightRotation)>9)right=0;
+                    Pair(i0+5,pos.Left,p.Left,o.Left,left);
+                    Pair(i0+7,pos.Right,p.Right,o.Right,right);
+                }
+            }
+            track.Prior=p;track.Last=pos;
+            return row;
+        }
+        internal float StrandShare(SubjectEnvironment subject){
+            if(!Ready)return 0f;
+            for(int i=1;i<=Capacity;i++){
+                if(Gfl2Ref.Same(tracks[i].Subject,subject))return rows[i*Width+12].a;
+            }
+            return 0f;
+        }
+        internal void Publish(){
+            for(int i=1;i<=Capacity;i++)
+                if(tracks[i].Subject!=null && tracks[i].Last.Frame!=current.Frame)tracks[i]=default;
+            table.SetPixels(rows);table.Apply(false,false);
+            prior=last;last=current;Ready=true;
+        }
+        internal void Break(){
+            last=prior=default;Weight=0;Ready=false;
+            Array.Clear(tracks,0,tracks.Length);
+        }
+        public void Dispose(){if(table)Object.Destroy(table);}
+    }
+}
