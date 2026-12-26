@@ -227,6 +227,10 @@ internal static class DefaultPortraitFraming
 		}
 		renderer.BakeMesh(scratch);
 		Vector3[] vertices = scratch.vertices;
+		// Hidden attachments can be animated far outside the visible character.
+		// BakeMesh still includes their vertices (e.g. Helen's third outfit).
+		Bounds bounds = renderer.bounds;
+		bounds.Expand(0.2f);
 		Matrix4x4 localToWorldMatrix = renderer.transform.localToWorldMatrix;
 		Matrix4x4 matrix4x = cam.projectionMatrix * cam.worldToCameraMatrix * localToWorldMatrix;
 		int num = ((vertices.Length <= 12000) ? 1 : 2);
@@ -236,7 +240,7 @@ internal static class DefaultPortraitFraming
 			float num2 = localToWorldMatrix.m10 * vector.x + localToWorldMatrix.m11 * vector.y + localToWorldMatrix.m12 * vector.z + localToWorldMatrix.m13;
 			bool flag = gateLower && num2 >= floorBaseY - 0.06f && num2 <= floorBaseY + 0.35f;
 			bool flag2 = gateUpper && num2 >= floorBaseY + 1.15f;
-			if (flag2 || flag)
+			if ((flag2 || flag) && bounds.Contains(localToWorldMatrix.MultiplyPoint3x4(vector)))
 			{
 				Vector4 vector2 = vector;
 				vector2.w = 1f;
@@ -271,6 +275,11 @@ internal static class DefaultPortraitFraming
 			if (extent.Cut)
 			{
 				float num = Mathf.Max(0f, (extent.Upper - extent.Lower) / (1.46f * extent.Tan));
+				// Leave the native framing intact if the whole subject would be clipped.
+				if (!(extent.Nearest + num < cam.farClipPlane))
+				{
+					return;
+				}
 				float num2 = extent.Upper - 0.755f * num * extent.Tan;
 				float num3 = extent.Lower + 0.705f * num * extent.Tan;
 				float up = ((num2 > num3) ? ((num2 + num3) * 0.5f) : Mathf.Clamp(0f, num2, num3));
