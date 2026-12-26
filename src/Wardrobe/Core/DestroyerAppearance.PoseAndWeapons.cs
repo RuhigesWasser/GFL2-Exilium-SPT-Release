@@ -551,38 +551,9 @@ namespace Gfl2.Destroyer
                 }
                 if (hiddenWear.Count > 0)
                 {
+                    // Only revisit weapon renderers each frame. Keep the general wear scan throttled.
+                    ReleaseExpiredWeaponMasks(null);
                     expiredWear.Clear();
-                    // Only check held-weapon unhide on the tiny weapon-slot subset (typically a few dozen renderers),
-                    // never running reflection + 24-level Transform.name climbs across 2,000 helmet/armor/rig renderers!
-                    if (hiddenWeaponRenderers.Count > 0)
-                    {
-                        foreach (var wr in hiddenWeaponRenderers)
-                        {
-                            if (wr == null || !hiddenWear.TryGetValue(wr, out var wRec))
-                            {
-                                expiredWear.Add(wr);
-                                continue;
-                            }
-                            if (wRec.Body != null && bodies.TryGetValue(wRec.Body.GetInstanceID(), out var wOwn) && (wOwn.WasDead || wOwn.IsCorpse))
-                                continue;
-                            RaidPerfProfiler.AddWearCheck();
-                            if (IsCurrentlyHeldWeaponRenderer(wRec.Body, wr))
-                            {
-                                wr.forceRenderingOff = wRec.SavedForceOff;
-                                expiredWear.Add(wr);
-                            }
-                        }
-                        if (expiredWear.Count > 0)
-                        {
-                            for (int i = 0; i < expiredWear.Count; i++)
-                            {
-                                var er = expiredWear[i];
-                                hiddenWeaponRenderers.Remove(er);
-                                if (er != null) hiddenWear.Remove(er);
-                            }
-                            expiredWear.Clear();
-                        }
-                    }
                     int curFrame = Time.frameCount;
                     if (lastHiddenWearScanFrame != curFrame && (hiddenWear.Count <= 64 || spawnGuardUntil.Count > 0 || (curFrame & 3) == 0))
                     {

@@ -172,9 +172,9 @@ namespace Gfl2.Destroyer
                 bool wShowGear = !wForceHideWeapons && ShouldShowWornGearForBody(wBody, wPack);
                 if (kv.Key == null || wShowGear || wBody == null ||
                     (!liveBodies.Contains(wid) && !pendingImmediateBodies.Contains(wid)) ||
-                    (kv.Value.IsWeaponSlot && !wForceHideWeapons && IsCurrentlyHeldWeaponRenderer(wBody, kv.Key)))
+                    (kv.Value.IsWeaponSlot && ShouldReleaseWeaponMask(kv.Key, kv.Value)))
                 {
-                    if (kv.Key != null) kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
+                    if (kv.Key != null && kv.Key.forceRenderingOff) kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
                     expiredWear.Add(kv.Key);
                 }
                 else if (!kv.Key.forceRenderingOff)
@@ -555,7 +555,8 @@ namespace Gfl2.Destroyer
             {
                 foreach (var kv in hiddenWear)
                 {
-                    if (kv.Key != null && kv.Value.Body == body && !kv.Key.forceRenderingOff)
+                    if (kv.Key != null && kv.Value.Body == body && !kv.Key.forceRenderingOff &&
+                        (!kv.Value.IsWeaponSlot || !ShouldReleaseWeaponMask(kv.Key, kv.Value)))
                         kv.Key.forceRenderingOff = true;
                 }
             }
@@ -2006,6 +2007,8 @@ namespace Gfl2.Destroyer
                 dirtyOwner.GearSyncDirty = true;
                 dirtyOwner.HeldStateFrame = -1;
             }
+            // A pooled accessory may be used by an icon camera before the next pose update.
+            ReleaseExpiredWeaponMasks(body);
             bool forceHideWeapons = bodyPacks.TryGetValue(id, out var curPack) && curPack?.Policy != null && curPack.Policy.hideAllWeapons;
             if (!forceHideWeapons && ShouldShowWornGearForBody(body, curPack))
             {
@@ -2042,19 +2045,107 @@ namespace Gfl2.Destroyer
 
         private void HideWearRenderer(PlayerBody ownerBody, Renderer r, bool isWeaponSlot = false)
         {
+            TrackWearMask(r, new WearRecord { Body = ownerBody, IsWeaponSlot = isWeaponSlot });
+        }
+
+        private void TrackWearMask(Renderer r, WearRecord record)
+        {
             if (r == null || changed.ContainsKey(r.GetInstanceID()) || dedicatedSkins.ContainsKey(r)) return;
-            if (!hiddenWear.TryGetValue(r, out var existing))
+            bool off = r.forceRenderingOff;
+            if (hiddenWear.TryGetValue(r, out var old))
             {
-                hiddenWear.Add(r, new WearRecord { Body = ownerBody, SavedForceOff = r.forceRenderingOff, IsWeaponSlot = isWeaponSlot });
-                if (isWeaponSlot) hiddenWeaponRenderers.Add(r);
+                if (!record.IsWeaponSlot && !old.IsWeaponSlot && old.Body == record.Body)
+                {
+                    if (!off) r.forceRenderingOff = true;
+                    return;
+                }
+                // Keep the original flag across rebinds, unless EFT already reset the pooled renderer.
+                record.SavedForceOff = off && old.SavedForceOff;
+                if (old.IsWeaponSlot && !record.IsWeaponSlot) hiddenWeaponRenderers.Remove(r);
             }
-            else if (isWeaponSlot && !existing.IsWeaponSlot)
+            else record.SavedForceOff = off;
+            hiddenWear[r] = record;
+            if (record.IsWeaponSlot) hiddenWeaponRenderers.Add(r);
+            if (!off) r.forceRenderingOff = true;
+        }
+
+        private static Transform MountedWeaponRoot(PlayerBody.SlotView view)
+        {
+            // SlotView clears _renderers after returning its model to the pool. Never claim
+            // attachments through that array or an out-of-date ParentedModel during a switch.
+            var model = view._model;
+            if (model == null || view.ParentedModel?.Value != model) return null;
+            var root = model.transform;
+            var parent = root.parent;
+            return parent != null && (parent == view._bone || parent == view._alternativeHolsterBone) ? root : null;
+        }
+
+        private static bool SlotHasHeldItem(PlayerBody.SlotView view, EFT.InventoryLogic.Item held)
+        {
+            var item = view._item;
+            if (held == null || item == null) return false;
+            if (ReferenceEquals(item, held)) return true;
+            string id = held.Id;
+            return !string.IsNullOrEmpty(id) && string.Equals(item.Id, id, StringComparison.Ordinal);
+        }
+
+        private void MaskWeaponTree(PlayerBody body, PlayerBody.SlotView slot, Transform root, bool release)
+        {
+            if (root == null) return;
+            var record = new WearRecord { Body = body, IsWeaponSlot = true, WeaponSlot = slot, WeaponRoot = root };
+            tempRenderers.Clear();
+            root.GetComponentsInChildren(true, tempRenderers);
+            for (int i = 0; i < tempRenderers.Count; i++)
             {
-                existing.IsWeaponSlot = true;
-                hiddenWear[r] = existing;
-                hiddenWeaponRenderers.Add(r);
+                var r = tempRenderers[i];
+                if (release) UnhideRendererIfTracked(r);
+                else TrackWearMask(r, record);
             }
-            r.forceRenderingOff = true;
+        }
+
+        private bool ShouldReleaseWeaponMask(Renderer r, WearRecord record)
+        {
+            var body = record.Body;
+            if (body == null) return true;
+            var root = record.WeaponRoot;
+            var slot = record.WeaponSlot;
+            bool hasRoot = !ReferenceEquals(root, null);
+            // Test ownership even on corpses. A sight can leave while the gun stays mounted.
+            if (hasRoot && (root == null || !r.transform.IsChildOf(root) ||
+                (slot != null && MountedWeaponRoot(slot) != root))) return true;
+            int id = body.GetInstanceID();
+            if (bodies.TryGetValue(id, out var owner) && (owner.WasDead || owner.IsCorpse)) return false;
+            if (!hasRoot) return IsCurrentlyHeldWeaponRenderer(body, r);
+            bool hideAll = bodyPacks.TryGetValue(id, out var pack) && pack?.Policy?.hideAllWeapons == true;
+            if (hideAll && slot != null) return false;
+            ResolveLiveHeldWeaponState(body, out var a, out var b, out var held);
+            if (slot == null) return !hideAll || (root != a && root != b);
+            return SlotHasHeldItem(slot, held) || IsProtectedHeldRenderer(r, a) || IsProtectedHeldRenderer(r, b);
+        }
+
+        private void ReleaseExpiredWeaponMasks(PlayerBody changedBody)
+        {
+            if (hiddenWeaponRenderers.Count == 0) return;
+            expiredWear.Clear();
+            foreach (var r in hiddenWeaponRenderers)
+            {
+                if (r == null || !hiddenWear.TryGetValue(r, out var record))
+                {
+                    expiredWear.Add(r);
+                    continue;
+                }
+                if (changedBody != null && record.Body != changedBody) continue;
+                RaidPerfProfiler.AddWearCheck();
+                if (!ShouldReleaseWeaponMask(r, record)) continue;
+                if (r.forceRenderingOff) r.forceRenderingOff = record.SavedForceOff;
+                expiredWear.Add(r);
+            }
+            foreach (var r in expiredWear)
+            {
+                hiddenWeaponRenderers.Remove(r);
+                hiddenWear.Remove(r);
+            }
+            expiredWear.Clear();
         }
 
         private static bool IsProtectedHeldRenderer(Renderer r, Transform protectHeldRoot)
@@ -2289,6 +2380,19 @@ namespace Gfl2.Destroyer
             bool isWeaponSlot = false)
         {
             if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || v == null) return;
+            if (slot == EFT.InventoryLogic.EquipmentSlot.FirstPrimaryWeapon ||
+                slot == EFT.InventoryLogic.EquipmentSlot.SecondPrimaryWeapon ||
+                slot == EFT.InventoryLogic.EquipmentSlot.Holster || slot == EFT.InventoryLogic.EquipmentSlot.Scabbard)
+            {
+                var root = MountedWeaponRoot(v);
+                if (root != null)
+                {
+                    bool held = protectHeldWeapons && (SlotHasHeldItem(v, activeItemInHands) ||
+                        IsUnderHeldWeaponHierarchy(root, body.transform, heldRootA, heldRootB));
+                    MaskWeaponTree(body, v, root, held);
+                }
+                return;
+            }
             if (protectHeldWeapons && v._item != null && activeItemInHands != null)
             {
                 if (ReferenceEquals(v._item, activeItemInHands) ||
@@ -2389,15 +2493,11 @@ namespace Gfl2.Destroyer
             {
                 if (heldRootA != null)
                 {
-                    tempRenderers.Clear();
-                    heldRootA.GetComponentsInChildren(true, tempRenderers);
-                    for (int ri = 0; ri < tempRenderers.Count; ri++) HideWearRenderer(body, tempRenderers[ri]);
+                    MaskWeaponTree(body, null, heldRootA, false);
                 }
                 if (heldRootB != null && !ReferenceEquals(heldRootB, heldRootA))
                 {
-                    tempRenderers.Clear();
-                    heldRootB.GetComponentsInChildren(true, tempRenderers);
-                    for (int ri = 0; ri < tempRenderers.Count; ri++) HideWearRenderer(body, tempRenderers[ri]);
+                    MaskWeaponTree(body, null, heldRootB, false);
                 }
             }
         }

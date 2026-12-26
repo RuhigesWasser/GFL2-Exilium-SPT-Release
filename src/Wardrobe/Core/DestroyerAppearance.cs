@@ -279,7 +279,14 @@ namespace Gfl2.Destroyer
         private static System.Reflection.FieldInfo BodyHoodedDress => EftReflectionBindings.BodyHoodedDressField;
         private float menuModelFaultSince;
         private int menuModelRetryCount;
-        private struct WearRecord { public PlayerBody Body; public bool SavedForceOff; public bool IsWeaponSlot; }
+        private struct WearRecord
+        {
+            public PlayerBody Body;
+            public bool SavedForceOff;
+            public bool IsWeaponSlot;
+            public PlayerBody.SlotView WeaponSlot;
+            public Transform WeaponRoot;
+        }
         private readonly Dictionary<Renderer, WearRecord> hiddenWear = new Dictionary<Renderer, WearRecord>();
         private readonly HashSet<Renderer> hiddenWeaponRenderers = new HashSet<Renderer>();
         private readonly Dictionary<Renderer, WearRecord> hiddenSkinLods = new Dictionary<Renderer, WearRecord>();

@@ -189,7 +189,13 @@ namespace Gfl2.Destroyer
         {
             // Integrated props have no external mount. In either case never overlay the vanilla preview.
             var root = rig.ResolveWeaponTransform();
-            if (root != hiddenRoot) { Restore(); hiddenRoot = root; scanAt = 0; }
+            // Changing only the optic leaves the preview root intact. Rebuild the mask
+            // before a detached part can be hidden on another weapon or item icon.
+            bool rebuild = root != hiddenRoot || (root == null && hidden.Count != 0);
+            if (!rebuild && root != null)
+                foreach (var pair in hidden)
+                    if (pair.Key == null || !pair.Key.transform.IsChildOf(root)) { rebuild = true; break; }
+            if (rebuild) { Restore(); hiddenRoot = root; scanAt = 0; }
             if (root != null && Time.unscaledTime >= scanAt)
             {
                 scanAt = Time.unscaledTime + .25f;
@@ -204,7 +210,7 @@ namespace Gfl2.Destroyer
         private void Restore()
         {
             foreach (var pair in hidden)
-                if (pair.Key != null) pair.Key.forceRenderingOff = pair.Value;
+                if (pair.Key != null && pair.Key.forceRenderingOff) pair.Key.forceRenderingOff = pair.Value;
             hidden.Clear();
             hiddenRoot = null;
         }
