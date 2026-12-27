@@ -1,0 +1,48 @@
+{
+  "Core": {
+    "file": "Exilium-SPT-4.1.6-R2-Core-0.27.1.zip",
+    "sha256": "32e03de64173c0725e5c61b7b17871d05a35ab9bf03cc4f0783cbe143daebd90",
+    "paths": [
+      "BepInEx/plugins/DestroyerAppearance/Data/ExiliumCore.dll",
+      "BepInEx/plugins/DestroyerAppearance/Data/Forge416/Core/exilium_00.pak",
+      "BepInEx/plugins/DestroyerAppearance/Data/Forge416/Core/exilium_01.pak",
+      "BepInEx/plugins/DestroyerAppearance/Data/Forge416/Core/exilium_02.pak",
+      "BepInEx/plugins/DestroyerAppearance/DestroyerAppearance.dll",
+      "BepInEx/plugins/DestroyerAppearance/ExiliumLanguage.dll",
+      "BepInEx/plugins/DestroyerAppearance/Gfl2.DemoAssets.dll",
+      "BepInEx/plugins/DestroyerAppearance/Gfl2.Echelon.BigBrain.dll",
+      "BepInEx/plugins/DestroyerAppearance/Notices/CREDITS.txt",
+      "BepInEx/plugins/DestroyerAppearance/Notices/FONT-LICENSES.txt",
+      "BepInEx/plugins/DestroyerAppearance/Notices/KawaiiPhysics.txt",
+      "BepInEx/plugins/DestroyerAppearance/Notices/LICENSE.txt",
+      "BepInEx/plugins/DestroyerAppearance/README.txt",
+      "BepInEx/plugins/DestroyerAppearance/Tarkov.CharacterRendering.dll",
+      "BepInEx/plugins/DestroyerAppearance/en/fonts/BarlowSemiCondensed-SemiBold.ttf",
+      "BepInEx/plugins/DestroyerAppearance/en/fonts/Rajdhani-Bold.ttf",
+      "BepInEx/plugins/DestroyerAppearance/en/fonts/Tomorrow-Bold.ttf",
+      "BepInEx/plugins/DestroyerAppearance/en/fonts/din1451alt_g.ttf",
+      "BepInEx/plugins/ExiliumTransit416.dll",
+      "BepInEx/plugins/Gfl2MainMenuOverhaul/Gfl2MainMenuOverhaul.dll",
+      "BepInEx/plugins/Gfl2MainMenuOverhaul/Soundtrack/Gfl2ElmoAudio.dll",
+      "SPT_Runtime/user/mods/ExiliumDemo/Exilium.Demo.Appearance.dll"
+    ]
+  },
+  "Appearance": {
+    "file": "Exilium-SPT-4.1.6-R2-Appearance-0.27.1.zip",
+    "sha256": "cdae1aa5a229bfbb34bad17d725cd0ded9fec41858cbfd17d115d1a9b76c9564",
+    "paths": [
+      "BepInEx/plugins/DestroyerAppearance/Data/Forge416/Appearance/README.txt",
+      "BepInEx/plugins/DestroyerAppearance/Data/Forge416/Appearance/exilium_00.pak",
+      "BepInEx/plugins/DestroyerAppearance/Data/Forge416/Appearance/exilium_01.pak"
+    ]
+  },
+  "Armory": {
+    "file": "Exilium-SPT-4.1.6-R2-Armory-0.27.1.zip",
+    "sha256": "3e80aea2b16fb2c5b73f2d6e71da1c1352dd6c24da9de39900e44f7ff6be5ae6",
+    "paths": [
+      "BepInEx/plugins/DestroyerAppearance/Data/Forge416/Armory/README.txt",
+      "BepInEx/plugins/DestroyerAppearance/Data/Forge416/Armory/exilium_00.pak",
+      "BepInEx/plugins/DestroyerAppearance/Data/Forge416/Armory/exilium_01.pak"
+    ]
+  }
+}

@@ -7,6 +7,8 @@
 <a id="zh"></a>
 ## 中文
 
+**[4.1.6 Demo R2 分包方案](docs/forge416.md#zh)** · Core 可独立使用，Appearance 和 Armory 分别扩展衣装和队友专武。见[四种组合](docs/forge416.md#matrix)、[安装与排查](docs/forge416.md#install)及[规划和验包工具](docs/forge416.md#tools)。本分支沿用 R2 源码与许可，不附带游戏资产、玩家包或私有读取器。
+
 本分支提供 SPT 4.1.6 Demo 的模组源码。舰桥、整备室、人形外观、战局渲染、表情语音、护航队伍和服务端逻辑均从源码构建。客户端使用 Mono 和 BepInEx 5。请使用同一版本的客户端和服务端。
 
 **Demo R2** 包含武器换槽及背包丢弃后的显示修复、男指挥官全装步态、第一人称手部接触、演出道具和武器投影处理，保留 RK-1 斜握检视与海伦 03 换装修复。进入商人界面时舰桥音乐可继续播放。F12 中的 `MusicLoudnessScale` 和 `CabinAmbienceScale` 分别调节唱片与舰桥环境音，仍受游戏音量设置控制。
@@ -55,6 +57,8 @@ $assets = Read-Host 'External asset root'
 
 <a id="en"></a>
 ## English
+
+**[4.1.6 Demo R2 modular distribution](docs/forge416.md#en)** · Core works on its own. Appearance and Armory are independent optional add-ons. See the [combination matrix](docs/forge416.md#matrix) and [release tools](docs/forge416.md#tools). This branch retains the R2 source and license. Assets, player archives and private readers are excluded.
 
 This branch builds the **SPT 4.1.6 Demo** for the Mono client and BepInEx 5. It includes the bridge, refit room, character rendering, expressions, audio integration, escort logic and server module.
 

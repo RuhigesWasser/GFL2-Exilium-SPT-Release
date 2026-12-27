@@ -10,6 +10,13 @@
 !/docs/
 !/docs/assets.md
 !/docs/generated.md
+!/docs/forge416.md
+!/tools/
+!/tools/forge416/
+!/tools/forge416/plan.py
+!/tools/forge416/archives.py
+!/tools/forge416/r2.json
+!/tools/forge416/test_split.py
 !/build/
 !/build/*.ps1
 !/build/embedded.tsv
