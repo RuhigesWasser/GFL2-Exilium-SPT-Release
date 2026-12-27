@@ -309,6 +309,10 @@ namespace Gfl2.Destroyer
                     maleStanceShift = maleStanceShift * legacy
                         - holder.transform.right * (l.SideSign * .021f * modelScale * feetPlanted);
                 }
+                else if (commanderBodyActive && commanderTravel > 0f)
+                {
+                    maleStanceShift *= (1f - commanderTravel);
+                }
                 var standing = target.position + worldUp * l.WorldSoleAnkleLift + maleStanceShift + worldGoalShift;
                 return ProneAnkle(l, worldUp, standing);
             }

@@ -6,7 +6,8 @@ param(
     [string]$AssetRoot,
     [string]$Output,
     [string]$ServerRoot,
-    [string]$Compiler
+    [string]$Compiler,
+    [switch]$ForgeMetadata
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -44,7 +45,7 @@ if ($Mode -ne 'Check') {
     $missing = Test-InputGroup 'Generated' "$AssetRoot/Generated" $tables
     $missing += Test-InputGroup 'Embedded' "$AssetRoot/Embedded" $art
     if ($Mode -ne 'Modules') {
-        $runtime = @(Read-InputList 'runtime.txt' 9901)
+        $runtime = @(Read-InputList 'runtime.txt' 10066)
         $missing += Test-InputGroup 'Runtime' "$AssetRoot/Runtime" $runtime
     }
     if ($missing) { throw "$missing required inputs missing or empty. See docs/assets.md." }
@@ -75,6 +76,7 @@ try {
         Compiler = $Compiler
         Work = $work
         Check = ($Mode -eq 'Check')
+        ForgeMetadata = $ForgeMetadata
     }
     & "$PSScriptRoot/build/Wardrobe.ps1" @arguments -Embedded $art
     & "$PSScriptRoot/build/MenuAudio.ps1" @arguments

@@ -15,14 +15,18 @@ using UnityEngine;
 
 namespace Gfl2.MainMenu;
 
-[BepInPlugin("com.gfl2.mainmenuoverhaul", "GFL2 Elmo Bridge Main Menu Overhaul", "2.9.5")]
+[BepInPlugin(PluginGuid, PluginName, PluginVersion)]
 [BepInDependency("local.gfl2.destroyerappearance", BepInDependency.DependencyFlags.SoftDependency)]
 [BepInProcess("EscapeFromTarkov.exe")]
 public sealed class Plugin : BaseUnityPlugin
 {
 	public const string PluginGuid = "com.gfl2.mainmenuoverhaul";
 
+#if FORGE_METADATA
+	public const string PluginName = "pxfield-ExiliumBridge";
+#else
 	public const string PluginName = "GFL2 Elmo Bridge Main Menu Overhaul";
+#endif
 
 	public const string PluginVersion = "2.9.5";
 
@@ -176,7 +180,7 @@ public sealed class Plugin : BaseUnityPlugin
 			base.Logger.LogWarning("[Bridge] Inventory tab integration unavailable: " + ex8);
 		}
 		MatchmakerFlowBridge.InstallPatches(_harmony, base.Logger);
-		base.Logger.LogInfo("[ElmoMainMenu] GFL2 Elmo Bridge Main Menu Overhaul v2.9.5 initialized.");
+		base.Logger.LogInfo("[ElmoMainMenu] " + PluginName + " v" + PluginVersion + " initialized.");
 	}
 
 	private void InstallMenuPatches()

@@ -162,7 +162,9 @@ namespace Gfl2.Destroyer
             if (pass==null || !pass.Source) return;
             // A child camera temporarily used the world skeleton. Return the
             // lower body to the parent's palette before it continues rendering.
-            lowerBody?.ForCamera(pass.Main && CameraManager.Exist && pass.Source==CameraManager.Instance.Camera);
+            bool mainView=pass.Main && CameraManager.Exist && pass.Source==CameraManager.Instance.Camera;
+            lowerBody?.ForCamera(mainView);
+            heldShadow?.ForCamera(mainView);
             CollectAppearancePass(pass,true);
             for (int i=pass.Views.Count-1;i>=0;--i)
             {

@@ -11,13 +11,18 @@ using UnityEngine.Audio;
 
 namespace Gfl2.ElmoAudio;
 
-[BepInPlugin("com.gfl2.elmoaudio", "Exilium • Elmo audio", "1.0.8")]
+[BepInPlugin(Id, PluginName, "1.0.10")]
 [BepInProcess("EscapeFromTarkov.exe")]
 [BepInDependency("com.gfl2.mainmenuoverhaul", BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("local.gfl2.destroyerappearance", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class AudioPlugin : BaseUnityPlugin
 {
 	public const string Id = "com.gfl2.elmoaudio";
+#if FORGE_METADATA
+	private const string PluginName = "pxfield-ExiliumAudio";
+#else
+	private const string PluginName = "Exilium • Elmo audio";
+#endif
 
 	private ConfigEntry<int> home;
 
@@ -25,11 +30,16 @@ public sealed class AudioPlugin : BaseUnityPlugin
 
 	internal ConfigEntry<bool> HoverSoundEnabled;
 
+	internal ConfigEntry<float> MusicLoudnessScale;
+
+	internal ConfigEntry<float> CabinAmbienceScale;
+
 	internal Catalog Library;
 
 	internal TarkovDisc Tarkov;
 
 	internal NativeMix Mix;
+	internal EftOutputs Outputs;
 
 	internal MusicPlayer Player;
 
@@ -146,11 +156,18 @@ public sealed class AudioPlugin : BaseUnityPlugin
 			Tarkov = new TarkovDisc(this);
 			enabledSetting = base.Config.Bind("Audio", "Enabled", defaultValue: true, "Use Elmo music and bridge feedback. Volume stays under the game sound controls.");
 			HoverSoundEnabled = base.Config.Bind("Audio", "HoverSoundEnabled", defaultValue: true, "Play UI hover highlight cue (1020292) when moving the cursor over bridge controls.");
+			MusicLoudnessScale = base.Config.Bind("Audio", "MusicLoudnessScale", 2f,
+				new ConfigDescription("Record volume on top of EFT Overall and Music. 1 = original level, 0 = mute. Applies immediately.",
+					new AcceptableValueRange<float>(0f, 6f)));
+			CabinAmbienceScale = base.Config.Bind("Audio", "CabinAmbienceScale", 2f,
+				new ConfigDescription("Bridge ambience only. SPT 4.1.6 uses EFT Overall and Interface. 1 = original level, 0 = mute.",
+					new AcceptableValueRange<float>(0f, 5f)));
 			home = base.Config.Bind("Records", "Bridge", 30027, "Main menu record AudioId.");
 			homeGood = Pick("bridge");
 			host = new GameObject("Elmo native mix");
 			host.transform.SetParent(base.transform, worldPositionStays: false);
 			Mix = new NativeMix(host, Library, this);
+			Outputs = new EftOutputs(this);
 			Player = new MusicPlayer(this, host, Mix);
 			Links = new AudioLinks(this);
 			Links.Install();
@@ -493,7 +510,11 @@ public sealed class AudioPlugin : BaseUnityPlugin
 		}
 		if (Trading(eEftScreenType))
 		{
-			Native("native");
+			// Keep the bridge player and cursor through vendors and the flea market.
+			known = true;
+			SetMode("trader", "bridge");
+			Mix.Bed(on: false, cut: true);
+			PlaySelection(0, "bridge");
 			return;
 		}
 		if (eEftScreenType == EEftScreenType.MainMenu && Links.BridgeActive)
@@ -531,7 +552,11 @@ public sealed class AudioPlugin : BaseUnityPlugin
 			Mix.Bed(on: false);
 			PlaySelection(0, "bridge");
 		}
-		else if (known && (eEftScreenType == EEftScreenType.TransferItems || eEftScreenType == EEftScreenType.EditBuild || eEftScreenType == EEftScreenType.WeaponModding || eEftScreenType == EEftScreenType.Handbook || eEftScreenType == EEftScreenType.EquipmentBuilds || eEftScreenType == EEftScreenType.Settings || eEftScreenType == EEftScreenType.OtherPlayerProfile) && area == "bridge")
+		else if (known && area == "bridge" && eEftScreenType is
+			EEftScreenType.TransferItems or EEftScreenType.EditBuild or EEftScreenType.WeaponModding or
+			EEftScreenType.Handbook or EEftScreenType.EquipmentBuilds or EEftScreenType.Settings or
+			EEftScreenType.OtherPlayerProfile or EEftScreenType.NewsHub or EEftScreenType.ObtainPrestige or
+			EEftScreenType.ProfileEditor or EEftScreenType.DressRoom)
 		{
 			SetMode("utility", "bridge");
 			Mix.Bed(on: false);
@@ -574,6 +599,7 @@ public sealed class AudioPlugin : BaseUnityPlugin
 
 	private void LateUpdate()
 	{
+		Outputs?.Tick(rebuild);
 		if (!Ready || Time.unscaledTime < faultUntil)
 		{
 			return;
@@ -650,7 +676,6 @@ public sealed class AudioPlugin : BaseUnityPlugin
 		Player?.Halt(keep: true, dropCache: true);
 		Mix?.Silence();
 		Mix?.Release();
-		Mix?.ReleaseExisting();
 		dirty = true;
 	}
 
@@ -680,6 +705,8 @@ public sealed class AudioPlugin : BaseUnityPlugin
 		Links = null;
 		Player?.Dispose();
 		Player = null;
+		Outputs?.Dispose();
+		Outputs = null;
 		Mix?.Dispose();
 		Mix = null;
 		Tarkov?.Dispose();

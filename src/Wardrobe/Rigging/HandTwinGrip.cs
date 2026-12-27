@@ -182,7 +182,7 @@ namespace Gfl2.Destroyer
         // Nothing from the hinge is propagated as scale to the fingers.
         private void FollowMovingHandle(ref HandSurface frame)
         {
-            if(!MeasuredFrontPart() || !measuredHandle || gloveIndex<0 || !HasTwoHandFit())return;
+            if(!MeasuredFrontPart() || !measuredHandle || !HasTwoHandFit() || gloveIndex<0)return;
             var t=fittedHandle.transform;
             var axis=t.TransformVector(Vector3.down);
             var up=t.TransformVector(new Vector3(-.342894f,-.003993f,.939413f));
@@ -242,7 +242,9 @@ namespace Gfl2.Destroyer
         private bool HasPrimaryProfile(HandSurface f,CommanderView display,out SupportProfiles.PrimaryContact fit)
         {
             fit=null;
-            if(!f.Column || f.Paired || f.Joined || gloveIndex<0 || !HasTwoHandFit())return false;
+            // The primary hand runs first, including draws where the other
+            // hand is still free. Resolve this skin before reading its index.
+            if(!f.Column || f.Paired || f.Joined || !HasTwoHandFit() || gloveIndex<0)return false;
             fit=SelectPrimary(display);
             return fit!=null && gloveIndex<fit.Index.Length && fit.Index[gloveIndex]!=byte.MaxValue;
         }
@@ -285,7 +287,7 @@ namespace Gfl2.Destroyer
         private void RollRaisedGrip(HandSurface f)
         {
             if(!f.Overhand || !f.OffsetLoop || !MeasuredFrontPart() || !measuredHandle ||
-               gloveIndex<0 || !HasTwoHandFit())return;
+               !HasTwoHandFit() || gloveIndex<0)return;
             var parent=NativeAnchor();
             if(!parent)return;
             var axis=f.Axis;

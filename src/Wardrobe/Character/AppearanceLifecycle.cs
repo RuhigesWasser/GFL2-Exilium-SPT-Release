@@ -415,6 +415,23 @@ internal static class AppearanceLifecycle
 		}
 	}
 
+	// Restore the outgoing instance before EFT clears the slot and returns the item to its pool.
+	[HarmonyPatch(typeof(PlayerBody.SlotView), nameof(PlayerBody.SlotView.DestroyCurrentModel))]
+	internal static class SlotViewModelReleasing
+	{
+		private static void Prefix(PlayerBody.SlotView __instance)
+		{
+			try
+			{
+				DestroyerAppearance.Instance?.ReleaseWornGear(__instance);
+			}
+			catch (Exception ex)
+			{
+				Plugin.Log?.LogWarning("Wearable release failed: " + ex.GetBaseException().Message);
+			}
+		}
+	}
+
 	[HarmonyPatch(typeof(PlayerBody.SlotView), "CreateAndParent")]
 	internal static class SlotViewModelAttached
 	{

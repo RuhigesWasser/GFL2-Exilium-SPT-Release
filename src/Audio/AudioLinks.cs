@@ -15,7 +15,7 @@ using UnityEngine.UI;
 
 namespace Gfl2.ElmoAudio;
 
-internal sealed class AudioLinks : IDisposable
+internal sealed partial class AudioLinks : IDisposable
 {
 	private readonly AudioPlugin plugin;
 
@@ -203,6 +203,7 @@ internal sealed class AudioLinks : IDisposable
 		InstallHideoutAudioGuard();
 		InstallLoading();
 		InstallTarkovDisc();
+		InstallOutputs();
 		Type type = Find("Gfl2.MainMenu.Plugin");
 		hudType = Find("Gfl2.MainMenu.SchemeADeckHud");
 		Type type2 = Find("Gfl2.MainMenu.ElmoMainMenuApi");
@@ -249,7 +250,11 @@ internal sealed class AudioLinks : IDisposable
 
 	private static void AuditionVoice(AudioSource __result)
 	{
-		self?.plugin.Speech.Watch(__result);
+		var x = self;
+		if (x == null) return;
+		if (__result) EnableVoiceProcessing(__result);
+		x.plugin.Outputs.Attach(__result, OutputBus.UI);
+		x.plugin.Speech.Watch(__result);
 	}
 
 	private static void DialogVoice(AudioSource ___audioSource)

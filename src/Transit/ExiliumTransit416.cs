@@ -9,13 +9,18 @@ using HarmonyLib;
 
 namespace Exilium.Transit416
 {
-    [BepInPlugin(Id, "Exilium Transit Fix 416", "1.0.0")]
+    [BepInPlugin(Id, PluginName, "1.0.0")]
     [BepInProcess("EscapeFromTarkov.exe")]
     [BepInDependency("com.SPT.core")]
     [BepInDependency("local.gfl2.destroyerappearance")]
     public sealed class TransitPlugin : BaseUnityPlugin
     {
         private const string Id = "local.gfl2.exilium.transit416";
+#if FORGE_METADATA
+        private const string PluginName = "pxfield-ExiliumTransit";
+#else
+        private const string PluginName = "Exilium Transit Fix 416";
+#endif
         private Harmony patches;
 
         private void Awake()

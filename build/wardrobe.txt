@@ -306,3 +306,7 @@ Echelon/EchelonLobbyGroupBridge.cs
 @HandGraspData.cs
 @HipSeamData.cs
 @VoiceArchiveData.cs
+Signature/WeaponShadowPose.cs
+Signature/PerformanceProps.cs
+Signature/PerformanceScenes.cs
+Audio/FirstPersonStepLevels.cs

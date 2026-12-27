@@ -422,8 +422,11 @@ namespace Gfl2.Destroyer
                     // The moving fingers can prepare in advance; the
                     // wrist must not overtake an advancing support hand.
                     float close=1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.014f,.089f,gap));
-                    if(approachedGrip)
-                        close=Mathf.Max(close,Mathf.SmoothStep(0,1,Mathf.InverseLerp(.77f,.999f,w)));
+                    // At a high sampling rate the last approach may never
+                    // cross the per-frame motion threshold. The arrival
+                    // must still meet the fully seated pose at w=.999.
+                    float seated=Mathf.SmoothStep(0,1,Mathf.InverseLerp(.77f,.999f,w));
+                    close=Mathf.Max(close,seated);
                     position*=Mathf.Lerp(.20f,1f,close);
                 }
                 var targetWrist=p[wrist];

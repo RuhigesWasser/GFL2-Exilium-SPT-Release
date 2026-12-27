@@ -284,7 +284,7 @@ namespace Gfl2.Destroyer
         {
             string cacheKey = keepReadable ? "fx:" + id : id;
             if (lease.Meshes.TryGetValue(cacheKey,out Mesh cached)) return cached;
-            using (var r = Open("meshes",id))
+            using (var r = lease.SceneTextures == null ? Open("meshes",id) : SceneTexture(lease.SceneTextures,id, true))
             {
                 int version = r.ReadInt32(), count = r.ReadInt32(), groups = r.ReadInt32();
                 int stride = version == 2 ? 18 : 12;
@@ -392,7 +392,7 @@ namespace Gfl2.Destroyer
         {
             if (string.IsNullOrEmpty(id)) return null;
             if (lease.Textures.TryGetValue(id,out Texture2D cached)) return cached;
-            using (var r = Open("textures",id))
+            using (var r = lease.SceneTextures == null ? Open("textures",id) : SceneTexture(lease.SceneTextures,id))
             {
                 int version = r.ReadInt32(), w = r.ReadInt32(), h = r.ReadInt32(), format = r.ReadInt32();
                 int levels = r.ReadInt32(), linear = r.ReadInt32();
@@ -460,6 +460,7 @@ namespace Gfl2.Destroyer
     internal sealed class SignatureVisualLease : MonoBehaviour
     {
         internal bool LinearTarget, Held, World, FirstPerson;
+        internal string SceneTextures;
         internal bool HasLayeredBody;
         internal HandEnvelope HandHull;
         internal Transform MovingSection;

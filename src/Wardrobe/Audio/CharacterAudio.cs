@@ -20,7 +20,7 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer;
 
-internal sealed class CharacterAudio : IDisposable
+internal sealed partial class CharacterAudio : IDisposable
 {
 	[Serializable]
 	internal sealed class Manifest
@@ -105,6 +105,7 @@ internal sealed class CharacterAudio : IDisposable
 	private struct StepContext
 	{
 		internal SoundBank Bank;
+		internal AudioClip PersonalClip;
 
 		internal string BucketKey;
 
@@ -2907,7 +2908,7 @@ internal sealed class CharacterAudio : IDisposable
 		return false;
 	}
 
-	private static void BeginStep(SoundBank __instance, BetterSource source, out StepContext __state)
+	private static void BeginStep(SoundBank __instance, BetterSource source, ref float __3, float __4, out StepContext __state)
 	{
 		__state = step;
 		step = default(StepContext);
@@ -2920,6 +2921,7 @@ internal sealed class CharacterAudio : IDisposable
 		EnsureStepFieldRefs();
 		try
 		{
+			bool personal = false;
 			object obj = ((!(observedSteps != null)) ? null : ((refObsStepSource != null) ? refObsStepSource(observedSteps) : ObservedStepSource?.GetValue(observedSteps)));
 			WardrobeChoice wardrobeChoice;
 			SurfaceSet surfaceSet;
@@ -2981,6 +2983,7 @@ internal sealed class CharacterAudio : IDisposable
 				{
 					knownStepSources.Clear();
 				}
+				personal = IsFirstPersonStep(player);
 				knownStepSources[source] = player;
 				wardrobeChoice = characterAudio.owner.AudioChoice(player);
 				surfaceSet = ((refSurface != null) ? refSurface(player) : Surface?.GetValue(player)) as SurfaceSet;
@@ -3000,7 +3003,10 @@ internal sealed class CharacterAudio : IDisposable
 			{
 				text = "Snow";
 			}
-			if ((text == "Metal" || text == "MetalThin" || text == "GarbageMetal") && MatchesClimbFootImpact(surfaceSet, __instance))
+			// Metal shares banks across running, jumping and climbing.
+			bool normalAction = personal && localSteps != null &&
+				(__instance == surfaceSet.RunSoundBank || __instance == surfaceSet.JumpSoundBank);
+			if (!normalAction && (text == "Metal" || text == "MetalThin" || text == "GarbageMetal") && MatchesClimbFootImpact(surfaceSet, __instance))
 			{
 				StepSet stepSet = characterAudio.FindStepBucket(text2, "MetalLadder", "climb") ?? characterAudio.FindStepBucket(text2, "Metal", "walk");
 				if (stepSet != null)
@@ -3041,6 +3047,7 @@ internal sealed class CharacterAudio : IDisposable
 			}
 			else if (__instance == surfaceSet.JumpSoundBank)
 			{
+				if (personal) return;
 				text3 = "run";
 				gaitFallback = "walk";
 			}
@@ -3126,18 +3133,34 @@ internal sealed class CharacterAudio : IDisposable
 					s3 = "Tiles";
 					break;
 				}
-				StepSet stepSet2 = characterAudio.ResolveStepBucketWithFallback(text2, s3, s, s2, text3, gaitFallback, isLanding);
+				bool brisk = false;
+				float cut = personal ? PersonalStepCut(text, text2, surfaceSet, __instance, __4, out brisk) : 0f;
+				if (cut < 0f) return;
+				if (brisk) text3 = "run";
+				StepSet stepSet2 = personal && isLanding
+					? characterAudio.FindStepBucket("$landing", LandingMaterial(text), "land")
+					: characterAudio.ResolveStepBucketWithFallback(text2, s3, s, s2, text3, gaitFallback, isLanding);
 				if (stepSet2?.files != null && stepSet2.files.Length != 0)
 				{
+					// Load before adjusting gain so an unavailable take leaves EFT's native cue intact.
+					AudioClip personalClip = null;
+					if (personal)
+					{
+						int idx = characterAudio.NextTakeIndex(GetBucketKey(stepSet2), stepSet2.files.Length);
+						personalClip = characterAudio.LoadCalibratedStepClip(stepSet2.files[idx], stepSet2.footwear, stepSet2.surface, stepSet2.gait);
+						if (personalClip == null || personalClip.samples <= 0 || personalClip.length <= .005f) return;
+					}
 					step = new StepContext
 					{
 						Bank = __instance,
+						PersonalClip = personalClip,
 						BucketKey = GetBucketKey(stepSet2),
 						Footwear = stepSet2.footwear,
 						Surface = stepSet2.surface,
 						Gait = stepSet2.gait,
 						Files = stepSet2.files
 					};
+					if (cut > 0f) __3 = Mathf.Clamp01(__3) * Mathf.Pow(10f, -cut / 2000f);
 					RaidPerfProfiler.AddAudioFootwearApplied();
 				}
 			}
@@ -3153,7 +3176,7 @@ internal sealed class CharacterAudio : IDisposable
 		step = __state;
 	}
 
-	private static void StepSamples(SoundBank __instance, ref AudioClip clip1, ref AudioClip clip2)
+	private static void StepSamples(SoundBank __instance, ref AudioClip clip1, ref AudioClip clip2, ref float __2)
 	{
 		CharacterAudio characterAudio = active;
 		if (characterAudio == null || step.Bank == null || step.Bank != __instance || step.Files == null || step.Files.Length == 0 || (clip1 == null && clip2 == null))
@@ -3162,6 +3185,17 @@ internal sealed class CharacterAudio : IDisposable
 		}
 		try
 		{
+			if (step.PersonalClip != null)
+			{
+				if (clip1 != null && clip2 != null)
+				{
+					clip2 = null;
+					__2 = 1f;
+				}
+				if (clip1 != null) clip1 = step.PersonalClip;
+				else clip2 = step.PersonalClip;
+				return;
+			}
 			int num = characterAudio.NextTakeIndex(step.BucketKey ?? "step:default", step.Files.Length);
 			AudioClip audioClip = characterAudio.LoadCalibratedStepClip(step.Files[num], step.Footwear, step.Surface, step.Gait);
 			if (!(audioClip == null) && audioClip.samples > 0 && !(audioClip.length <= 0.005f))

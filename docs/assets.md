@@ -10,11 +10,15 @@
 | --- | ---: | --- |
 | [Generated/](../build/generated.txt) | 28 | 平铺的 C# 数据实现。按[生成数据说明](generated.md)对照空契约提供 |
 | [Embedded/](../build/embedded.tsv) | 492 | 490 张整备室及专武 PNG、1 份帧索引 TSV、1 张唱片封面 PNG |
-| [Runtime/](../build/runtime.txt) | 9,901 | `DestroyerAppearance/` 与 `Gfl2MainMenuOverhaul/` 两个运行目录 |
+| [Runtime/](../build/runtime.txt) | 10,066 | `DestroyerAppearance/` 与 `Gfl2MainMenuOverhaul/` 两个运行目录，含 `DestroyerAppearance/SignatureMotion/Props/` 下的 165 份演出道具数据 |
 
 `Embedded/` 清单以制表符分列。第一列是输入路径，第二列是程序集里的资源名。保留 `Refit/Full/frames.tsv` 及其图像文件的对应关系，封面放在 `Embedded/TarkovDisc.png`。
 
 `Runtime/` 下直接放两个插件子目录。`Build` 只将清单列出的文件复制到输出的 `BepInEx/plugins/`。保留模型和语音配套索引、字体 OFL 以及全部语言表。文件名带 `draft` 或 `provisional` 的字幕也被[语言组件](../src/Localization/ExiliumLanguage.cs)读取。请提供通用默认值，去掉安装路径、账号、个人选择、存档和骨架策略中的 `source` 字段。
+
+### 可选衣装
+
+`Build` 和 `Assets` 核对完整清单。若自行准备了精简衣装目录，可在 `DestroyerAppearance/wardrobe.json` 的顶层提供 `optionalOutfits` 对象。键为可选搭配的完整 ID，值为同一人形已安装的 `base` 搭配 ID。已安装的搭配优先。只有缺装且映射有效时才回退，保留原来的选择，补装后可重新使用。省略该字段即可沿用完整目录的行为。
 
 ### 资源匹配
 
@@ -30,7 +34,9 @@ Pass a separate, authorized 4.1.6 input directory to `-AssetRoot`. Each inventor
 
 - [Generated](../build/generated.txt) contains 28 C# implementations directly under `Generated/`. Review them before compiling. See the [interfaces](generated.md).
 - [Embedded](../build/embedded.tsv) maps relative paths to logical names using a tab. Supply 490 panel images, `Refit/Full/frames.tsv` and `TarkovDisc.png`. Keep the frame index consistent with its images.
-- [Runtime](../build/runtime.txt) lists 9,901 files under `Runtime/DestroyerAppearance/` and `Runtime/Gfl2MainMenuOverhaul/`. Only listed files are copied to `BepInEx/plugins/`. Include the matching indices, font notices and language files, including the subtitle tables marked `draft` or `provisional`. Remove local paths, account data, personal selections, saves and rig policy provenance fields.
+- [Runtime](../build/runtime.txt) lists 10,066 files under `Runtime/DestroyerAppearance/` and `Runtime/Gfl2MainMenuOverhaul/`, including 165 scene prop files under `DestroyerAppearance/SignatureMotion/Props/`. Only listed files are copied to `BepInEx/plugins/`. Include the matching indices, font notices and language files, including the subtitle tables marked `draft` or `provisional`. Remove local paths, account data, personal selections, saves and rig policy provenance fields.
+
+`Build` and `Assets` check the full inventory. For a reduced outfit catalog, `DestroyerAppearance/wardrobe.json` can include a top-level `optionalOutfits` object mapping each optional choice ID to an installed `base` choice ID for the same Doll. Installed choices always take priority. A missing choice with a valid mapping falls back without overwriting the saved ID, so it can be restored when installed. Full catalogs can omit this field.
 
 Use matching mesh packs, bones, animations, materials and voice banks. [Battle lighting](../src/Wardrobe/Rendering/BattleLighting.cs) verifies eight Unity bundles at runtime. The [audio catalog](../src/Audio/Catalog.cs) requires matching IDs, lengths and SHA-256 values for `Soundtrack/Records.json`, `Records/*.eop` and `UI/*.pcm`. Playback uses the game's `EscapeFromTarkov_Data/Plugins/x86_64/opus.dll`.
 

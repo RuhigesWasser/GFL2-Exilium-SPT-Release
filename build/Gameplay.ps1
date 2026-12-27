@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$Work,
     [string]$AssetRoot,
     [string]$ServerRoot,
+    [switch]$ForgeMetadata,
     [switch]$Check
 )
 $ErrorActionPreference = 'Stop'
@@ -37,6 +38,7 @@ foreach ($name in 'ServerEscortTables.cs','ServerVoiceTables.cs','ServerSignatur
 function Build-Module([string]$Module, [string[]]$Options, [string[]]$References, [string[]]$Sources) {
     $lines = @('/target:library','/nologo','/nostdlib+','/langversion:latest','/optimize+','/debug-','/deterministic+')
     if ($Check) { $lines += '/define:CHECK_ONLY','/refonly' }
+    if ($ForgeMetadata) { $lines += '/define:FORGE_METADATA' }
     $lines += '/out:"' + $Work + '/' + $Module + '"'
     $lines += $Options
     foreach ($file in $References) { $lines += '/reference:"' + (Resolve-Path -LiteralPath $file).ProviderPath + '"' }

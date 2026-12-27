@@ -2027,16 +2027,15 @@ internal sealed class NativeLayer : IDisposable
 				{
 					for (int num47 = 0; num47 < visible.Count; num47++)
 					{
-						if (visible[num47].Rig is OriginalRig { HeldAppearance: var heldAppearance } && (bool)heldAppearance && heldAppearance.isActiveAndEnabled && (cam.cullingMask & (1 << heldAppearance.gameObject.layer)) != 0)
+						if (!(visible[num47].Rig is OriginalRig portrait)) continue;
+						AddHeld(portrait.PerformanceLayer);
+						AddHeld(portrait.HeldAppearance);
+
+						void AddHeld(SignatureHeldModel item)
 						{
-							if (list2 == null)
-							{
-								list2 = (value.HeldGroup = new List<SignatureHeldModel>(4));
-							}
-							if (!list2.Contains(heldAppearance))
-							{
-								list2.Add(heldAppearance);
-							}
+							if (!item || !item.isActiveAndEnabled || (cam.cullingMask & (1 << item.gameObject.layer)) == 0) return;
+							if (list2 == null) list2 = value.HeldGroup = new List<SignatureHeldModel>(4);
+							if (!list2.Contains(item)) list2.Add(item);
 						}
 					}
 				}
@@ -3426,7 +3425,9 @@ internal sealed class NativeLayer : IDisposable
 			for (int j = 0; j < portraitGearScratch.Count; j++)
 			{
 				Renderer renderer = portraitGearScratch[j];
-				if (renderer == null || !renderer.enabled || renderer.forceRenderingOff || entries.ContainsKey(renderer.GetInstanceID()) || (cam.cullingMask & (1 << renderer.gameObject.layer)) == 0 || (visible[i].Rig is OriginalRig originalRig && (bool)originalRig.HeldAppearance && renderer.transform.IsChildOf(originalRig.HeldAppearance.transform)))
+				if (renderer == null || !renderer.enabled || renderer.forceRenderingOff || entries.ContainsKey(renderer.GetInstanceID()) || (cam.cullingMask & (1 << renderer.gameObject.layer)) == 0 || (visible[i].Rig is OriginalRig originalRig &&
+					((originalRig.HeldAppearance && renderer.transform.IsChildOf(originalRig.HeldAppearance.transform)) ||
+					(originalRig.PerformanceLayer && renderer.transform.IsChildOf(originalRig.PerformanceLayer.transform)))))
 				{
 					continue;
 				}

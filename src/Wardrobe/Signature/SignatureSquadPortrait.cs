@@ -205,7 +205,7 @@ namespace Gfl2.Destroyer
             }
             else
             {
-                ConfigureDollPose(bookModel,defaultModel);
+                ConfigureDollPose(bookModel,defaultModel,!portraitCommander);
                 FitDollContact(subject.GetComponent<SignatureVisualLease>());
             }
             Root.transform.SetParent(costume.Holder.parent,false);

@@ -1,6 +1,5 @@
-using System.Diagnostics;
+using Gfl2.CharacterAppearance.Server;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 
-[assembly: AssemblyInformationalVersion("1.0.0")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion(ModMetadata.ModuleVersion)]
+[assembly: AssemblyVersion(ModMetadata.ModuleVersion + ".0")]

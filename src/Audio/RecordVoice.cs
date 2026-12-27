@@ -117,12 +117,13 @@ internal sealed class RecordVoice : IDisposable
 		}
 	}
 
-	internal void Apply(float t, bool zero, float speech)
+	internal void Apply(float t, bool zero, float speech, float scale)
 	{
 		Level = Mathf.Clamp01(t);
 		if ((bool)Source)
 		{
-			Source.volume = Track.Gain * Mathf.Sin(Level * MathF.PI * 0.5f) * speech;
+			// Limit the source before fading so speech ducking still works at high gain.
+			Source.volume = Mathf.Clamp01(Track.Gain * scale) * Mathf.Sin(Level * MathF.PI * 0.5f) * speech;
 			Source.mute = zero;
 		}
 	}

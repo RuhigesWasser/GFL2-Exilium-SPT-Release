@@ -7,7 +7,12 @@ using UnityEngine;
 namespace Gfl2.Destroyer
 {
 #pragma warning disable 0649
-    [Serializable] internal sealed class WardrobeManifest { public int version; public WardrobeCharacter[] characters; }
+    [Serializable] internal sealed class WardrobeManifest
+    {
+        public int version;
+        public WardrobeCharacter[] characters;
+        public Dictionary<string, string> optionalOutfits;
+    }
     [Serializable] internal sealed class WardrobeCharacter { public string id,name; public bool selfOnly; public WardrobeSkin[] skins; }
     [Serializable] internal sealed class WardrobeSkin { public string id,name,folder,footwear; public WardrobeGroup[] groups; public WardrobeVariant[] variants; }
     [Serializable] internal sealed class WardrobeGroup { public string name; public WardrobeOption[] options; }
@@ -152,7 +157,8 @@ namespace Gfl2.Destroyer
             if (skippedMissing > 0 && Rendering.Plugin.Log != null)
                 Rendering.Plugin.Log.LogInfo("Modular wardrobe scan: skipped " + skippedMissing + " uninstalled optional appearance entries.");
 
-            Manifest = new WardrobeManifest { version = raw.version, characters = validCharacters.ToArray() };
+            raw.characters = validCharacters.ToArray();
+            Manifest = raw;
         }
 
         private string ResolvePath(string relative)
@@ -168,7 +174,17 @@ namespace Gfl2.Destroyer
             if (id == AppearanceSync.ModelId) id = "gfl2.destroyer.cn29186.base.default";
             else if (id == "gfl2.commandermale.cn29186.tactical.glasses") id = "gfl2.commandermale.cn29186.base.glasses";
             else if (id != null && id.StartsWith("gfl2.commandermale.cn29186.tactical", StringComparison.Ordinal)) id = "gfl2.commandermale.cn29186.base.default";
-            return id != null && choices.TryGetValue(id, out var value) ? value : null;
+            if (string.IsNullOrEmpty(id)) return null;
+            if (choices.TryGetValue(id, out var value)) return value;
+
+            // Keep the saved choice intact when only the default outfit is installed.
+            // A catalog may map a known optional variant only to that same Doll's base.
+            if (Manifest.optionalOutfits == null || !Manifest.optionalOutfits.TryGetValue(id, out var fallback)
+                || string.IsNullOrEmpty(fallback) || !choices.TryGetValue(fallback, out value)
+                || value.Skin.id != "base" || IsEnemyChoice(value)
+                || !id.StartsWith(value.Character.id + ".", StringComparison.Ordinal))
+                return null;
+            return value;
         }
 
         internal WardrobeChoice FindPlayable(string id)

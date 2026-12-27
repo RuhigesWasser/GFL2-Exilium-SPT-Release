@@ -399,7 +399,8 @@ namespace Gfl2.Destroyer
             // Keep both authored EFT hand animations for a matching compact host.
             // The cosmetic follows the palm, with no second pose solve.
             // A PMC can wear any actor. Never import that actor's unrelated weapon pose.
-            if (!nativeCompact && !portraitCommander) costume.SampleHands(armFrame,defaultModel);
+            if (!nativeCompact && !portraitCommander && !string.IsNullOrEmpty(defaultModel))
+                costume.SampleHands(armFrame,defaultModel);
             useAuthoredWrist=model==defaultModel && !portraitCommander;
             armFrame.PistolPair=Type==1 && !nativeCompact && !compact;
             float h=top ? Mathf.Clamp(sight.y-.105f,-.09f,-.035f) : -.07f;

@@ -148,6 +148,21 @@ namespace Gfl2.Destroyer
             if(!joined && (neutralTime<.12f || steadyMarker[side]<2 || motion!=SignatureAction.Idle || changeMix>.001f))return;
             var basis=Quaternion.LookRotation(f.Axis,f.Across);
             var inv=Quaternion.Inverse(basis);
+            // The wrist and fingers now share a settled, measured seat.
+            // Hold its renderer and section together through the handoff to
+            // idle, instead of choosing a new arc while the gun is lifting.
+            // Keep movable grips, paired hands and raised loops on their own paths.
+            if(joined && side==0 && display==null && profile.DuringDraw &&
+               !f.Column && !f.Overhand && !f.OffsetLoop && !f.Joined)
+            {
+                ref var seat=ref preparedGrip[0];
+                if(seat.Section==profile && seat.Surface && seat.Surface==SelectedSurface(0) &&
+                   seat.Pivot==nativePivots[0] && seat.Surface.enabled && seat.Surface.gameObject.activeInHierarchy)
+                {
+                    retainedSurface[0]=seat.Surface;
+                    seat=default;
+                }
+            }
             neutralContact[side]=new RestContact{Display=display,Body=shell,Native=profile,Section=f,Wrist=inv*(p[s+Wrist]-f.Center),
                 WaitForTrigger=joined && side==1 && HasPrimaryProfile(f,display,out _)};
             if(s==0 && b25Surface>=0 && display==null && f.Column)

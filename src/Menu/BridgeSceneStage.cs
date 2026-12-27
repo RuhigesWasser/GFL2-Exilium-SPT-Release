@@ -532,6 +532,99 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 
 		private readonly ResidentOutfit _wardrobe;
 
+		// The handoff was authored on an unarmed resident. Keep only an
+		// accessory which the native pose already puts in a hand. The arm
+		// remains on its approved track; the grip follows that arm.
+		private sealed class CarriedProp
+		{
+			private readonly Transform joint,hand;
+			private readonly bool[] local;
+			private Vector3 offset;
+			private Quaternion turn;
+			internal bool Owns(int i)=>local[i];
+
+			private CarriedProp(Transform root,Transform wrist,Transform[] bones)
+			{
+				joint=root;hand=wrist;local=new bool[bones.Length];
+				for(int i=0;i<bones.Length;i++)
+					local[i]=bones[i]==root || bones[i].IsChildOf(root);
+			}
+
+			internal static CarriedProp Find(Transform[] joints,string[] names,
+				System.Collections.Generic.ICollection<string> allowed,Transform frame)
+			{
+				if(allowed==null || allowed.Count==0)return null;
+				var members=new System.Collections.Generic.HashSet<Transform>();
+				for(int i=0;i<names.Length;i++)
+					if(allowed.Contains(names[i]))members.Add(joints[i]);
+				int left=Array.IndexOf(names,"Wrist_L"),right=Array.IndexOf(names,"Wrist_R");
+				int head=Array.IndexOf(names,"Head_M");
+				if(left<0 || right<0 || head<0)return null;
+				float radius=.14f*frame.TransformVector(Vector3.right).magnitude;
+				CarriedProp found=null;
+				foreach(var node in members){
+					// Exclude face accessories, unweighted scene roots and
+					// anything which could move an arm rather than a prop.
+					if(members.Contains(node.parent) || node.IsChildOf(joints[head]) ||
+					joints[left].IsChildOf(node) || joints[right].IsChildOf(node) ||
+					joints[head].IsChildOf(node) || node.localScale.sqrMagnitude<.002f)continue;
+					float a=(node.position-joints[left].position).magnitude;
+					float b=(node.position-joints[right].position).magnitude;
+					if(Mathf.Min(a,b)>radius || Mathf.Max(a,b)<=radius)continue;
+					if(found!=null)return null;
+					found=new CarriedProp(node,joints[a<b?left:right],joints);
+				}
+				return found;
+			}
+
+			internal void Store()
+			{
+				offset=hand.InverseTransformPoint(joint.position);
+				turn=Quaternion.Inverse(hand.rotation)*joint.rotation;
+			}
+
+			internal void Apply(float amount)
+			{
+				joint.SetPositionAndRotation(hand.TransformPoint(offset),hand.rotation*turn);
+				// The native scale was freshly sampled before this handoff.
+				// Do not accumulate scale changes or modify the live outfit.
+				joint.localScale*=Mathf.Clamp01(amount);
+			}
+		}
+		private readonly System.Collections.Generic.ICollection<string> _propJoints;
+		private CarriedProp _carry;
+		private bool _gripResolved;
+		private IDisposable _performance;
+		private Action<float> _samplePerformance;
+		private ContactFit _contactFit;
+
+		// This optional wardrobe extension owns just this take. Older
+		// wardrobe versions and costumes without a prop keep their pose.
+		private System.Collections.Generic.ICollection<string> BindPerformance(SpawnedDollActor actor,string model,string directory){
+			var pack=actor.WardrobePack;
+			var open=pack?.GetType().GetMethod("OpenPerformanceProps",AllFlags);
+			if(open==null)return null;
+			try{
+				_performance=open.Invoke(pack,new object[]{actor.RigInstance,BridgeLayer,true}) as IDisposable;
+				if(_performance==null)return null;
+				var type=_performance.GetType();
+				var joints=type.GetProperty("PerformanceJoints",AllFlags)?.GetValue(_performance) as System.Collections.Generic.ICollection<string>;
+				if(joints==null)throw new InvalidDataException("Missing accessory tracks");
+				_samplePerformance=(Action<float>)Delegate.CreateDelegate(typeof(Action<float>),_performance,type.GetMethod("SampleContact",AllFlags));
+				if(joints.Contains("Mask01"))_contactFit=ContactFit.For(actor,model,directory);
+				return joints;
+			}catch(Exception e){
+				ReleasePerformance();
+				Plugin.Log?.LogWarning("[Contact] Accessory binding skipped for "+model+" "+e.GetBaseException().Message);
+				return null;
+			}
+		}
+		private void ReleasePerformance(){
+			_samplePerformance=null;
+			_contactFit?.Dispose();_contactFit=null;
+			_performance?.Dispose();_performance=null;
+		}
+
 		private readonly FieldInfo _heldField;
 
 		private readonly Component _layer;
@@ -623,7 +716,8 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 				{
 					Frame.SetParent(actor.Root.transform, worldPositionStays: true);
 				}
-				_wardrobe = new ResidentOutfit(_joints, track, directory);
+				_propJoints = BindPerformance(actor, info.model, directory);
+				_wardrobe = new ResidentOutfit(_joints, track, directory, _propJoints);
 				_fittings = AccessoryFit.Bind(_joints, track, _wardrobe, directory);
 				Media = new FaceMedia(Frame, info, directory);
 				Effects = new FaceEffects(stage, actor, Frame, info, directory, flag2, _wardrobe);
@@ -708,10 +802,17 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 			}
 			if (_edge != null)
 			{
+				if (!_gripResolved)
+				{
+					_carry = CarriedProp.Find(_joints, Track.Info.joints, _propJoints, Frame);
+					_gripResolved = true;
+				}
+				_carry?.Store();
 				for (int k = 0; k < _joints.Length; k++)
 				{
-					_edge.Put(k, _joints[k], _base[k], _world[k], Frame);
+					if (_carry == null || !_carry.Owns(k)) _edge.Put(k, _joints[k], _base[k], _world[k], Frame);
 				}
+				_carry?.Apply(amount);
 			}
 			else if (Track.PassageData != null)
 			{
@@ -761,6 +862,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 				Weight = EaseSelection((clock + num * 0.57f) / (num * 0.48f)) * (1f - EaseSelection((clock - Duration) / 0.513f));
 			}
 			Pose(Weight);
+			_samplePerformance?.Invoke(clock);
 			float[] value = Track.Value;
 			int lens = Track.Lens;
 			Vector3 destination = Frame.TransformPoint(Pos27(value, lens));
@@ -803,6 +905,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 					UnityEngine.Object.Destroy(_layer);
 				}
 				_stage._cinematicLens?.Clear();
+				ReleasePerformance();
 				Effects?.Dispose();
 				Media?.Dispose();
 				if ((bool)Frame)
@@ -3646,7 +3749,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 			return _stowed.Contains(joint);
 		}
 
-		internal ResidentOutfit(Transform[] joints, FaceTrack track, string directory)
+		internal ResidentOutfit(Transform[] joints, FaceTrack track, string directory, ICollection<string> props)
 		{
 			string path = Path.Combine(directory, "resident-equipment.json");
 			Rule rule = null;
@@ -3675,6 +3778,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 			{
 				Transform transform = joints[i];
 				string text = info.joints[i];
+				if (props != null && props.Contains(text)) continue;
 				Vector3 localScale = transform.localScale;
 				Vector3 localPosition = transform.localPosition;
 				if (Mathf.Max(Mathf.Abs(localScale.x), Mathf.Max(Mathf.Abs(localScale.y), Mathf.Abs(localScale.z))) <= 0.2f || (localPosition.sqrMagnitude > 4f && text != "Root_M"))

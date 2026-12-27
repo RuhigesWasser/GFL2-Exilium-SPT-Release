@@ -186,7 +186,11 @@ namespace Gfl2.Destroyer
             directMelee = false;
             if (!Alive) return;
             ReleaseSpineNodes();
-            if (dead) ResetFootPlacement();
+            if (dead)
+            {
+                ResetFootPlacement();
+                walkWaistFrame = -10;
+            }
             if (dead && !isDead) { frozenAnimTime = (portrait ? Time.unscaledTime : Time.time) - clockStart; isDead = true; hasArmBlend = false; secondaryPhysics?.ResetState(); }
             else if (!dead && isDead) { isDead = false; hasArmBlend = false; secondaryPhysics?.ResetState(); }
 
@@ -289,7 +293,9 @@ namespace Gfl2.Destroyer
                 bool fixedBody = CanPlaceCommander(dead, skipSecondary);
                 bool freePosture = fixedBody && !hasTorsoKit && !wornPauldronsTarget &&
                     (wornTorsoEnvelope == null || !wornTorsoEnvelope.HasGear) && smoothedPauldronBlend < .001f;
+                commanderBodyActive = fixedBody;
                 lightArms = freePosture;
+                if (fixedBody) UpdateCommanderTravel(holder.transform);
                 stanceLock = freePosture ? StandingWeight() : 0f;
                 float kneeSettle = 0f;
 

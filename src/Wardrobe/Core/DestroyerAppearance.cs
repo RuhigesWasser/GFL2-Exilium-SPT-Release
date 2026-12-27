@@ -22,7 +22,7 @@ namespace Gfl2.Destroyer
         private void OnDisable() { Owner?.RestoreVisibleDrivers(); Owner?.RestoreWeaponShiftsBeforeSimulation(); }
     }
 
-    [BepInPlugin("local.gfl2.destroyerappearance", "GFL2 Character Wardrobe", PluginVersion)]
+    [BepInPlugin("local.gfl2.destroyerappearance", PluginName, PluginVersion)]
     [BepInDependency("top.himesamanoyume.miyakocarryservice", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.terkoiz.freecam", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.janky.hollywoodcam", BepInDependency.DependencyFlags.SoftDependency)]
@@ -30,6 +30,11 @@ namespace Gfl2.Destroyer
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed partial class DestroyerAppearance : BaseUnityPlugin
     {
+#if FORGE_METADATA
+        private const string PluginName = "pxfield-Exilium";
+#else
+        private const string PluginName = "GFL2 Character Wardrobe";
+#endif
         internal const string PluginVersion = "0.27.1";
         private sealed class Change
         {
@@ -286,6 +291,7 @@ namespace Gfl2.Destroyer
             public bool IsWeaponSlot;
             public PlayerBody.SlotView WeaponSlot;
             public Transform WeaponRoot;
+            public Transform WeaponParent;
         }
         private readonly Dictionary<Renderer, WearRecord> hiddenWear = new Dictionary<Renderer, WearRecord>();
         private readonly HashSet<Renderer> hiddenWeaponRenderers = new HashSet<Renderer>();
@@ -296,14 +302,26 @@ namespace Gfl2.Destroyer
         {
             internal PlayerBody Body;
             internal float ExpireAt;
-            internal readonly List<KeyValuePair<Renderer, bool>> Renderers = new List<KeyValuePair<Renderer, bool>>();
+            internal readonly Dictionary<Renderer, bool> Renderers = new Dictionary<Renderer, bool>();
+
+            internal void Hide(Renderer r)
+            {
+                // Different LOD entries can reference the same renderer. Keep the first snapshot.
+                if (!Renderers.ContainsKey(r)) Renderers.Add(r, r.forceRenderingOff);
+                r.forceRenderingOff = true;
+            }
+
+            internal bool TryTake(Renderer r, out bool saved)
+            {
+                if (!Renderers.TryGetValue(r, out saved)) return false;
+                Renderers.Remove(r);
+                return true;
+            }
+
             internal void Restore()
             {
-                for (int i = 0; i < Renderers.Count; i++)
-                {
-                    var kv = Renderers[i];
-                    if (kv.Key != null) kv.Key.forceRenderingOff = kv.Value;
-                }
+                foreach (var kv in Renderers)
+                    if (kv.Key != null && kv.Key.forceRenderingOff) kv.Key.forceRenderingOff = kv.Value;
                 Renderers.Clear();
             }
         }
@@ -849,6 +867,7 @@ namespace Gfl2.Destroyer
                 dedicatedSkinList.Remove(change.Dedicated);
             }
             if (lowerBody != null && lowerBody.Owns(change.Renderer)) ReleaseLowerBody();
+            if (heldShadow != null && heldShadow.Owns(change)) ReleaseHeldShadow();
             if (signatureRig != null && change.SourceRig == signatureRig && change.Slot < 3)
                 ReleasePresentationSkin();
             change.Binding?.Hand?.Dispose();

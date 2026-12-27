@@ -13,15 +13,6 @@ namespace Gfl2.ElmoAudio;
 
 internal sealed class NativeMix : IDisposable
 {
-	private sealed class Route
-	{
-		internal AudioMixerGroup Group;
-
-		internal bool Spatial;
-
-		internal bool Music;
-	}
-
 	private readonly GameObject host;
 
 	private readonly Catalog db;
@@ -39,16 +30,6 @@ internal sealed class NativeMix : IDisposable
 	private bool oldMute;
 
 	private AudioMixer lastMaster;
-
-	private AudioMixerGroup ambient;
-
-	private readonly Dictionary<AudioSource, Route> linked = new Dictionary<AudioSource, Route>();
-
-	private readonly List<AudioSource> gone = new List<AudioSource>();
-
-	private float nextPrune;
-
-	private bool restoreOnResolve;
 
 	private readonly Dictionary<int, AudioClip> cues = new Dictionary<int, AudioClip>();
 
@@ -185,7 +166,8 @@ internal sealed class NativeMix : IDisposable
 		GUISounds gUISounds = (Singleton<GUISounds>.Instantiated ? Singleton<GUISounds>.Instance : null);
 		AudioMixer masterMixer = SoundSettingsController.MasterMixer;
 		SoundSettingsGroup soundSettingsGroup = ((!Singleton<SettingsManager>.Instantiated) ? null : Singleton<SettingsManager>.Instance?.Sound?.Settings);
-		MusicZero = soundSettingsGroup == null || soundSettingsGroup.OverallVolume.Value == 0 || soundSettingsGroup.MusicVolume.Value == 0;
+		MusicZero = soundSettingsGroup == null || soundSettingsGroup.OverallVolume.Value == 0 ||
+			soundSettingsGroup.MusicVolume.Value == 0 || owner.MusicLoudnessScale.Value <= 0f;
 		InterfaceZero = soundSettingsGroup == null || soundSettingsGroup.OverallVolume.Value == 0 || soundSettingsGroup.InterfaceVolume.Value == 0;
 		hideoutZero = soundSettingsGroup == null || soundSettingsGroup.OverallVolume.Value == 0 || soundSettingsGroup.HideoutVolume.Value == 0;
 		Results = soundSettingsGroup?.MusicOnRaidEnd.Value ?? false;
@@ -195,11 +177,6 @@ internal sealed class NativeMix : IDisposable
 			AudioSource audioSource = native;
 			AudioMixerGroup music = Music;
 			AudioMixerGroup uI = UI;
-			if (lastMaster != masterMixer)
-			{
-				ReleaseExisting();
-				ambient = null;
-			}
 			native = ((gUISounds == null) ? null : (musicField?.GetValue(gUISounds) as AudioSource));
 			Music = (native ? native.outputAudioMixerGroup : null);
 			if (!Music || Music.name != "Music" || Music.audioMixer != masterMixer)
@@ -254,29 +231,6 @@ internal sealed class NativeMix : IDisposable
 			lastGui = gUISounds;
 			lastMaster = masterMixer;
 		}
-		if (linked.Count > 0 && (restoreOnResolve || Time.unscaledTime >= nextPrune))
-		{
-			nextPrune = Time.unscaledTime + 3f;
-			restoreOnResolve = false;
-			foreach (KeyValuePair<AudioSource, Route> item in linked)
-			{
-				AudioSource key = item.Key;
-				Route value = item.Value;
-				if (!key)
-				{
-					gone.Add(key);
-				}
-				else if (!key.outputAudioMixerGroup && (bool)lastMaster)
-				{
-					Bind(key, value);
-				}
-			}
-			foreach (AudioSource item2 in gone)
-			{
-				linked.Remove(item2);
-			}
-			gone.Clear();
-		}
 		bool flag = InterfaceZero || !UI;
 		if ((bool)cabin && cabin.mute != flag)
 		{
@@ -298,87 +252,9 @@ internal sealed class NativeMix : IDisposable
 
 	internal bool SilentGroup(AudioSource src)
 	{
-		AudioMixerGroup outputAudioMixerGroup = src.outputAudioMixerGroup;
-		if ((bool)outputAudioMixerGroup)
-		{
-			if (!InterfaceZero || !(outputAudioMixerGroup == UI))
-			{
-				if (hideoutZero && outputAudioMixerGroup == ambient)
-				{
-					return outputAudioMixerGroup.name == "Hideout";
-				}
-				return false;
-			}
-			return true;
-		}
-		return false;
-	}
-
-	internal void RouteExisting(AudioSource source, bool spatial = false, bool music = false)
-	{
-		if ((bool)source && !source.outputAudioMixerGroup)
-		{
-			if (!linked.TryGetValue(source, out var value))
-			{
-				linked.Add(source, value = new Route());
-			}
-			value.Music = music;
-			value.Spatial = spatial;
-			if ((bool)lastMaster)
-			{
-				Bind(source, value);
-			}
-			else
-			{
-				restoreOnResolve = true;
-			}
-		}
-	}
-
-	private void Bind(AudioSource source, Route route)
-	{
-		if (route.Spatial && !ambient)
-		{
-			AudioMixerGroup[] array = lastMaster.FindMatchingGroups("Hideout");
-			foreach (AudioMixerGroup audioMixerGroup in array)
-			{
-				if ((bool)audioMixerGroup && audioMixerGroup.name == "Hideout")
-				{
-					ambient = audioMixerGroup;
-					break;
-				}
-			}
-			if (!ambient)
-			{
-				array = lastMaster.FindMatchingGroups("Master");
-				foreach (AudioMixerGroup audioMixerGroup2 in array)
-				{
-					if ((bool)audioMixerGroup2 && audioMixerGroup2.name == "Master")
-					{
-						ambient = audioMixerGroup2;
-						break;
-					}
-				}
-			}
-		}
-		AudioMixerGroup audioMixerGroup3 = (route.Music ? Music : ((route.Spatial && (bool)ambient) ? ambient : UI));
-		if ((bool)audioMixerGroup3)
-		{
-			source.outputAudioMixerGroup = audioMixerGroup3;
-			route.Group = audioMixerGroup3;
-		}
-	}
-
-	internal void ReleaseExisting()
-	{
-		foreach (KeyValuePair<AudioSource, Route> item in linked)
-		{
-			if ((bool)item.Key && item.Key.outputAudioMixerGroup == item.Value.Group)
-			{
-				item.Key.outputAudioMixerGroup = null;
-			}
-		}
-		restoreOnResolve = true;
+		var group = src.outputAudioMixerGroup;
+		return group && ((InterfaceZero && group == UI) ||
+			(hideoutZero && group.audioMixer == lastMaster && group.name == "Hideout"));
 	}
 
 	internal void DeviceReset(bool keepClaim = false)
@@ -387,9 +263,7 @@ internal sealed class NativeMix : IDisposable
 		{
 			Release();
 		}
-		ReleaseExisting();
 		Silence();
-		ambient = null;
 		if ((bool)cabin)
 		{
 			UnityEngine.Object.Destroy(cabin);
@@ -468,7 +342,8 @@ internal sealed class NativeMix : IDisposable
 			EnsureCues();
 		}
 		AudioClip value = default(AudioClip);
-		if (!UI || !cues.TryGetValue(90022, out value) || cut)
+		float scale = owner.CabinAmbienceScale.Value;
+		if (!UI || !cues.TryGetValue(90022, out value) || cut || scale <= 0f)
 		{
 			if ((bool)cabin)
 			{
@@ -489,8 +364,9 @@ internal sealed class NativeMix : IDisposable
 		{
 			cabin.Play();
 		}
-		float target = (on ? (gain[90022] * (dim ? 0.5f : 1f) * Mathf.Sqrt(owner.Speech.Gain)) : 0f);
-		float maxDelta = gain[90022] * Time.unscaledDeltaTime / (on ? 0.62f : 0.22f);
+		float level = Mathf.Clamp01(gain[90022] * scale);
+		float target = (on ? (level * (dim ? 0.5f : 1f) * Mathf.Sqrt(owner.Speech.Gain)) : 0f);
+		float maxDelta = Mathf.Max(gain[90022], level) * Time.unscaledDeltaTime / (on ? 0.62f : 0.22f);
 		cabin.volume = Mathf.MoveTowards(cabin.volume, target, maxDelta);
 		if (!on && cabin.volume == 0f)
 		{
@@ -588,6 +464,5 @@ internal sealed class NativeMix : IDisposable
 	public void Dispose()
 	{
 		DeviceReset();
-		linked.Clear();
 	}
 }

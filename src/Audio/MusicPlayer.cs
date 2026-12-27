@@ -394,9 +394,10 @@ internal sealed class MusicPlayer : IDisposable
 		mix.Claim();
 		double dspTime = AudioSettings.dspTime;
 		float gain = plugin.Speech.Gain;
+		float scale = plugin.MusicLoudnessScale.Value;
 		if (!live.Started(dspTime))
 		{
-			tail?.Apply(tailAt, mix.MusicZero, gain);
+			tail?.Apply(tailAt, mix.MusicZero, gain, scale);
 			return;
 		}
 		if (live.Track.Loop)
@@ -414,10 +415,10 @@ internal sealed class MusicPlayer : IDisposable
 			return;
 		}
 		float num2 = Mathf.Min(1f, live.Level + Math.Min(Time.unscaledDeltaTime, 0.08f) / seconds);
-		live.Apply(num2, mix.MusicZero, gain);
+		live.Apply(num2, mix.MusicZero, gain, scale);
 		if (tail != null)
 		{
-			tail.Apply(tailAt * (1f - num2), mix.MusicZero, gain);
+			tail.Apply(tailAt * (1f - num2), mix.MusicZero, gain, scale);
 			if (num2 >= 1f || tail.Complete(dspTime))
 			{
 				tail.Dispose();

@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$Work,
     [string]$AssetRoot,
     [string[]]$Embedded,
+    [switch]$ForgeMetadata,
     [switch]$Check
 )
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,7 @@ function Build-ClientModule([string]$Module, [string[]]$Sources, [string[]]$Refe
     $options = @('/nologo','/nostdlib+','/optimize+','/nowarn:0649','/target:library','/langversion:latest',
                  '/codepage:65001','/debug-','/deterministic+',('/out:"'+$target+'/'+$Module+'.dll"'))
     if ($Check) { $options += '/define:CHECK_ONLY','/refonly' }
+    if ($ForgeMetadata) { $options += '/define:FORGE_METADATA' }
     foreach ($path in $References) { $options += '/reference:"' + (Get-Item -LiteralPath $path).FullName + '"' }
     foreach ($path in $Sources) { $options += '"' + (Get-Item -LiteralPath $path).FullName + '"' }
     foreach ($row in $Resources) {

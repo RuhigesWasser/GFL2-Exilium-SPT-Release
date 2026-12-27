@@ -470,7 +470,7 @@ namespace Gfl2.Destroyer
             p[first+2]=p[first+1]+q[first+1]*shape.FingerAxis[first+1];
         }
 
-        private int handleKey;
+        private int handleKey, foreEndKey;
         private int b25Surface=-1;
         private void TrackSupportGeometry(Transform root)
         {
@@ -484,8 +484,15 @@ namespace Gfl2.Destroyer
                 if(part.name.StartsWith("foregrip_all_zenit_b25u_rk_1_LOD",StringComparison.OrdinalIgnoreCase))
                     b25Surface=i;
             }
-            if(key==handleKey)return;
-            handleKey=key;
+            // A handguard can finish loading after the receiver has already
+            // been sampled. Invalidate that provisional seat, including its
+            // motion history, but keep it across mere renderer reordering.
+            int guard=0;
+            foreach(var part in foreEnds)
+                if(part && part.enabled && part.gameObject.activeInHierarchy)
+                    guard=unchecked(guard+part.GetInstanceID());
+            if(key==handleKey && guard==foreEndKey)return;
+            handleKey=key;foreEndKey=guard;
             retainedSurface[0]=null;sections[0]=null;chosen[0]=-1;preparedGrip[0]=default;
             consecutive[0]=0;nativeLocal[0]=default;
             haveShape[0]=false;settledPose[0]=default;neutralContact[0]=default;
@@ -671,7 +678,9 @@ namespace Gfl2.Destroyer
         private bool ClearNativeThumb()
         {
             var surface=targets[0];var section=sections[0];
-            if(!surface.Column || surface.Paired || surface.OffsetLoop || activeArt!=null ||
+            bool cradle=!surface.Column && !surface.Overhand && !surface.Joined;
+            if((!surface.Column && !cradle) || surface.Paired || surface.OffsetLoop || activeArt!=null ||
+               (cradle && (confidence[0]<.995f || section==null || section.Moving)) ||
                section==null || !section.HasTravel || !nativePivots[0] || confidence[0]<.17f ||
                lastGestureBlend>.01f || supportAway || wristAway)return false;
             var local=section.CoordinatesIn(nativePivots[0]);
@@ -685,19 +694,73 @@ namespace Gfl2.Destroyer
                 var point=ProbePosition(pad);
                 var coordinates=local.MultiplyPoint3x4(point);
                 if(coordinates.x>.0004f)continue;
-                float pressure=section.SignedOverlap(coordinates)+.00059f;
+                // On a horizontal fore-end measure the nearest wall, not the
+                // width of the entire stock at a bevel. Rotate the whole thumb
+                // around its base only for an actual intersection.
+                float pressure=cradle ? section.BearingDistance(coordinates) :
+                    section.SignedOverlap(coordinates)+.00059f;
+                if(cradle)
+                {
+                    if(pressure<.0003f)continue;
+                    pressure+=.00035f;
+                }
                 if(pressure<=0)continue;
                 float gain=-local.MultiplyVector(Vector3.Cross(tangent,point-p[8])).x;
-                if(gain>.023f)clearance=Mathf.Max(clearance,pressure/gain);
+                if(gain>(cradle?.018f:.023f))clearance=Mathf.Max(clearance,pressure/gain);
             }
             if(clearance<.00048f)return false;
-            var turn=Quaternion.AngleAxis(Mathf.Min(5.2f,Mathf.Rad2Deg*clearance),tangent);
+            var turn=Quaternion.AngleAxis(Mathf.Min(cradle?10f:5.2f,Mathf.Rad2Deg*clearance),tangent);
             for(int i=8;i<=10;i++)
             {
                 q[i]=turn*q[i];
                 if(i<10)p[i+1]=p[i]+q[i]*shape.FingerAxis[i];
             }
+            if(cradle && motion!=SignatureAction.Inspect && !interacting && clearance>.012f)
+                RestThumbOnWall(surface,section,local,Mathf.Min(10f,Mathf.Rad2Deg*clearance));
             return true;
+        }
+
+        // Clearing the thicker base of a layered fore-end can lift the
+        // whole thumb off the side. Let the two outer links close as a unit
+        // around the MCP, without changing IP flexion or moving the palm.
+        private void RestThumbOnWall(HandSurface surface,NativeHandSection section,Matrix4x4 local,float opening)
+        {
+            if(!shape.CanBend[8] || !shape.CanBend[9] || !shape.CanBend[10])return;
+            var axis=Vector3.Cross(p[10]-p[9],surface.Right);
+            if(axis.sqrMagnitude<.0001f)return;
+            axis.Normalize();
+            var baseFrame=Quaternion.Inverse(q[8]*shape.DigitFrame[8]);
+            var mid=q[9];var tip=q[10];var end=p[10];
+            float score=float.MaxValue;
+            Quaternion best=Quaternion.identity;
+            int count=0;
+            float limit=Mathf.Min(14f,opening*1.6f);
+            for(int k=0;k<=8;k++)
+            {
+                float degrees=limit*k/8f;
+                var turn=Quaternion.AngleAxis(degrees,axis);
+                if(k!=0 && BendInPlane(baseFrame*turn*mid*shape.DigitFrame[9],true,false,out _))continue;
+                q[9]=turn*mid;q[10]=turn*tip;
+                p[10]=p[9]+turn*(end-p[9]);
+                float pressure=0,nearest=-.016f;
+                count=0;
+                foreach(var pad in shape.OuterThumbPads)
+                {
+                    var point=local.MultiplyPoint3x4(ProbePosition(pad));
+                    if(point.x>0)continue;
+                    float d=section.BearingDistance(point);
+                    pressure=Mathf.Max(pressure,d);
+                    if(pad.Weight.boneIndex0==10){nearest=Mathf.Max(nearest,d);count++;}
+                }
+                if(k==0 && (count<3 || nearest>-.002f))break;
+                if(count<3)continue;
+                float gap=Mathf.Min(0f,nearest+.0008f);
+                float loss=gap*gap+12f*pressure*pressure+degrees*degrees*1e-9f;
+                if(k>0 && pressure>.00075f)continue;
+                if(loss<score){score=loss;best=turn;}
+            }
+            q[9]=best*mid;q[10]=best*tip;
+            p[10]=p[9]+best*(end-p[9]);
         }
 
         private Vector3[] triggerBase,triggerSpan,triggerTail;

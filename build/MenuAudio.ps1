@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][string]$Compiler,
     [Parameter(Mandatory)][string]$Work,
     [string]$AssetRoot,
+    [switch]$ForgeMetadata,
     [switch]$Check
 )
 $ErrorActionPreference = 'Stop'
@@ -47,6 +48,7 @@ function Build-BridgeModule([string]$Module, [string]$Target, [string[]]$Extra) 
     $options = @('/nologo', '/nostdlib+', '/target:library', '/langversion:latest', '/codepage:65001',
                  '/debug-', '/optimize+', '/deterministic+', '/nowarn:0649', ('/out:"' + $Target + '"'))
     if ($Check) { $options += '/define:CHECK_ONLY', '/refonly' }
+    if ($ForgeMetadata) { $options += '/define:FORGE_METADATA' }
     $options += $Extra
     foreach ($path in $references) { $options += '/reference:"' + $path + '"' }
     foreach ($file in $sources) { $options += '"' + $file.FullName + '"' }

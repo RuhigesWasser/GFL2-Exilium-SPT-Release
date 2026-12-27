@@ -352,6 +352,79 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // A clear thumb base does not prove that the tip follows the wall.
+        // For a measured fore-end try bounded swings of the metacarpal and
+        // proximal link. Keep the distal bend and the rest lengths unchanged.
+        // Evaluate the final weighted pads, not a single reach marker.
+        private void CloseForeEndThumb(HandSurface f, NativeHandSection section, Matrix4x4 local)
+        {
+            if(!section.HasTravel || section.Moving || !foreEnds.Contains(SelectedSurface(0)) ||
+               !shape.CanBend[8] || !shape.CanBend[9] || !shape.CanBend[10] ||
+               shape.OuterThumbPads.Length==0 || !driver[8] || !driver[10])return;
+            var root=q[8];var mid=q[9];var tip=q[10];
+            var a=p[8];var b=p[9];var c=p[10];
+            var baseAxis=Vector3.Cross(b-a,f.Right).normalized;
+            var distalAxis=Vector3.Cross(c-b,f.Right).normalized;
+            var forwardAxis=Vector3.Cross(b-a,f.Axis).normalized;
+            if(baseAxis.sqrMagnitude<.5f || distalAxis.sqrMagnitude<.5f)return;
+            var axis=shape.DigitFrame;
+            var start=Quaternion.Inverse(root*axis[8]);
+            var native=(driver[10].position-driver[8].position).normalized;
+            var bestRoot=Quaternion.identity;
+            var bestMid=Quaternion.identity;
+            float initial=0,best=float.PositiveInfinity,limit=.0008f;
+            void TryArc(float origin,float bend,float forward=0)
+            {
+                bool baseline=origin==0 && bend==0 && forward==0;
+                var turn=Quaternion.AngleAxis(forward,forwardAxis)*Quaternion.AngleAxis(origin,baseAxis);
+                var close=Quaternion.AngleAxis(bend,distalAxis);
+                var rel=start*close*mid*axis[9];
+                if(bend!=0f && BendInPlane(rel,true,false,out var limited))
+                    close=root*axis[8]*limited*Quaternion.Inverse(mid*axis[9]);
+                var distal=turn*close;
+                var joint=a+turn*(b-a);
+                var end=joint+distal*(c-b);
+                if(Vector3.Dot(end-a,native)<0)return;
+                q[8]=turn*root;q[9]=distal*mid;q[10]=distal*tip;
+                p[9]=joint;p[10]=end;
+                float peak=-.05f,pressure=0;
+                int count=0;
+                foreach(var pad in shape.OuterThumbPads)
+                {
+                    var point=local.MultiplyPoint3x4(ProbePosition(pad));
+                    if(point.x>0)return;
+                    float d=section.BearingDistance(point);
+                    pressure=Mathf.Max(pressure,d);
+                    if(pad.Weight.boneIndex0!=10)continue;
+                    if(d<=-.0159f)d=Mathf.Min(d,section.SignedOverlap(point));
+                    peak=Mathf.Max(peak,d);
+                    count++;
+                }
+                if(count<3)return;
+                if(baseline){initial=peak;limit=Mathf.Max(limit,pressure);}
+                float gap=Mathf.Min(0,peak+.0012f);
+                float loss=gap*gap+18f*pressure*pressure+
+                    (origin*origin*1.7f+bend*bend+forward*forward)*1.8e-9f;
+                if(loss>=best || pressure>limit)return;
+                best=loss;bestRoot=turn;bestMid=distal;
+            }
+            TryArc(0,0);
+            if(initial<-.004f)
+            {
+                // At a short fore-end the web may be behind the rear edge.
+                // Let the root sweep forward as well as inwards. Never
+                // improve the tip by pressing the base deeper into the mesh.
+                for(int i=-2;i<=4;i++)
+                    for(int j=0;j<=6;j++)TryArc(i*4f,j*5f);
+                if(initial<-.008f && forwardAxis.sqrMagnitude>.5f)
+                    for(int k=1;k<=3;k++)
+                        for(int i=-1;i<=4;i++)
+                            for(int j=0;j<=6;j++)TryArc(i*4f,j*5f,k*6f);
+            }
+            q[8]=bestRoot*root;q[9]=bestMid*mid;q[10]=bestMid*tip;
+            p[9]=a+bestRoot*(b-a);p[10]=p[9]+bestMid*(c-b);
+        }
+
         private void SpaceGripFingers(int start,HandSurface frame,CommanderView art,bool preparing=false)
         {
             int side=start/SideCount;
@@ -480,6 +553,9 @@ namespace Gfl2.Destroyer
                 CheckFingerSkin(start,frame,art,scene,section,local);
             if(start==0)ClearNativeThumb();
             if(preparing)return;
+            if(start==0 && art==null && !frame.Column && !frame.Paired && !frame.OffsetLoop &&
+               !frame.Joined && !frame.Overhand && !interacting && confidence[0]>.995f)
+                CloseForeEndThumb(frame,section,local);
             var baseRotation=Quaternion.Inverse(q[start+Wrist]);
             for(int j=start+Digits;j<start+SideCount;j++)heldShape[j]=baseRotation*q[j];
         }

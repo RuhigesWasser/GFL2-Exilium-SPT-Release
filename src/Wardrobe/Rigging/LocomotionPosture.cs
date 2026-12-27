@@ -47,7 +47,7 @@ namespace Gfl2.Destroyer
             // Pre-cull and the pre-skinning pass can both request this pose.
             // A second evaluation of one frame has no elapsed simulation time.
             if (dt <= 0f && hasPrevPelvis && gearEvaluated && ownerPlayer != null && ownerPlayer.IsYourPlayer &&
-                !ownerPlayer.FirstPersonPointOfView &&
+                (!ownerPlayer.FirstPersonPointOfView || ExternalCameraBridge.IsExternalThirdPersonActive || ExternalCameraBridge.IsAnyFreecamActive) &&
                 policy != null && policy.model == "CommanderMale" && policy.wearTarkovGear && !policy.headOnlyMode)
                 return;
 

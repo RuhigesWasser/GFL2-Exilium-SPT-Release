@@ -10,12 +10,17 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer.BigBrainBridge
 {
-    [BepInPlugin("local.gfl2.echelon.bigbrain", "GFL2 Echelon BigBrain & SAIN Bridge", "0.27.1")]
+    [BepInPlugin("local.gfl2.echelon.bigbrain", PluginName, "0.27.1")]
     [BepInDependency("xyz.drakia.bigbrain", BepInDependency.DependencyFlags.HardDependency)]
     [BepInDependency("local.gfl2.destroyerappearance", BepInDependency.DependencyFlags.HardDependency)]
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed class EchelonBigBrainPlugin : BaseUnityPlugin
     {
+#if FORGE_METADATA
+        private const string PluginName = "pxfield-ExiliumEscort";
+#else
+        private const string PluginName = "GFL2 Echelon BigBrain & SAIN Bridge";
+#endif
         // Complete EFT 4.1.6 BaseBrain.ShortName() coverage (exact verified ShortName values)
         private static readonly List<string> TargetBrainNames = new List<string>
         {

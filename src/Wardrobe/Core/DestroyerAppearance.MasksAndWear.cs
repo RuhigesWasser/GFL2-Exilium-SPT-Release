@@ -194,7 +194,7 @@ namespace Gfl2.Destroyer
                 int sid = sBody != null ? sBody.GetInstanceID() : 0;
                 if (kv.Key == null || sBody == null || (!liveBodies.Contains(sid) && !pendingImmediateBodies.Contains(sid)))
                 {
-                    if (kv.Key != null) kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
+                    if (kv.Key != null && kv.Key.forceRenderingOff) kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
                     expiredWear.Add(kv.Key);
                 }
                 else if (!kv.Key.forceRenderingOff)
@@ -228,9 +228,11 @@ namespace Gfl2.Destroyer
             {
                 var r = tempRenderers[i];
                 if (r == null || changed.ContainsKey(r.GetInstanceID()) || dedicatedSkins.ContainsKey(r) || hiddenWear.ContainsKey(r) || hiddenSkinLods.ContainsKey(r)) continue;
+                // Preview setup may precede SlotViews registration.
+                var loot = WearLootRoots.FindLoot(r.GetComponentInParent<global::DressItem>(true));
+                if (loot != null && r.transform.IsChildOf(loot)) continue;
                 if (r.name != null && (r.name.StartsWith("InnerCovenant", StringComparison.Ordinal) || r.name.StartsWith("OuterPledge", StringComparison.Ordinal))) continue;
-                mask.Renderers.Add(new KeyValuePair<Renderer, bool>(r, r.forceRenderingOff));
-                r.forceRenderingOff = true;
+                mask.Hide(r);
             }
             if (mask.Renderers.Count > 0) pendingPreviewMasks[id] = mask;
         }
@@ -261,8 +263,7 @@ namespace Gfl2.Destroyer
                     {
                         var r = lod == null ? null : lod.SkinnedMeshRenderer;
                         if (r == null || changed.ContainsKey(r.GetInstanceID()) || dedicatedSkins.ContainsKey(r) || hiddenWear.ContainsKey(r) || hiddenSkinLods.ContainsKey(r)) continue;
-                        mask.Renderers.Add(new KeyValuePair<Renderer, bool>(r, r.forceRenderingOff));
-                        r.forceRenderingOff = true;
+                        mask.Hide(r);
                     }
                 }
             }
@@ -510,7 +511,7 @@ namespace Gfl2.Destroyer
                 if (kv.Key == null) { expiredWear.Add(kv.Key); continue; }
                 if (kv.Value.Body == body || (body != null && kv.Key.transform.IsChildOf(body.transform)))
                 {
-                    kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
+                    if (kv.Key.forceRenderingOff) kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
                     expiredWear.Add(kv.Key);
                 }
             }
@@ -525,7 +526,7 @@ namespace Gfl2.Destroyer
                 if (kv.Key == null) { expiredWear.Add(kv.Key); continue; }
                 if (kv.Value.Body == body || (body != null && kv.Key.transform.IsChildOf(body.transform)))
                 {
-                    kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
+                    if (kv.Key.forceRenderingOff) kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
                     expiredWear.Add(kv.Key);
                 }
             }
@@ -562,9 +563,8 @@ namespace Gfl2.Destroyer
             }
             if (pendingPreviewMasks.TryGetValue(id, out var pm) && pm != null)
             {
-                for (int i = 0; i < pm.Renderers.Count; i++)
+                foreach (var r in pm.Renderers.Keys)
                 {
-                    var r = pm.Renderers[i].Key;
                     if (r != null && !r.forceRenderingOff) r.forceRenderingOff = true;
                 }
             }
@@ -609,7 +609,7 @@ namespace Gfl2.Destroyer
                 if (kv.Key == null) { expiredWear.Add(kv.Key); continue; }
                 if (kv.Value.Body == body)
                 {
-                    kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
+                    if (kv.Key.forceRenderingOff) kv.Key.forceRenderingOff = kv.Value.SavedForceOff;
                     expiredWear.Add(kv.Key);
                 }
             }
@@ -644,9 +644,13 @@ namespace Gfl2.Destroyer
             return true;
         }
 
+        // EFT can notify observers after clearing the model but before clearing cached renderers.
+        private static bool HasWearModel(PlayerBody.SlotView view) =>
+            view != null && (view._model != null || view.ParentedModel?.Value != null);
+
         private bool HasActiveSlotRenderers(PlayerBody body, EFT.InventoryLogic.EquipmentSlot slot)
         {
-            if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || v == null) return false;
+            if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || !HasWearModel(v)) return false;
             Transform bodyRoot = body.transform;
             Transform stageRoot = ResolveBodyStageRoot(body);
             if (v._model != null && IsSlotNodeActive(v._model, bodyRoot, stageRoot)) return true;
@@ -677,7 +681,7 @@ namespace Gfl2.Destroyer
         {
             maxMeshSpan = 0f;
             combinedNames = string.Empty;
-            if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || v == null) return false;
+            if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || !HasWearModel(v)) return false;
             Transform bodyRoot = body.transform;
             Transform stageRoot = ResolveBodyStageRoot(body);
             gearInspectRenderers.Clear();
@@ -813,7 +817,7 @@ namespace Gfl2.Destroyer
 
         private bool HasActivePauldronSlot(PlayerBody body, EFT.InventoryLogic.EquipmentSlot slot)
         {
-            if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || v == null) return false;
+            if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || !HasWearModel(v)) return false;
             Transform bodyRoot = body.transform;
             Transform stageRoot = ResolveBodyStageRoot(body);
             gearInspectRenderers.Clear();
@@ -862,7 +866,7 @@ namespace Gfl2.Destroyer
         private long CollectActivePrimarySlotRenderers(PlayerBody body, EFT.InventoryLogic.EquipmentSlot slot, List<Renderer> dst, bool includeLocalPoseInHash)
         {
             dst.Clear();
-            if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || v == null) return 0L;
+            if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || !HasWearModel(v)) return 0L;
             Transform bodyRoot = body.transform;
             Transform stageRoot = ResolveBodyStageRoot(body);
             gearInspectRenderers.Clear();
@@ -1203,8 +1207,7 @@ namespace Gfl2.Destroyer
                     }
                     if (body == null || kv.Value.Body == body || tr.IsChildOf(body.transform))
                     {
-                        tr.localPosition = kv.Value.SavedLocalPos;
-                        tr.localScale = kv.Value.SavedLocalScale;
+                        RestoreHeadFit(tr, kv.Value);
                         expiredHeadGear.Add(tr);
                     }
                 }
@@ -1247,18 +1250,26 @@ namespace Gfl2.Destroyer
                     }
                     if (body == null || kv.Value.Body == body || smr.transform.IsChildOf(body.transform))
                     {
-                        if (ReferenceEquals(smr.sharedMesh, kv.Value.AdaptedMesh) && kv.Value.OriginalMesh != null)
-                            smr.sharedMesh = kv.Value.OriginalMesh;
-                        // Always restore native EFT bone bindings even if VestSkin/BackpackSkin swapped sharedMesh!
-                        if (kv.Value.OriginalBones != null) smr.bones = kv.Value.OriginalBones;
-                        if (kv.Value.OriginalRootBone != null) smr.rootBone = kv.Value.OriginalRootBone;
-                        smr.localBounds = kv.Value.OriginalLocalBounds;
+                        RestoreSkinnedGear(smr, kv.Value);
                         expiredSkinnedGear.Add(smr);
                     }
                 }
                 for (int i = 0; i < expiredSkinnedGear.Count; i++)
                     adaptedSkinnedGear.Remove(expiredSkinnedGear[i]);
             }
+        }
+
+        private static void RestoreSkinnedGear(SkinnedMeshRenderer smr, AdaptedSkinnedGearRecord saved)
+        {
+            // A different skeleton has already taken ownership of the pooled renderer.
+            if (smr.rootBone != null && !ReferenceEquals(smr.rootBone, saved.AppliedRootBone) &&
+                !ReferenceEquals(smr.rootBone, saved.OriginalRootBone)) return;
+            if (ReferenceEquals(smr.sharedMesh, saved.AdaptedMesh) && saved.OriginalMesh != null)
+                smr.sharedMesh = saved.OriginalMesh;
+            // VestSkin/BackpackSkin can swap the mesh while our bone bindings are still applied.
+            if (saved.OriginalBones != null) smr.bones = saved.OriginalBones;
+            if (saved.OriginalRootBone != null) smr.rootBone = saved.OriginalRootBone;
+            smr.localBounds = saved.OriginalLocalBounds;
         }
 
         private void EvaluateCommanderHeadGearState(
@@ -1533,6 +1544,7 @@ namespace Gfl2.Destroyer
 
                 if (mapper != null)
                 {
+                    var lootRoots = new WearLootRoots(sv);
                     Vector3 savedUprightOff = Quaternion.Inverse(rec.SavedLocalRot) * rec.SavedLocalPos;
                     rigidMfScratch.Clear();
                     modelGo.GetComponentsInChildren(true, rigidMfScratch);
@@ -1544,7 +1556,7 @@ namespace Gfl2.Destroyer
                     for (int mi = 0; mi < rigidMfScratch.Count; mi++)
                     {
                         var mf = rigidMfScratch[mi];
-                        if (mf == null) continue;
+                        if (mf == null || lootRoots.Contains(mf)) continue;
                         Mesh origM = GetOriginalRigidMesh(mf);
                         if (origM == null) continue;
                         string mName = origM.name ?? string.Empty;
@@ -1645,7 +1657,7 @@ namespace Gfl2.Destroyer
                 bool isHeadSlot = slot == EFT.InventoryLogic.EquipmentSlot.FaceCover ||
                                   slot == EFT.InventoryLogic.EquipmentSlot.Headwear;
                 if (headOnly && !isHeadSlot) continue;
-                if (!body.SlotViews.TryGetByKey(slot, out var sv) || sv == null) continue;
+                if (!body.SlotViews.TryGetByKey(slot, out var sv) || !HasWearModel(sv)) continue;
 
                 skinnedSmrScratch.Clear();
                 GameObject modelGo = sv._model != null && IsSlotNodeActive(sv._model, bodyRoot, stageRoot) ? sv._model :
@@ -1677,6 +1689,7 @@ namespace Gfl2.Destroyer
                 }
                 if (skinnedSmrScratch.Count == 0) continue;
 
+                var lootRoots = new WearLootRoots(sv);
                 var warpMode = isHeadSlot
                     ? CommanderReverseGearMapper.SkinnedGearWarpMode.HeadHoodOrBalaclava
                     : (slot == EFT.InventoryLogic.EquipmentSlot.ArmBand
@@ -1687,6 +1700,7 @@ namespace Gfl2.Destroyer
                 {
                     var smr = skinnedSmrScratch[i];
                     if (smr == null) continue;
+                    if (lootRoots.Contains(smr)) continue;
                     string rName = smr.name ?? string.Empty;
                     if (ContainsAnyKeyword(rName, "shadow", "collider", "cull")) continue;
 
@@ -2036,10 +2050,24 @@ namespace Gfl2.Destroyer
             }
         }
 
+        private bool TakeMaskFlag(PlayerBody body, Renderer r)
+        {
+            // Transfer the original state instead of taking a second snapshot of a temporary mask.
+            if (pendingPreviewMasks.Count != 0)
+            {
+                if (body != null && pendingPreviewMasks.TryGetValue(body.GetInstanceID(), out var pending) &&
+                    pending.TryTake(r, out var saved)) return saved && r.forceRenderingOff;
+                // A preview can outlive a pooled item already assigned to a different player.
+                foreach (var other in pendingPreviewMasks.Values)
+                    if (other.TryTake(r, out var previous)) return previous && r.forceRenderingOff;
+            }
+            return r.forceRenderingOff;
+        }
+
         private void HideSkinLodRenderer(PlayerBody ownerBody, Renderer r)
         {
             if (r == null || changed.ContainsKey(r.GetInstanceID()) || dedicatedSkins.ContainsKey(r)) return;
-            if (!hiddenSkinLods.ContainsKey(r)) hiddenSkinLods.Add(r, new WearRecord { Body = ownerBody, SavedForceOff = r.forceRenderingOff });
+            if (!hiddenSkinLods.ContainsKey(r)) hiddenSkinLods.Add(r, new WearRecord { Body = ownerBody, SavedForceOff = TakeMaskFlag(ownerBody, r) });
             r.forceRenderingOff = true;
         }
 
@@ -2063,7 +2091,7 @@ namespace Gfl2.Destroyer
                 record.SavedForceOff = off && old.SavedForceOff;
                 if (old.IsWeaponSlot && !record.IsWeaponSlot) hiddenWeaponRenderers.Remove(r);
             }
-            else record.SavedForceOff = off;
+            else record.SavedForceOff = TakeMaskFlag(record.Body, r);
             hiddenWear[r] = record;
             if (record.IsWeaponSlot) hiddenWeaponRenderers.Add(r);
             if (!off) r.forceRenderingOff = true;
@@ -2092,7 +2120,8 @@ namespace Gfl2.Destroyer
         private void MaskWeaponTree(PlayerBody body, PlayerBody.SlotView slot, Transform root, bool release)
         {
             if (root == null) return;
-            var record = new WearRecord { Body = body, IsWeaponSlot = true, WeaponSlot = slot, WeaponRoot = root };
+            var record = new WearRecord { Body = body, IsWeaponSlot = true, WeaponSlot = slot, WeaponRoot = root,
+                WeaponParent = slot == null ? root.parent : null };
             tempRenderers.Clear();
             root.GetComponentsInChildren(true, tempRenderers);
             for (int i = 0; i < tempRenderers.Count; i++)
@@ -2114,7 +2143,15 @@ namespace Gfl2.Destroyer
             if (hasRoot && (root == null || !r.transform.IsChildOf(root) ||
                 (slot != null && MountedWeaponRoot(slot) != root))) return true;
             int id = body.GetInstanceID();
-            if (bodies.TryGetValue(id, out var owner) && (owner.WasDead || owner.IsCorpse)) return false;
+            if (bodies.TryGetValue(id, out var owner) && (owner.WasDead || owner.IsCorpse))
+            {
+                // The entire hand-held hierarchy can be detached while its meshes stay together.
+                if (!hasRoot || slot != null || ReferenceEquals(record.WeaponParent, null)) return false;
+                if (record.WeaponParent != null && root.IsChildOf(record.WeaponParent)) return false;
+                if (root.IsChildOf(body.transform)) return false;
+                var corpse = body.GetComponentInParent<EFT.Interactive.Corpse>();
+                return corpse == null || !root.IsChildOf(corpse.transform);
+            }
             if (!hasRoot) return IsCurrentlyHeldWeaponRenderer(body, r);
             bool hideAll = bodyPacks.TryGetValue(id, out var pack) && pack?.Policy?.hideAllWeapons == true;
             if (hideAll && slot != null) return false;
@@ -2317,19 +2354,123 @@ namespace Gfl2.Destroyer
         {
             if (r != null && hiddenWear.TryGetValue(r, out var hw))
             {
-                r.forceRenderingOff = hw.SavedForceOff;
+                if (r.forceRenderingOff) r.forceRenderingOff = hw.SavedForceOff;
                 hiddenWear.Remove(r);
                 hiddenWeaponRenderers.Remove(r);
             }
         }
 
-        private void UnhideAllSlotViewRenderers(PlayerBody body, EFT.InventoryLogic.EquipmentSlot slot)
+        // An inactive loot prefab can share the pooled item root with the worn dress.
+        private readonly struct WearLootRoots
         {
-            if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || v == null) return;
+            private readonly Transform modelLoot, parentedLoot;
+
+            internal WearLootRoots(PlayerBody.SlotView view)
+            {
+                var model = view?._model;
+                var parented = view?.ParentedModel?.Value;
+                modelLoot = model == null ? null : FindLoot(model.GetComponent<global::DressItem>());
+                parentedLoot = parented == null || ReferenceEquals(parented, model) ? null : FindLoot(parented.GetComponent<global::DressItem>());
+            }
+
+            internal static Transform FindLoot(global::DressItem parts)
+            {
+                if (parts == null) return null;
+                var loot = parts.LootPrefab;
+                var worn = parts.DressPrefab;
+                if (loot == null || worn == null || worn.transform.IsChildOf(loot.transform)) return null;
+                return loot.transform;
+            }
+
+            internal bool Contains(Component r) =>
+                (modelLoot != null && r.transform.IsChildOf(modelLoot)) ||
+                (parentedLoot != null && r.transform.IsChildOf(parentedLoot));
+        }
+
+        internal void ReleaseWornGear(PlayerBody.SlotView view)
+        {
+            if (view == null) return;
+            var slot = view.EquipmentSlot;
+            if (Array.IndexOf(WearSlots, slot) < 0 && slot != EFT.InventoryLogic.EquipmentSlot.Pockets &&
+                slot != EFT.InventoryLogic.EquipmentSlot.SecuredContainer) return;
+            var body = view._playerBody;
+            if (body == null) return;
+            int id = body.GetInstanceID();
+            if (bodies.TryGetValue(id, out var owner) && owner != null)
+            {
+                owner.GearSyncDirty = true;
+                owner.NextWearScan = 0f;
+            }
+            if (fittedHeadGear.Count != 0 || adaptedRigidMeshes.Count != 0)
+            {
+                var model = view._model;
+                var parented = view.ParentedModel?.Value;
+                RestoreHeadGearModel(body, model);
+                if (!ReferenceEquals(parented, model)) RestoreHeadGearModel(body, parented);
+            }
+            if (hiddenWear.Count == 0 && adaptedSkinnedGear.Count == 0 && !pendingPreviewMasks.ContainsKey(id)) return;
+            RestoreSlotRenderers(view, body);
+        }
+
+        private static void RestoreHeadFit(Transform root, FittedHeadGearRecord fit)
+        {
+            // Respect external position or scale changes made after fitting.
+            if ((root.localPosition - fit.AppliedLocalPos).sqrMagnitude <= 1e-8f)
+                root.localPosition = fit.SavedLocalPos;
+            if ((root.localScale - fit.AppliedLocalScale).sqrMagnitude <= 1e-8f)
+                root.localScale = fit.SavedLocalScale;
+        }
+
+        private void RestoreHeadGearModel(PlayerBody body, GameObject model)
+        {
+            if (model == null) return;
+            var root = model.transform;
+            if (fittedHeadGear.TryGetValue(root, out var fit) && ReferenceEquals(fit.Body, body))
+            {
+                RestoreHeadFit(root, fit);
+                fittedHeadGear.Remove(root);
+            }
+            if (adaptedRigidMeshes.Count == 0) return;
+            rigidMfScratch.Clear();
+            model.GetComponentsInChildren(true, rigidMfScratch);
+            foreach (var mf in rigidMfScratch)
+            {
+                if (mf == null || !adaptedRigidMeshes.TryGetValue(mf, out var saved) || !ReferenceEquals(saved.Body, body)) continue;
+                if (ReferenceEquals(mf.sharedMesh, saved.AdaptedMesh) && saved.OriginalMesh != null)
+                    mf.sharedMesh = saved.OriginalMesh;
+                adaptedRigidMeshes.Remove(mf);
+            }
+        }
+
+        private void RestoreSlotRenderers(PlayerBody.SlotView v, PlayerBody departingBody = null)
+        {
+            PendingPreviewMask pending = null;
+            if (departingBody != null) pendingPreviewMasks.TryGetValue(departingBody.GetInstanceID(), out pending);
+
+            void Restore(Renderer r)
+            {
+                if (r == null) return;
+                if (departingBody == null)
+                {
+                    UnhideRendererIfTracked(r);
+                    return;
+                }
+                if (hiddenWear.TryGetValue(r, out var wear) && ReferenceEquals(wear.Body, departingBody))
+                    UnhideRendererIfTracked(r);
+                if (pending != null && pending.TryTake(r, out var original) && r.forceRenderingOff)
+                    r.forceRenderingOff = original;
+                if (adaptedSkinnedGear.Count > 0 && r is SkinnedMeshRenderer smr &&
+                    adaptedSkinnedGear.TryGetValue(smr, out var saved) && ReferenceEquals(saved.Body, departingBody))
+                {
+                    RestoreSkinnedGear(smr, saved);
+                    adaptedSkinnedGear.Remove(smr);
+                }
+            }
+
             if (v._renderers != null)
             {
                 for (int i = 0; i < v._renderers.Length; i++)
-                    UnhideRendererIfTracked(v._renderers[i]);
+                    Restore(v._renderers[i]);
             }
             if (v.Dresses != null)
             {
@@ -2339,7 +2480,7 @@ namespace Gfl2.Destroyer
                     tempRenderers.Clear();
                     dress.GetComponentsInChildren(true, tempRenderers);
                     for (int ri = 0; ri < tempRenderers.Count; ri++)
-                        UnhideRendererIfTracked(tempRenderers[ri]);
+                        Restore(tempRenderers[ri]);
                 }
             }
             if (v._model != null)
@@ -2347,21 +2488,21 @@ namespace Gfl2.Destroyer
                 tempRenderers.Clear();
                 v._model.GetComponentsInChildren(true, tempRenderers);
                 for (int ri = 0; ri < tempRenderers.Count; ri++)
-                    UnhideRendererIfTracked(tempRenderers[ri]);
+                    Restore(tempRenderers[ri]);
             }
             var parented = v.ParentedModel?.Value;
-            if (parented != null)
+            if (parented != null && !ReferenceEquals(parented, v._model))
             {
                 tempRenderers.Clear();
                 parented.GetComponentsInChildren(true, tempRenderers);
                 for (int ri = 0; ri < tempRenderers.Count; ri++)
-                    UnhideRendererIfTracked(tempRenderers[ri]);
+                    Restore(tempRenderers[ri]);
             }
         }
 
-        private void HideOrRestoreSlotRenderer(PlayerBody body, Renderer r, bool protectHeldWeapons, Transform heldRootA, Transform heldRootB, bool isWeaponSlot)
+        private void HideOrRestoreSlotRenderer(PlayerBody body, Renderer r, bool protectHeldWeapons, Transform heldRootA, Transform heldRootB, bool isWeaponSlot, WearLootRoots lootRoots)
         {
-            if (r == null) return;
+            if (r == null || lootRoots.Contains(r)) return;
             if (protectHeldWeapons && IsUnderHeldWeaponHierarchy(r.transform, body.transform, heldRootA, heldRootB))
             {
                 UnhideRendererIfTracked(r);
@@ -2393,19 +2534,21 @@ namespace Gfl2.Destroyer
                 }
                 return;
             }
+            if (!HasWearModel(v)) return;
             if (protectHeldWeapons && v._item != null && activeItemInHands != null)
             {
                 if (ReferenceEquals(v._item, activeItemInHands) ||
                     (!string.IsNullOrEmpty(v._item.Id) && string.Equals(v._item.Id, activeItemInHands.Id, StringComparison.Ordinal)))
                 {
-                    UnhideAllSlotViewRenderers(body, slot);
+                    RestoreSlotRenderers(v);
                     return;
                 }
             }
+            var lootRoots = new WearLootRoots(v);
             if (v._renderers != null)
             {
                 foreach (var r in v._renderers)
-                    HideOrRestoreSlotRenderer(body, r, protectHeldWeapons, heldRootA, heldRootB, isWeaponSlot);
+                    HideOrRestoreSlotRenderer(body, r, protectHeldWeapons, heldRootA, heldRootB, isWeaponSlot, lootRoots);
             }
             if (v.Dresses != null) foreach (var dress in v.Dresses)
                 if (dress != null)
@@ -2413,14 +2556,14 @@ namespace Gfl2.Destroyer
                     tempRenderers.Clear();
                     dress.GetComponentsInChildren(true, tempRenderers);
                     for (int ri = 0; ri < tempRenderers.Count; ri++)
-                        HideOrRestoreSlotRenderer(body, tempRenderers[ri], protectHeldWeapons, heldRootA, heldRootB, isWeaponSlot);
+                        HideOrRestoreSlotRenderer(body, tempRenderers[ri], protectHeldWeapons, heldRootA, heldRootB, isWeaponSlot, lootRoots);
                 }
             if (v._model != null)
             {
                 tempRenderers.Clear();
                 v._model.GetComponentsInChildren(true, tempRenderers);
                 for (int ri = 0; ri < tempRenderers.Count; ri++)
-                    HideOrRestoreSlotRenderer(body, tempRenderers[ri], protectHeldWeapons, heldRootA, heldRootB, isWeaponSlot);
+                    HideOrRestoreSlotRenderer(body, tempRenderers[ri], protectHeldWeapons, heldRootA, heldRootB, isWeaponSlot, lootRoots);
             }
             var parented = v.ParentedModel?.Value;
             if (parented != null)
@@ -2428,7 +2571,7 @@ namespace Gfl2.Destroyer
                 tempRenderers.Clear();
                 parented.GetComponentsInChildren(true, tempRenderers);
                 for (int ri = 0; ri < tempRenderers.Count; ri++)
-                    HideOrRestoreSlotRenderer(body, tempRenderers[ri], protectHeldWeapons, heldRootA, heldRootB, isWeaponSlot);
+                    HideOrRestoreSlotRenderer(body, tempRenderers[ri], protectHeldWeapons, heldRootA, heldRootB, isWeaponSlot, lootRoots);
             }
         }
 

@@ -331,6 +331,7 @@ namespace Gfl2.Destroyer
                 EnsureFramePose(true);
                 BeginWeaponShifts();
                 PoseFirstPersonHands();
+                UpdateHeldShadow();
             }
             catch (Exception e)
             {
@@ -446,7 +447,11 @@ namespace Gfl2.Destroyer
         {
             EndWorldCamera(camera);
             if (cameraDepth > 0) --cameraDepth;
-            if (cameraDepth == 0) lowerBody?.ForCamera(true);
+            if (cameraDepth == 0)
+            {
+                lowerBody?.ForCamera(true);
+                heldShadow?.ForCamera(true);
+            }
             // Weapon shifts stay active consistently across UpdateAllRenderers and all cameras in FinishFrameRendering
             // (main + optic + shadows) so Unity preserves native Object Motion Vectors on held weapons, and are
             // restored cleanly before next frame's simulation via Gfl2PreSimulationRestoreStage / EarlyWeaponShiftRestorer.
@@ -533,6 +538,8 @@ namespace Gfl2.Destroyer
             lowerBody?.ForCamera(mainHandCamera);
             BeginCommanderCamera(ignored);
             if (commanderView!=null && mainHandCamera) PoseFirstPersonHands(true);
+            if (mainHandCamera) UpdateHeldShadow();
+            else heldShadow?.ForCamera(false);
         }
 
         private void EnsureFramePose(bool force = false)
@@ -1423,6 +1430,7 @@ namespace Gfl2.Destroyer
             if (choiceConfig != null) choiceConfig.SettingChanged -= TraderAppearanceChanged;
             ReleaseTraderPortrait();
             RestoreVisibleDrivers();
+            ReleaseHeldShadow();
             ClearWorldAppearances();
             EndWeaponShifts();
             RestoreAllWeaponMotionVectors();

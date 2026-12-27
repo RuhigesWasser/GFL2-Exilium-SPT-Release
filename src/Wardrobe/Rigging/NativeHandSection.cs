@@ -393,7 +393,16 @@ namespace Gfl2.Destroyer
                 bool side=Mathf.Abs(d.x)>.009f && Mathf.Abs(d.x)+extentX>span.x;
                 bool upper=d.y>0 && d.y-extentY<span.y*.76f && d.y+extentY>span.y &&
                            Mathf.Abs(d.x)<.009f && extentX>.012f && extentZ>.031f;
-                if(!underneath && !side && !upper)continue;
+                if(!underneath && !side && !upper)
+                {
+                    // Split shells can be wider at the thumb than the central
+                    // rail. Include their walls without moving the load surface.
+                    if(Mathf.Abs(d.x)>.006f || extentX<=span.x || extentY<.01f ||
+                       extentZ-Mathf.Abs(d.z)<.021f)continue;
+                    Open(renderer,toRig,pick,true);
+                    if(--available==0)break;
+                    continue;
+                }
                 Open(renderer,toRig,pick);
                 if(--available==0)break;
             }
