@@ -112,6 +112,7 @@ namespace Gfl2.Destroyer
         private float raidLiveSince = -1f;
         private bool spawnTriggeredForWorld;
         private CancellationTokenSource raidCts;
+        private EscortPreparation pendingPreparation;
         private AIBossPlayer activeAiBossCommander;
         private readonly Dictionary<EchelonMemberState, float> pendingBladeSpawns = new Dictionary<EchelonMemberState, float>();
         private float nextBladeCheck;
@@ -465,6 +466,7 @@ namespace Gfl2.Destroyer
 
         private void CancelRaidTasks()
         {
+            pendingPreparation = null;
             pendingBladeSpawns.Clear();
             nextBladeCheck = 0f;
             if (raidCts != null)
@@ -502,7 +504,7 @@ namespace Gfl2.Destroyer
             bool inBattleRaid = gw != null && !(gw is HideoutGameWorld);
             if (!inBattleRaid)
             {
-                if (currentWorld != null)
+                if (!ReferenceEquals(currentWorld, null))
                 {
                     CancelRaidTasks();
                     EchelonRuntime.ClearRaidState();
@@ -538,11 +540,19 @@ namespace Gfl2.Destroyer
                 return;
             }
 
-            // Wait until the raid has genuinely transitioned to GameStatus.Started, HostGameController has placed
-            // MainPlayer at the final server SpawnPoint (HandsController live), and BotSpawner zones are populated,
-            // plus a 1.6s settle window so ABPS/SAIN/ORBIT/MCS finish raid-start setup cleanly.
             if (!spawnTriggeredForWorld)
             {
+                // GameWorld and the host's PMC are available while EFT is still loading
+                // the first waves. Only profile and resource work may run in this window.
+                if (raidCts == null && CanPrepareEscorts(gw, mainPlayer))
+                {
+                    raidCts = new CancellationTokenSource();
+                    if (ShouldSpawnOnThisMachine())
+                        BeginEscortPreparation(gw, mainPlayer, raidCts.Token);
+                }
+
+                // Placement, team binding and native activation still require the final
+                // spawn, live zones and the original 1.6 s raid-start settle window.
                 if (IsRaidReadyForEscortSpawn(mainPlayer, out _))
                 {
                     if (raidLiveSince < 0f)
@@ -552,8 +562,13 @@ namespace Gfl2.Destroyer
                         spawnTriggeredForWorld = true;
                         if (ShouldSpawnOnThisMachine())
                         {
-                            raidCts = new CancellationTokenSource();
+                            raidCts ??= new CancellationTokenSource();
                             _ = SpawnEchelonSafeAsync(gw, mainPlayer, raidCts.Token);
+                        }
+                        else
+                        {
+                            pendingPreparation = null;
+                            raidCts?.Cancel();
                         }
                     }
                 }
@@ -700,24 +715,60 @@ namespace Gfl2.Destroyer
             return BuildRequestedSlotsForProfile(mainPlayer?.ProfileId, includeUndeployed: false);
         }
 
-        private async Task SpawnEchelonSafeAsync(GameWorld gw, Player mainPlayer, CancellationToken token)
+        private sealed class EscortPreparation
+        {
+            internal Player Commander;
+            internal string Location;
+            internal List<EchelonSlotPayload> Slots;
+            internal Task<List<(EchelonGeneratedMemberDto Dto, Profile Profile)>> Loading;
+
+            internal bool Matches(Player player, string location, List<EchelonSlotPayload> slots)
+            {
+                if (!ReferenceEquals(player, Commander) || !string.Equals(Location, location, StringComparison.OrdinalIgnoreCase)
+                    || slots.Count != Slots.Count) return false;
+                for (int i = 0; i < slots.Count; i++)
+                    if (slots[i].seat != Slots[i].seat || slots[i].dollId != Slots[i].dollId)
+                        return false;
+                return true;
+            }
+        }
+
+        private static bool CanPrepareEscorts(GameWorld gw, Player player)
+        {
+            if (player.Side == EPlayerSide.Savage || string.IsNullOrEmpty(player.ProfileId)
+                || string.IsNullOrEmpty(gw.LocationId) || !Singleton<AbstractGame>.Instantiated
+                || Singleton<AbstractGame>.Instance == null || !Singleton<ObjectsFactory>.Instantiated) return false;
+            var status = Singleton<AbstractGame>.Instance.Status;
+            return status == GameStatus.Running || status == GameStatus.Runned
+                || status == GameStatus.Starting || status == GameStatus.Started;
+        }
+
+        private void BeginEscortPreparation(GameWorld gw, Player mainPlayer, CancellationToken token)
         {
             try
             {
-                if (mainPlayer == null || mainPlayer.Side == EPlayerSide.Savage)
-                    return;
-
                 var slots = BuildRequestedSlots(mainPlayer);
-                if (slots.Count == 0 || token.IsCancellationRequested)
+                if (slots.Count == 0 || token.IsCancellationRequested) return;
+                pendingPreparation = new EscortPreparation
                 {
-                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] No active deployable escort slots configured for this raid.");
-                    return;
-                }
+                    Commander = mainPlayer, Location = gw.LocationId, Slots = slots,
+                    Loading = PrepareEscortsAsync(gw.LocationId, slots, token)
+                };
+            }
+            catch (Exception error)
+            {
+                Rendering.Plugin.Log?.LogWarning("[Escort416] Early preparation unavailable: " + error.Message);
+            }
+        }
 
-                string locId = gw.LocationId;
-                if (string.IsNullOrEmpty(locId)) locId = "factory4_day";
-
+        private async Task<List<(EchelonGeneratedMemberDto Dto, Profile Profile)>> PrepareEscortsAsync(
+            string locId, List<EchelonSlotPayload> slots, CancellationToken token)
+        {
+            var timer = Stopwatch.StartNew();
+            try
+            {
                 EchelonPrepareResponse resp = LobbyBridge?.TryConsumePreparedRaid(locId, slots);
+                Rendering.Plugin.Log?.LogInfo($"[Escort416] prepare map={locId} seats={slots.Count} source={(resp == null ? "server" : "lobby")}");
                 if (resp == null)
                 {
                     var reqPayload = new EchelonPreparePayload
@@ -729,6 +780,7 @@ namespace Gfl2.Destroyer
 
                     string reqJson = JsonConvert.SerializeObject(reqPayload);
                     string respJson = await RequestHandler.PostJsonAsync("/character-appearance/v1/echelon/prepare-raid", reqJson);
+                    token.ThrowIfCancellationRequested();
                     resp = string.IsNullOrEmpty(respJson) ? null : JsonConvert.DeserializeObject<EchelonPrepareResponse>(respJson);
                 }
 
@@ -737,30 +789,18 @@ namespace Gfl2.Destroyer
                 var growth = EchelonRuntime.WaitForGrowthProfiles?.Invoke();
                 if (growth != null) await growth;
                 await SwitchToMainThread();
-                if (token.IsCancellationRequested || gw == null || mainPlayer == null || !mainPlayer.HealthController.IsAlive)
-                    return;
+                token.ThrowIfCancellationRequested();
 
                 if (resp?.members == null || resp.members.Length == 0)
                 {
                     Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Server returned 0 prepared members (error=" + (resp?.error ?? "none") + ").");
-                    return;
+                    return null;
                 }
 
                 var objectsFactory = Singleton<ObjectsFactory>.Instantiated ? Singleton<ObjectsFactory>.Instance : null;
-                var botGame = Singleton<IBotGame>.Instantiated ? Singleton<IBotGame>.Instance : null;
-                var botsController = botGame?.BotsController;
-                var botSpawner = botsController?.BotSpawner;
-                if (objectsFactory == null || botsController == null || botSpawner == null)
-                    return;
+                if (objectsFactory == null) return null;
 
-                var botCreator = SpawnerBotCreatorField?.GetValue(botSpawner) as IBotCreator;
-                var deadBodies = SpawnerDeadBodiesField?.GetValue(botSpawner) as DeadBodiesController;
-                var allPlayers = SpawnerAllPlayersField?.GetValue(botSpawner) as List<Player>;
-                if (botCreator == null)
-                    return;
-
-                // 1. Freeze seat-ordered squad roster for fixed/common key resolution BEFORE spawning Doll #1,
-                //    then deserialize Profiles on Main Thread, Pre-Register Appearance Seats, and Preload All Bundles!
+                // Do not bind actors here. A different mod may still claim a seat during loading.
                 var orderedMembers = resp.members.Where(x => x != null && !string.IsNullOrEmpty(x.profileJson)).OrderBy(x => x.seat).ToList();
                 var orderedDollIds = orderedMembers.Select(x => x.dollId ?? "").ToList();
                 try { EchelonRuntime.PrepareSquadRoster?.Invoke(orderedDollIds); }
@@ -792,11 +832,6 @@ namespace Gfl2.Destroyer
                     }
 
                     CustomizationFallback.SanitizeProfile(profile);
-                    AppearanceLifecycle.RememberProfileRole(profile);
-
-                    string eqId = profile.Inventory?.Equipment?.Id.ToString() ?? dto.equipmentId ?? "";
-                    owner.RegisterLocalEscortImmediate(profile.Id, eqId, dto.nickname, dto.seat);
-                    EchelonRuntime.PreRegisterExpectedMember(profile.Id, eqId, dto.seat);
 
                     ICollection<ResourceKey> keys = profile.GetAllPrefabPaths(false)?.ToList();
                     if (keys != null && keys.Count > 0)
@@ -814,8 +849,10 @@ namespace Gfl2.Destroyer
                 }
 
                 if (preparedList.Count == 0 || token.IsCancellationRequested)
-                    return;
+                    return null;
 
+                Rendering.Plugin.Log?.LogInfo($"[Escort416] profiles map={locId} seats={preparedList.Count} ms={timer.ElapsedMilliseconds}");
+                timer.Restart();
                 if (allResourceKeys.Count > 0)
                 {
                     var distinctKeys = allResourceKeys
@@ -833,24 +870,98 @@ namespace Gfl2.Destroyer
                     await SwitchToMainThread();
                 }
 
-                if (token.IsCancellationRequested || gw == null || mainPlayer == null || !mainPlayer.HealthController.IsAlive)
+                token.ThrowIfCancellationRequested();
+                Rendering.Plugin.Log?.LogInfo($"[Escort416] resources map={locId} ms={timer.ElapsedMilliseconds}");
+                return preparedList;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
+            catch (Exception error)
+            {
+                Rendering.Plugin.Log?.LogWarning($"[Escort416] Preparation failed on {locId}: {error.GetBaseException().Message}");
+                return null;
+            }
+        }
+
+        private static void ActivateEscort(BotSpawner spawner, BotOwner bot, BotCreationData data, Action<BotOwner> onCreated)
+        {
+            // The 40743 creator can finish its Task before the actual spawn callback.
+            // Only the synchronous callback consumes _inSpawnProcess. Pair it here so a
+            // delayed, cancelled or dropped request never borrows another wave's slot.
+            var field = SpawnerInSpawnProcessField;
+            int before = (int)field.GetValue(spawner);
+            field.SetValue(spawner, before + 1);
+            try
+            {
+                spawner.ActivateBotCallback(bot, data, b =>
+                {
+                    // Account for this live escort only. Zero means unlimited in EFT.
+                    if (spawner.MaxBots > 0 && spawner.MaxBots < int.MaxValue)
+                        spawner.MaxBots++;
+                    onCreated(b);
+                }, false, Stopwatch.StartNew());
+            }
+            catch
+            {
+                // A failing OnBotCreated subscriber can interrupt EFT before its decrement.
+                int current = (int)field.GetValue(spawner);
+                if (current > before) field.SetValue(spawner, current - 1);
+                throw;
+            }
+        }
+
+        private async Task SpawnEchelonSafeAsync(GameWorld gw, Player mainPlayer, CancellationToken token)
+        {
+            try
+            {
+                var early = pendingPreparation;
+                pendingPreparation = null;
+                if (mainPlayer == null || mainPlayer.Side == EPlayerSide.Savage || token.IsCancellationRequested)
                     return;
 
-                // Trigger appearance sync so Fika clients also pick up the new escort IDs immediately
+                var slots = BuildRequestedSlots(mainPlayer);
+                if (slots.Count == 0)
+                {
+                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] No active deployable escort slots configured for this raid.");
+                    return;
+                }
+
+                string locId = string.IsNullOrEmpty(gw.LocationId) ? "factory4_day" : gw.LocationId;
+                bool reuse = early != null && early.Matches(mainPlayer, locId, slots);
+                var timer = Stopwatch.StartNew();
+                Rendering.Plugin.Log?.LogInfo($"[Escort416] ready map={locId} matched={reuse} loaded={reuse && early.Loading.IsCompleted}");
+                var preparedList = reuse ? await early.Loading : null;
+                await SwitchToMainThread();
+                token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(gw, currentWorld) || gw == null || !ReferenceEquals(gw.MainPlayer, mainPlayer)) return;
+                // A failed early request gets one normal attempt when the raid is ready.
+                if (preparedList == null)
+                    preparedList = await PrepareEscortsAsync(locId, slots, token);
+                await SwitchToMainThread();
+                if (preparedList == null || token.IsCancellationRequested || !ReferenceEquals(gw, currentWorld)
+                    || gw == null || mainPlayer == null || !ReferenceEquals(gw.MainPlayer, mainPlayer) || !mainPlayer.HealthController.IsAlive)
+                    return;
+
+                var botGame = Singleton<IBotGame>.Instantiated ? Singleton<IBotGame>.Instance : null;
+                var botsController = botGame?.BotsController;
+                var botSpawner = botsController?.BotSpawner;
+                if (botSpawner == null) return;
+                var botCreator = SpawnerBotCreatorField?.GetValue(botSpawner) as IBotCreator;
+                var deadBodies = SpawnerDeadBodiesField?.GetValue(botSpawner) as DeadBodiesController;
+                var allPlayers = SpawnerAllPlayersField?.GetValue(botSpawner) as List<Player>;
+                if (botCreator == null) return;
+                if (SpawnerInSpawnProcessField == null)
+                    throw new MissingFieldException("BotSpawner", "_inSpawnProcess");
+
+                Rendering.Plugin.Log?.LogInfo($"[Escort416] deploy map={locId} seats={preparedList.Count} waitMs={timer.ElapsedMilliseconds}");
+                foreach (var (dto, profile) in preparedList)
+                {
+                    AppearanceLifecycle.RememberProfileRole(profile);
+                    string eqId = profile.Inventory?.Equipment?.Id.ToString() ?? dto.equipmentId ?? "";
+                    owner.RegisterLocalEscortImmediate(profile.Id, eqId, dto.nickname, dto.seat);
+                    EchelonRuntime.PreRegisterExpectedMember(profile.Id, eqId, dto.seat);
+                }
                 owner.RequestImmediateSync();
 
-                // Reserve temporary AI cap headroom on BotSpawner so ActivateBotCallback NEVER culls Echelon Dolls,
-                // then trim unused headroom back after the spawn loop finishes.
-                int preSpawnMaxBots = 0;
-                bool hasPreSpawnMaxBots = false;
-                int spawnedCount = 0;
-                try
-                {
-                    preSpawnMaxBots = botSpawner.MaxBots;
-                    hasPreSpawnMaxBots = true;
-                    botSpawner.MaxBots = Math.Max(preSpawnMaxBots + preparedList.Count, botSpawner.AllBotsWithLoaded + preparedList.Count + 4);
-                }
-                catch { }
                 SanitizeAllBotZones(botSpawner);
                 Rendering.Plugin.Log?.LogInfo($"[GFL2-Echelon] Spawning {preparedList.Count} tactical doll(s) on {locId} (MaxBots={botSpawner.MaxBots}).");
 
@@ -864,9 +975,8 @@ namespace Gfl2.Destroyer
                 if (mainPlayer.Profile?.Info != null && string.IsNullOrEmpty(mainPlayer.Profile.Info.GroupId))
                     mainPlayer.Profile.Info.GroupId = squadGroupId;
 
-                int remainingDolls = preparedList.Count;
-                try
-                {
+                var submitted = new HashSet<int>();
+                bool dispatchFinished = false;
                 foreach (var (dto, profile) in preparedList)
                 {
                     if (token.IsCancellationRequested || mainPlayer == null || !mainPlayer.HealthController.IsAlive)
@@ -889,19 +999,8 @@ namespace Gfl2.Destroyer
                     if (closestZone == null)
                     {
                         Rendering.Plugin.Log?.LogWarning($"[GFL2-Echelon] Could not resolve a live BotZone for seat {dto.seat} on {locId}; skipping seat.");
-                        remainingDolls--;
                         continue;
                     }
-
-                    // Re-enforce MaxBots headroom right before ActivateBot in case ABPS/SWAG reset MaxBots mid-startup!
-                    try
-                    {
-                        int minCap = botSpawner.AllBotsWithLoaded + remainingDolls + 3;
-                        if (botSpawner.MaxBots < minCap)
-                            botSpawner.MaxBots = minCap;
-                    }
-                    catch { }
-                    remainingDolls--;
 
                     int corePointId = 0;
                     try
@@ -926,22 +1025,18 @@ namespace Gfl2.Destroyer
                     // Pass count: 0 so EFT skips IBotCreator.GenerateProfile and uses our pre-built Doll Profile cleanly!
                     BotCreationData creationData = await BotCreationData.Create(dataParams, botCreator, 0, botSpawner);
                     await SwitchToMainThread();
-                    if (token.IsCancellationRequested || creationData == null) continue;
+                    token.ThrowIfCancellationRequested();
+                    if (creationData == null || !submitted.Add(dto.seat)) continue;
 
                     creationData.AddProfile(profile);
                     creationData.AddPosition(spawnPos, corePointId);
 
                     var posNote = new PositionNote(spawnPos, corePointId, false);
-                    bool inSpawnIncremented = false;
-                    if (SpawnerInSpawnProcessField != null)
-                    {
-                        int curInSpawn = (int)SpawnerInSpawnProcessField.GetValue(botSpawner);
-                        SpawnerInSpawnProcessField.SetValue(botSpawner, curInSpawn + 1);
-                        inSpawnIncremented = true;
-                    }
+                    var seatTimer = Stopwatch.StartNew();
 
                     BotsGroup GroupResolver(BotOwner bot, BotZone zone)
                     {
+                        token.ThrowIfCancellationRequested();
                         if (sharedSquadGroup == null)
                         {
                             var initialEnemies = botSpawner.GetBotEnemiesList(bot)?.ToList() ?? new List<BotOwner>();
@@ -950,6 +1045,7 @@ namespace Gfl2.Destroyer
                             botSpawner.Groups?.AddNoKey(sharedSquadGroup, zone);
                             EchelonRuntime.AlliedBotsGroup = sharedSquadGroup;
                             SyncBidirectionalHostility(gw, mainPlayer);
+                            if (dispatchFinished) sharedSquadGroup.Lock();
                         }
                         else
                         {
@@ -961,15 +1057,15 @@ namespace Gfl2.Destroyer
                     bool callbackInvoked = false;
                     void OnBotCreatedCallback(BotOwner botOwner)
                     {
+                        if (callbackInvoked || token.IsCancellationRequested || gw == null || !ReferenceEquals(gw, currentWorld)) return;
                         callbackInvoked = true;
                         try
                         {
-                            var sw = Stopwatch.StartNew();
-                            botSpawner.ActivateBotCallback(botOwner, creationData, b =>
+                            Rendering.Plugin.Log?.LogInfo($"[Escort416] callback map={locId} seat={dto.seat} ms={seatTimer.ElapsedMilliseconds}");
+                            ActivateEscort(botSpawner, botOwner, creationData, b =>
                             {
-                                spawnedCount++;
                                 FinalizeActivatedDoll(b, dto, mainPlayer, squadGroupId, aiBossCommander, sharedSquadGroup);
-                            }, false, sw);
+                            });
                         }
                         catch (Exception actEx)
                         {
@@ -977,43 +1073,26 @@ namespace Gfl2.Destroyer
                         }
                     }
 
+                    Rendering.Plugin.Log?.LogInfo($"[Escort416] submit map={locId} seat={dto.seat} ms={timer.ElapsedMilliseconds}");
                     EchelonRuntime.IsSpawningEscort = true;
                     try
                     {
                         await botCreator.ActivateBot(profile, posNote, closestZone, false, GroupResolver, OnBotCreatedCallback, token);
                     }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception error)
+                    {
+                        Rendering.Plugin.Log?.LogWarning($"[Escort416] Activation failed on {locId} seat={dto.seat}: {error.GetBaseException().Message}");
+                    }
                     finally
                     {
                         EchelonRuntime.IsSpawningEscort = false;
-                        if (inSpawnIncremented && !callbackInvoked && SpawnerInSpawnProcessField != null)
-                        {
-                            try
-                            {
-                                int curInSpawn = (int)SpawnerInSpawnProcessField.GetValue(botSpawner);
-                                SpawnerInSpawnProcessField.SetValue(botSpawner, Math.Max(0, curInSpawn - 1));
-                            }
-                            catch { }
-                        }
                     }
                     await SwitchToMainThread();
                     await Task.Delay(180, token);
                     await SwitchToMainThread();
                 }
-                }
-                finally
-                {
-                    if (hasPreSpawnMaxBots)
-                    {
-                        try
-                        {
-                            int targetCap = Math.Max(preSpawnMaxBots + spawnedCount, botSpawner.AllBotsWithLoaded);
-                            if (botSpawner.MaxBots > targetCap)
-                                botSpawner.MaxBots = targetCap;
-                        }
-                        catch { }
-                    }
-                }
-
+                dispatchFinished = true;
                 if (sharedSquadGroup != null)
                     sharedSquadGroup.Lock();
             }
@@ -1178,6 +1257,8 @@ namespace Gfl2.Destroyer
 
             try
             {
+                if (!(SpawnerBotCreatorField?.GetValue(botSpawner) is IBotCreator))
+                    return false;
                 var allZones = SpawnerAllBotZonesField?.GetValue(botSpawner) as BotZone[];
                 if (allZones != null)
                 {

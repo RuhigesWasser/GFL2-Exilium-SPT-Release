@@ -80,12 +80,12 @@ try {
     & "$PSScriptRoot/build/MenuAudio.ps1" @arguments
     & "$PSScriptRoot/build/Gameplay.ps1" @arguments -ServerRoot $ServerRoot
 } finally {
-    # Only the response files and the two temporary gameplay modules belong here.
+    # Only the response files and temporary gameplay modules belong here.
     Get-ChildItem -LiteralPath $work -File | Remove-Item -Force
     [IO.Directory]::Delete($work)
 }
 if ($Mode -eq 'Check') {
-    Write-Host 'Compile check complete. The seven reference assemblies cannot run in the game.'
+    Write-Host 'Compile check complete. The eight reference assemblies cannot run in the game.'
 } elseif ($Mode -eq 'Build') {
     Copy-RuntimeFiles -Runtime "$AssetRoot/Runtime" -OutputRoot $Output -Names $runtime
     Write-Host "Build complete. Install BepInEx and SPT_Runtime together from $Output"

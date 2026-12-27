@@ -11,13 +11,15 @@
 
 **仓库只含源码、空接口、输入清单和使用说明。** 游戏与模组依赖、模型、贴图、动作、着色器、语音、音乐、字体、语言文件以及根据素材生成的数据均需自行准备。完整构建使用获授权且格式匹配的独立文件。只有原始素材、已安装的玩家版或其他版本的资源都不足以完成构建。
 
+护航队伍由主机在进图期间预载，转移到新地图时重新核对出战席位。构建会把 [ExiliumTransit416.dll](src/Transit/ExiliumTransit416.cs) 放在 `BepInEx/plugins` 下。所有存活真人到齐后，未进入转移区域的追放护航人形不再阻止转移。已安装同名独立补丁时请原位替换，只保留一份。
+
 ### 选择模式
 
 | 模式 | 用途 | 需要准备 |
 | --- | --- | --- |
-| `Check` | 编译七个引用程序集，检查类型及依赖 | 4.1.6 编译环境，无需模组资产 |
+| `Check` | 编译八个引用程序集，检查类型及依赖 | 4.1.6 编译环境，无需模组资产 |
 | `Assets` | 核对清单中的文件和部分配置字段 | 三组外部输入，无需游戏或 SDK |
-| `Modules` | 构建六个客户端 DLL 和一个单独的服务端 DLL | 编译环境、28 份生成数据源码、492 项嵌入资源 |
+| `Modules` | 构建七个客户端 DLL 和一个单独的服务端 DLL | 编译环境、28 份生成数据源码、492 项嵌入资源 |
 | `Build` | 生成独立安装目录 | `Modules` 的全部输入及 9,901 份运行时文件 |
 
 `Check` 使用空契约，输出带 `ReferenceAssembly` 标记，无法用于游戏。`Modules` 只编译组件。正常安装应使用 `Build`。请阅读[目录要求](docs/assets.md)和[数据接口](docs/generated.md)，尤其是生成表、骨架与音频索引之间的对应关系。
@@ -54,6 +56,8 @@ This branch builds the **SPT 4.1.6 Demo** for the Mono client and BepInEx 5. It 
 
 **Source only.** Supply the game, dependencies and authorized matching data separately. Models, textures, animations, shaders, voices, music, fonts, language files and generated tables are external. Raw art, a player installation or assets from another version alone are insufficient. Read the [asset requirements](docs/assets.md) and [data interfaces](docs/generated.md).
 
+The host preloads escorts while the raid loads and checks seats again after transit. The build places [ExiliumTransit416.dll](src/Transit/ExiliumTransit416.cs) under `BepInEx/plugins`. Once all living human squad members have checked in, absent Exilium escorts no longer block transit. Replace any standalone copy in place and keep only one copy.
+
 ### Requirements and modes
 
 Use Windows x64, PowerShell 7.2+, the .NET 10 SDK and both .NET and ASP.NET Core 10.0.x runtimes. Supply SPT 4.1.6 with EFT 0.16.9.5 build 40743, Unity 2022.3, BepInEx 5.4.23.5, SPT client and server libraries and BigBrain 1.5.0 in `BepInEx/plugins/DrakiaXYZ-BigBrain.dll`. Waypoints 1.9.0 is recommended for map-wide navigation. EngineFixes 0.33.3 is optional. Co-op requires a separate matching Fika setup. Global SAIN is optional.
@@ -62,9 +66,9 @@ Run the PowerShell commands above from the source root. Use fresh output directo
 
 | Mode | Inputs and result |
 | --- | --- |
-| `Check` | Build environment only. Seven reference assemblies use empty contracts and cannot run in the game. |
+| `Check` | Build environment only. Eight reference assemblies use empty contracts and cannot run in the game. |
 | `Assets` | All three external input groups. Checks inventory and selected configuration fields without the game or SDK. |
-| `Modules` | Build environment, 28 generated C# files and 492 embedded resources. Compiles six client modules and one server module. |
+| `Modules` | Build environment, 28 generated C# files and 492 embedded resources. Compiles seven client modules and one server module. |
 | `Build` | All module inputs and 9,901 runtime files. Produces a separate install tree. |
 
 ### Installation

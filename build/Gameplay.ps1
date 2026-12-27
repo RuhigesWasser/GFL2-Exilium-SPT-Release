@@ -47,10 +47,13 @@ function Build-Module([string]$Module, [string[]]$Options, [string[]]$References
     if ($LASTEXITCODE) { throw "Failed to build $Module ($LASTEXITCODE)" }
 }
 
-$bridgeRefs = foreach ($lib in 'mscorlib','System','System.Core','netstandard','UnityEngine','UnityEngine.CoreModule','Assembly-CSharp') {
+$clientRefs = foreach ($lib in 'mscorlib','System','System.Core','netstandard','UnityEngine','UnityEngine.CoreModule','Assembly-CSharp') {
     Join-Path $GameRoot "EscapeFromTarkov_Data/Managed/$lib.dll"
 }
-$bridgeRefs += @("$GameRoot/BepInEx/core/BepInEx.dll", "$GameRoot/BepInEx/plugins/DrakiaXYZ-BigBrain.dll", "$clientOut/DestroyerAppearance.dll")
+$clientRefs += @("$GameRoot/BepInEx/core/BepInEx.dll", "$clientOut/DestroyerAppearance.dll")
+$transit = 'ExiliumTransit416.dll'
+Build-Module $transit @() ($clientRefs + "$GameRoot/BepInEx/core/0Harmony.dll") @("$source/Transit/ExiliumTransit416.cs")
+$bridgeRefs = $clientRefs + "$GameRoot/BepInEx/plugins/DrakiaXYZ-BigBrain.dll"
 $bridge = 'Gfl2.Echelon.BigBrain.dll'
 Build-Module $bridge @('/nowarn:0649') $bridgeRefs @("$source/BigBrain/EchelonBigBrainPlugin.cs", "$source/BigBrain/MeleeLayer.cs")
 
@@ -80,4 +83,5 @@ $server = 'Exilium.Demo.Appearance.dll'
 Build-Module $server @('/nullable:annotations') ($serverLibs.Values | Sort-Object) $serverSources
 [void][IO.Directory]::CreateDirectory($serverOut)
 Copy-Item -LiteralPath "$Work/$bridge" -Destination $clientOut
+Copy-Item -LiteralPath "$Work/$transit" -Destination "$Output/BepInEx/plugins"
 Copy-Item -LiteralPath "$Work/$server" -Destination $serverOut
