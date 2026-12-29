@@ -1,18 +1,18 @@
 # GFL2 Exilium for SPT · 逃离塔科夫 · 追放
 
-This branch indexes the public source branches. Choose the branch that matches your SPT version and package. The build instructions and third-party notices are in each branch.
+This branch indexes the public source branches. Choose the branch that matches your SPT version and package. The build instructions, asset manifests, release notes and third-party notices are in each branch.
 
-本分支提供公开源码索引。请按 SPT 版本和分包方式选择对应分支。构建说明与第三方声明见各分支。
+本分支提供公开源码索引。请按 SPT 版本和分包方式选择对应分支。构建说明、自备资产清单、更新说明与第三方声明见各分支。
 
 | Version / 版本 | Source / 源码 | Scope / 内容 |
 | --- | --- | --- |
+| SPT 5.0.0 / 5.0.1 | [Demo RC1 · 0.27.1-rc1](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/tree/spt-5.0-demo-source) | Separate IL2CPP implementation · 独立的 IL2CPP 实现（[更新说明 / Release Notes](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/blob/spt-5.0-demo-source/CHANGELOG-RC1.md) · [资产清单 / Assets](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/blob/spt-5.0-demo-source/docs/assets.md)） |
 | SPT 4.1.6 | [Demo R2 · 0.27.1](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/tree/spt-4.1.6-demo-split) | Core, Appearance and Armory integration · 核心包、衣装与武器扩展的集成代码 |
 | SPT 4.1.6 | [Demo](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/tree/spt-4.1.6-demo-source) | Original demo source · 试玩版源码 |
-| SPT 5.0 | [Demo](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/tree/spt-5.0-demo-source) | Separate IL2CPP implementation · 独立的 IL2CPP 实现 |
 
-The public 4.1.6 R2 build uses loose assets. It excludes the two private asset readers in the distributed Core and cannot reproduce the entire packaged download. See the [R2 package layout](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/blob/spt-4.1.6-demo-split/docs/forge416.md).
+Public source builds use loose, user-supplied assets and exclude the packaged distribution's asset readers. For 4.1.6 R2, see the [R2 package layout](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/blob/spt-4.1.6-demo-split/docs/forge416.md); for SPT 5.0 Demo RC1, see the [SPT 5.0 asset requirements](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/blob/spt-5.0-demo-source/docs/assets.md).
 
-4.1.6 R2 公开构建使用独立资源文件，不含发行核心包中的两个私有读取器，无法完整复现下载包。详见 [R2 分包说明](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/blob/spt-4.1.6-demo-split/docs/forge416.md)。
+公开源码构建使用独立自备资源文件，不含打包分发版中的资源读取组件。4.1.6 R2 分包结构见 [R2 分包说明](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/blob/spt-4.1.6-demo-split/docs/forge416.md)，SPT 5.0 Demo RC1 见 [SPT 5.0 资产清单](https://github.com/RuhigesWasser/GFL2-Exilium-SPT-Release/blob/spt-5.0-demo-source/docs/assets.md)。
 
 ## License / 许可
 
