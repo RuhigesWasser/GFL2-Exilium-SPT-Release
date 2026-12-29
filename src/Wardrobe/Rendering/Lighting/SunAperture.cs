@@ -149,6 +149,7 @@ namespace Gfl2.Destroyer.Rendering
             if(!IsAllocated(rays)){
                 rays=new NativeArray<RaycastCommand>(2*Fine*Fine,Allocator.Persistent);
                 hits=new NativeArray<RaycastHit>(2*Fine*Fine*MaxHits,Allocator.Persistent);
+
             }
             if(!jump && previous!=null && Blend<1f)return;
             int width=reducedRes?Coarse:Fine;discontinuity=jump;requestCenter=position;
@@ -166,9 +167,7 @@ namespace Gfl2.Destroyer.Rendering
             JobHandle.ScheduleBatchedJobs();
         }
         private void Finish(){
-
             job.Complete();
-
             pending=false;scheduledFrame=-1;float radius=scheduled.Radius;int opens=0,width=scheduled.Width,columns=width*width,level=1-activeSlot;
             byte[] values=width==Coarse?valuesCoarse:valuesFine;
             for(int i=0;i<columns;i++){
@@ -208,7 +207,6 @@ namespace Gfl2.Destroyer.Rendering
         }
         internal void Write(Vector4[] data,Matrix4x4 toWorld,bool use){
             data[28]=Vector4.zero;if(!use||!valid)return;
-
             WriteGrid(data,24,shown,toWorld);
             WriteGrid(data,29,previous!=null?prior:shown,toWorld);
             data[27]=new Vector4(0,0,0,1);data[28]=new Vector4(1,Blend,0,0);
@@ -224,3 +222,4 @@ namespace Gfl2.Destroyer.Rendering
         }
     }
 }
+

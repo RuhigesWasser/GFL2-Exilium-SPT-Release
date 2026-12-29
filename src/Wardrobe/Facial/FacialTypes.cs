@@ -39,6 +39,9 @@ namespace Gfl2.Destroyer
         Sad = 5
     }
 
+    /// <summary>
+    /// F12 debug audition target selector.
+    /// </summary>
     public enum FacialAuditionTarget
     {
         PortraitOrSelf = 0,

@@ -53,6 +53,20 @@ namespace Gfl2.MainMenu
             finally { handle.Free(); }
         }
 
+        internal static void LoadCabinContact(Texture2D tex, byte[] level0)
+        {
+            // bridge_contact.r8 stores only mip 0. Unity checks the entire R8 chain
+            // on raw upload, before Apply(true, true) regenerates the lower levels.
+            int bytes = 0;
+            for (int edge = tex.width; edge > 0; edge >>= 1)
+                bytes += edge * edge;
+            Array.Resize(ref level0, bytes);
+            LoadRawBytes(tex, level0);
+        }
+
+        // Unity 6 IL2CPP strips Cubemap.ApplyImpl_Injected, while Texture2D.Apply and
+        // Graphics.CopyTexture(Texture, int, Texture, int) are native unstripped methods.
+        // Upload each cubemap face+mips via a temporary Texture2D and GPU-copy into the Cubemap.
         internal static Cubemap CreateCubemapFromRaw(int w, TextureFormat fmt, int mips, byte[] raw, int startOffset, int payloadLen, string name)
         {
             int faceBytes = 0;

@@ -8,6 +8,9 @@ using UnityEngine;
 
 namespace Gfl2.MainMenu
 {
+    // EFT normally decides cursor visibility in InputManager.Update using the
+    // previous input dispatch. Only that visibility edge invokes its lock
+    // handler. The two properties can drift independently after switching windows.
     internal static class BridgeFocus
     {
         private static SchemeADeckHud _hud;
@@ -158,6 +161,8 @@ namespace Gfl2.MainMenu
             BridgeOrbit.Reset();
         }
 
+        // One temporary presentation setting for both the initial push and
+        // pull-back. Neither the settings profile nor the target FPS is written.
         private static int _installedSync;
         private static bool _syncChecked;
 

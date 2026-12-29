@@ -9,6 +9,23 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Zero-hard-dependency coexistence &amp; adaptation bridge for top community SPT 4.1.6 camera plugins:
+    ///   - Terkoiz.Freecam (`com.terkoiz.freecam`, v1.4.8)
+    ///   - Janky-HollywoodCam (`com.janky.hollywoodcam`, v1.3.0)
+    ///
+    /// Resolves 5 IL-verified runtime conflicts without modifying any third-party DLL binary:
+    ///   1. Mutual Camera Fight: Pauses HollywoodCam.ThirdPersonView.UpdateCamera() whenever Terkoiz.Freecam
+    ///      is active, so HollywoodCam never snaps Freecam back to 1P/3P.
+    ///   2. Clean Screenshots: Hides HollywoodCam's 3P crosshair (DrawHud) during FreeCam, Terkoiz `Numpad *`
+    ///      UI-hide mode, and Wardrobe UI, and exposes IsAnyUiHidden so Echelon HUD &amp; Voice Subtitles hide too.
+    ///   3. Hideout Protection: Guards HollywoodCam.GameWorldStartedPostfixPatch &amp; Terkoiz.FreecamPatch against
+    ///      HideoutGameWorld / null MainPlayer so HideoutElmoExpansion (Drydock + Elmo Lounge) stays crash-free.
+    ///   4. Stuck `_controlsToggled` &amp; POV Exit Fix: Resets Terkoiz.Freecam's `_controlsToggled` flag on
+    ///      SetPlayerToFirstPersonMode exit and synchronizes PlayerBody.PointOfView cleanly back to 1P or HollywoodCam 3P.
+    ///   5. GFL2 Appearance Sync: Triggers immediate Wardrobe refresh on FreeCam enter/exit and exposes live
+    ///      per-frame-cached camera state for DestroyerAppearance.
+    /// </summary>
     internal static class ExternalCameraBridge
     {
         internal const string TerkoizFreecamGuid = "com.terkoiz.freecam";
@@ -146,6 +163,7 @@ namespace Gfl2.Destroyer
                 if (fcControllerInstanceField == null || fcScriptField == null || fcScriptIsActiveField == null)
                     return;
 
+                // Patch 1: Skip attaching FreecamController inside HideoutGameWorld (keeps Elmo Lounge / Drydock clean)
                 if (patchType != null)
                 {
                     MethodInfo patchPostFix = AccessTools.Method(patchType, "PatchPostFix");
@@ -157,6 +175,7 @@ namespace Gfl2.Destroyer
                     }
                 }
 
+                // Patch 2: Refresh Wardrobe & yield internal 3P on Freecam enter
                 MethodInfo enterMethod = AccessTools.Method(controllerType, "SetPlayerToFreecamMode", new[] { typeof(Player) });
                 if (enterMethod != null)
                 {
@@ -165,6 +184,7 @@ namespace Gfl2.Destroyer
                         postfix: new HarmonyMethod(typeof(ExternalCameraBridge), nameof(OnTerkoizEnterFreecamPostfix)));
                 }
 
+                // Patch 3: Clear stuck `_controlsToggled` flag & cleanly restore 1P / HollywoodCam 3P on Freecam exit
                 MethodInfo exitMethod = AccessTools.Method(controllerType, "SetPlayerToFirstPersonMode", new[] { typeof(Player) });
                 if (exitMethod != null)
                 {
@@ -202,6 +222,7 @@ namespace Gfl2.Destroyer
                 hcThirdPersonEnabledField = AccessTools.Field(tpvType, "_thirdPersonEnabled");
                 hcIsViewThirdPersonProp = AccessTools.Property(tpvType, "IsViewThirdPerson");
 
+                // Patch 1: Guard HollywoodCam against HideoutGameWorld / null MainPlayer crash
                 if (startPatchType != null)
                 {
                     MethodInfo gwStartPostfix = AccessTools.Method(startPatchType, "Postfix", new[] { typeof(GameWorld) });
@@ -213,6 +234,7 @@ namespace Gfl2.Destroyer
                     }
                 }
 
+                // Patch 2: Pause HollywoodCam camera controller whenever any FreeCam is active (fixes fatal camera fight!)
                 MethodInfo updateCameraMethod = AccessTools.Method(tpvType, "UpdateCamera");
                 if (updateCameraMethod != null)
                 {
@@ -221,6 +243,7 @@ namespace Gfl2.Destroyer
                         prefix: new HarmonyMethod(typeof(ExternalCameraBridge), nameof(OnHollywoodUpdateCameraPrefix)));
                 }
 
+                // Patch 3: Hide HollywoodCam 3P crosshair during FreeCam, Terkoiz `Numpad *` UI-off, and Wardrobe UI
                 MethodInfo drawHudMethod = AccessTools.Method(tpvType, "DrawHud");
                 if (drawHudMethod != null)
                 {

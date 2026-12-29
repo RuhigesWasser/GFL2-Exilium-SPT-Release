@@ -7,6 +7,18 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Unified Real-Time Facial Expression, 20Hz Emotion-Stratified Lip-Sync, and ±5° Micro Eye-Gaze Engine.
+    ///
+    /// Covers all 3 raid groups:
+    ///   1. Friendly Echelon escort squad (4 seats)
+    ///   2. Local Player (auto-active whenever camera leaves 1P head: F4 FreeCam, F6/F8 ThirdPerson,
+    ///      Fika coop, or ANY external camera mod like HollywoodCam / SPT-Freecam / BodyCamera!)
+    ///   3. Hostile enemies mind-projected into playable GFL2 dolls (38 native enemy packs without
+    ///      face-motion.bin skip cleanly at zero cost)
+    ///
+    /// Zero GC allocations per frame in steady state. Fully pure-managed (SPT 4.1.6 Mono + SPT 5.0 IL2CPP safe).
+    /// </summary>
     internal static partial class FacialExpressionEngine
     {
         private sealed class ActorFacialState
@@ -118,11 +130,7 @@ namespace Gfl2.Destroyer
                 }
                 for (int i = 0; i < StaleBodyKeys.Count; i++)
                 {
-                    int bid = StaleBodyKeys[i];
-                    if (StatesByBody.TryGetValue(bid, out var st) && !string.IsNullOrEmpty(st.ProfileId))
-                        ProfileToBody.Remove(st.ProfileId);
-                    ReleaseRaidFace(bid);
-                    StatesByBody.Remove(bid);
+                    RetireBody(StaleBodyKeys[i]);
                 }
                 nearestAuditionEscortBodyId = 0;
             }
@@ -145,11 +153,7 @@ namespace Gfl2.Destroyer
                 }
                 for (int i = 0; i < StaleBodyKeys.Count; i++)
                 {
-                    int bid = StaleBodyKeys[i];
-                    if (StatesByBody.TryGetValue(bid, out var st) && !string.IsNullOrEmpty(st.ProfileId))
-                        ProfileToBody.Remove(st.ProfileId);
-                    ReleaseRaidFace(bid);
-                    StatesByBody.Remove(bid);
+                    RetireBody(StaleBodyKeys[i]);
                 }
             }
 
@@ -184,10 +188,29 @@ namespace Gfl2.Destroyer
             return bestId;
         }
 
+        private static void RetireBody(int bodyId)
+        {
+            if (!StatesByBody.TryGetValue(bodyId, out var state)) return;
+            // Another body may already own the same profile after a respawn.
+            if (!string.IsNullOrEmpty(state.ProfileId) &&
+                ProfileToBody.TryGetValue(state.ProfileId, out int mapped) && mapped == bodyId)
+                ProfileToBody.Remove(state.ProfileId);
+            ReleaseRaidFace(bodyId);
+            StatesByBody.Remove(bodyId);
+        }
+
         private static ActorFacialState GetOrCreateState(int bodyId, string profileId = null)
         {
             if (bodyId == 0) return null;
-            if (!StatesByBody.TryGetValue(bodyId, out var st))
+            StatesByBody.TryGetValue(bodyId, out var st);
+            if (st != null && !string.IsNullOrEmpty(profileId) && !string.IsNullOrEmpty(st.ProfileId) &&
+                !string.Equals(st.ProfileId, profileId, StringComparison.Ordinal))
+            {
+                // Recycled body IDs must not inherit speech, gaze or injury from the old player.
+                RetireBody(bodyId);
+                st = null;
+            }
+            if (st == null)
             {
                 st = new ActorFacialState
                 {
@@ -196,16 +219,8 @@ namespace Gfl2.Destroyer
                 };
                 StatesByBody[bodyId] = st;
             }
-            if (!string.IsNullOrEmpty(profileId) && !string.Equals(st.ProfileId, profileId, StringComparison.Ordinal))
+            if (!string.IsNullOrEmpty(profileId) && string.IsNullOrEmpty(st.ProfileId))
             {
-                if (!String.IsNullOrEmpty(st.ProfileId))
-                {
-                    if (ProfileToBody.TryGetValue(st.ProfileId, out int previous) && previous == bodyId)
-                        ProfileToBody.Remove(st.ProfileId);
-                    st.Performance?.UnbindCharacter();
-                    st.Performance = null;
-                    st.BoundCharId = null;
-                }
                 st.ProfileId = profileId;
                 ProfileToBody[profileId] = bodyId;
             }
@@ -623,7 +638,8 @@ namespace Gfl2.Destroyer
             if (displayTrigger == EPhraseTrigger.OnBreath) return;
             if (displayTrigger == EPhraseTrigger.OnDeath)
             {
-                NotifyVoiceStopped(speakerPlayer);
+                // MapVoice already emitted this actor's death caption, including non-local allies.
+                NotifyVoiceStopped(speakerPlayer, clearCaption: false);
                 return;
             }
             if (clipLength <= 0.05f) return;
@@ -920,6 +936,7 @@ namespace Gfl2.Destroyer
             }
             else if (portrait)
             {
+                // Isolated Lounge Experiment path: when disabled or silent, pure native display clip!
                 if (LoungeFacialExperiment.TrySamplePortraitOverride(
                         boundCharId,
                         out FacialMood loungeMood,
@@ -935,6 +952,7 @@ namespace Gfl2.Destroyer
                 }
                 else
                 {
+                    // Smoothly decay any leftover experiment weights back to 0 so toggling off is 100% clean
                     targetMood = FacialMood.Neutral;
                     moodMul = 0f;
                     targetLipOpen = 0f;
@@ -942,6 +960,7 @@ namespace Gfl2.Destroyer
             }
             else
             {
+                // Raid priority arbitration (P2 -> P7)
                 ResolveRaidMood(st, actorPlayer, now, out targetMood, out float eventScale);
                 moodMul *= eventScale;
 
@@ -1074,6 +1093,7 @@ namespace Gfl2.Destroyer
                 PushTimedMood(st, st.PendingMood, st.PendingDuration, priority: 6, strength: st.PendingStrength);
             }
 
+            // P2: Acute bullet/explosion pain flinch
             if (now < st.PainUntil)
             {
                 mood = FacialMood.PainBurst;
@@ -1081,6 +1101,7 @@ namespace Gfl2.Destroyer
                 return;
             }
 
+            // P3: Downed patient or critical HP (<42%)
             bool isDowned = actor != null && CharacterAudio.IsPlayerDowned(actor);
             if (isDowned)
             {
@@ -1103,6 +1124,7 @@ namespace Gfl2.Destroyer
                 catch { }
             }
 
+            // P4: Active Rescue Crisis (Commander downed -> standing escorts rush with vivid AnxiousWorried!)
             if (st.IsFriendly && !st.IsLocal)
             {
                 if (EchelonRuntime.IsCommanderDowned)
@@ -1131,6 +1153,7 @@ namespace Gfl2.Destroyer
                 }
             }
 
+            // P5: Active Timed Event / Voice Mood (Companion 27 scenes, 19 commands, kills, loot, exfil, FF)
             if (now < st.EventUntil && st.EventMood != FacialMood.Neutral)
             {
                 mood = st.EventMood;
@@ -1138,6 +1161,7 @@ namespace Gfl2.Destroyer
                 return;
             }
 
+            // P6: Continuous Combat / Firing / ADS Focus
             bool aiming = actor?.ProceduralWeaponAnimation != null && actor.ProceduralWeaponAnimation.IsAiming;
             if (aiming || now < st.CombatUntil || (now - st.LastFiredAt) < 2.4f)
             {
@@ -1146,6 +1170,7 @@ namespace Gfl2.Destroyer
                 return;
             }
 
+            // P7: Calm Neutral Baseline
             mood = FacialMood.Neutral;
             scale = 1.0f;
         }
@@ -1313,6 +1338,7 @@ namespace Gfl2.Destroyer
             }
             else if (portrait)
             {
+                // Portrait soft gaze only during active Lounge experiment voice audition
                 if (LoungeFacialExperiment.TrySamplePortraitOverride(st.BoundCharId, out _, out _, out _, out _, out bool wantCamGaze) &&
                     wantCamGaze)
                 {

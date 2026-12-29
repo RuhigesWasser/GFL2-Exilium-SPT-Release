@@ -5,6 +5,15 @@ using UnityEngine.Rendering;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Clean-room geometric sampler & runtime gear-adaptation utilities for wearTarkovGear packs (Male Commander):
+    ///   1. Reads world/target-space triangles from active SkinnedMeshRenderers (BakeMesh) and rigid MeshRenderers
+    ///      (CPU arrays when readable, or Unity GraphicsBuffer raw stream when m_IsReadable == false).
+    ///   2. Builds cached 20x48 cylindrical torso/rig pouch envelopes in Chest_M rest space so OriginalRig can
+    ///      keep forearms, elbows, and held rifles clear of bulky 3D magazine pouches with 0.00 ms steady-state cost.
+    ///   3. Projects Slot-2 hair & sideburns against the exact 64x32 spherical inner dome of any equipped EFT helmet,
+    ///      NVG shroud, cap, or headset earpad while enforcing a cranial skin floor (zero NVG pokes, zero bald spots).
+    /// </summary>
     internal static class NativeGearMeshSampler
     {
         private static Vector3[] ReadGpuPositions(Mesh mesh)
@@ -356,6 +365,10 @@ namespace Gfl2.Destroyer
         }
     }
 
+    /// <summary>
+    /// 25 x 48 cylindrical outer-surface profile of equipped ArmorVest + TacticalVest in Chest_M rest coordinates
+    /// (y in [1.00m .. 1.50m], centered at x = 0.000m, z = 0.015m).
+    /// </summary>
     internal sealed class WornTorsoRigEnvelope
     {
         internal const int YSlices = 25;

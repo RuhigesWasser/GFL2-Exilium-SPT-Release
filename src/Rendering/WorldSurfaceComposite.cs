@@ -6,6 +6,8 @@ using Object=UnityEngine.Object;
 
 namespace Tarkov.CharacterRendering
 {
+    // Input colour is straight, scene-linear RGB. Coverage is the visible surface alpha
+    // after the host depth test. Transparent world geometry and all camera effects follow.
     public sealed class WorldSurfaceComposite : IDisposable
     {
         public const CameraEvent IntegrationEvent=CameraEvent.AfterForwardOpaque;

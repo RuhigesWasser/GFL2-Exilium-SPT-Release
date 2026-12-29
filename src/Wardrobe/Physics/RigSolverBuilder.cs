@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class SecondaryPhysics
     {
+
         internal SecondaryPhysics(
             Transform holderTransform,
             SourceBone[] sourceBones,
@@ -450,6 +452,8 @@ namespace Gfl2.Destroyer
 
             var deferredCoLocatedPairs = new List<(int legIdx, int pmxIdx)>(32);
 
+            // Work item allowing multi-branch container hubs (e.g. Koleda's 48-bone Cloth_MF020 spanning front chest + rear cape)
+            // to pin their shared root and classify each child branch independently without cross-twisting!
             var branchWork = new List<(int branchRoot, int parentModIdx, int parentProxyIdx, int startDepth)>(96);
             for (int r = 0; r < n; r++)
             {
@@ -460,7 +464,7 @@ namespace Gfl2.Destroyer
                     continue;
 
                 string rName = source[r].Name ?? string.Empty;
-
+                // When official PMX 2D cloth grids replace old sparse Skirt_*/Cloth_* bones, skip dead 0-weight chains
                 if (hasPmxCloth && weightedSourceBones != null &&
                     !rName.StartsWith("PhysRig_", StringComparison.Ordinal))
                 {
@@ -814,6 +818,7 @@ namespace Gfl2.Destroyer
 
                 int chainStartMod = modifyBones.Count;
 
+                // Full Tree DFS (matches real KawaiiPhysics InitModifyBones — zero dropped branch children!)
                 int AddSubtreeDfs(int proxyIdx, int parentModIdx, int parentProxyIdx, float distFromRoot, int depth)
                 {
                     float lr = Mathf.Clamp01(distFromRoot / totalLen);

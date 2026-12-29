@@ -53,6 +53,7 @@ namespace Gfl2.Destroyer.Rendering
         internal sealed class Surface
         {
             internal PackScope Scope;
+            internal List<DelayedColor501> Deferred501;
             internal Material Material;
             internal Material World,Battle,BattleScreen;
             internal Material Receiver,PrepassGBuffer,PrepassDepth,TransDepth;
@@ -67,7 +68,7 @@ namespace Gfl2.Destroyer.Rendering
             internal float LiquidFill;
             internal bool Glint;
             internal bool IsStrandHair,UsesHairLight,UsesStocking;
-
+            // P3-1 / P3-2 metadata
             internal bool NoShadowCaster;
             internal bool IsAlphaTest;
             internal bool CullOff;
@@ -80,8 +81,9 @@ namespace Gfl2.Destroyer.Rendering
         internal bool TryGetSurface(Material m, out Surface surf)
         {
             if (m == null) { surf = null; return false; }
-            if (Surfaces.TryGetValue(m, out surf)) return true;
-            return surfacesById.TryGetValue(m.GetInstanceID(), out surf);
+            if(!Surfaces.TryGetValue(m,out surf) && !surfacesById.TryGetValue(m.GetInstanceID(),out surf))return false;
+            if(surf?.Deferred501!=null)Prepare501(surf);
+            return true;
         }
         private readonly Dictionary<ColorViewKey,Texture> srgbViews=new Dictionary<ColorViewKey,Texture>();
         private readonly Dictionary<ColorViewKey,int> srgbRefs=new Dictionary<ColorViewKey,int>();
@@ -183,7 +185,9 @@ namespace Gfl2.Destroyer.Rendering
             return string.Format("ColorViews={0}({1:F1}MiB) f16={2}({3:F1}MiB) r11={4}({5:F1}MiB) >1k={6}({7:F1}MiB) <=1k={8} dupSrc={9}",
                 total, totalBytes / mib, rgba16, rgba16Bytes / mib, r11, r11Bytes / mib, hi2048, hiBytes / mib, lo1024, dupSrc);
         }
-        private void AttachPack(string directory,Material[] adapters,bool isEnemyPack,int colorMaxEdge=0){
+        private void AttachPack(string directory,Material[] adapters,bool isEnemyPack,int colorMaxEdge=0,bool[] used501=null){
+            if (adapters == null) throw new ArgumentNullException(nameof(adapters));
+            if (adapters.Length == 0) return;
             var group=new PackScope{Adapters=adapters,IsEnemyPack=isEnemyPack,ColorMaxEdge=colorMaxEdge};scope=group;
             try{
                 string origBundle=Path.Combine(directory,"original-d3d11.bundle");
@@ -191,7 +195,12 @@ namespace Gfl2.Destroyer.Rendering
                     group.UnverifiedLighting=!string.Equals(Path.GetFullPath(directory),Path.GetFullPath(commonRoot),StringComparison.OrdinalIgnoreCase);
                     group.Source=BundleLease.Open(origBundle);
                     group.Battle=BundleLease.Open(Path.Combine(directory,"battle-surfaces.bundle"));
-                    foreach(var adapter in adapters){scopes.Add(adapter,group);BindSurface(adapter);}
+                    for(int i=0;i<adapters.Length;i++){
+                        var adapter=adapters[i];scopes.Add(adapter,group);
+                        building501=(used501!=null&&!used501[i])?new List<DelayedColor501>(2):null;
+                        BindSurface(adapter);
+                        building501=null;
+                    }
                 }else{
                     string charJson=Path.Combine(directory,"character-native.json");
                     bool isCharManifest=File.Exists(charJson);
@@ -199,7 +208,7 @@ namespace Gfl2.Destroyer.Rendering
                     if(!File.Exists(manifestPath))throw new FileNotFoundException("Missing native surface manifest",manifestPath);
                     if(isCharManifest)EnsureCharacterShaders();
                     else EnsureEnemyShaders();
-                    var manifest=Newtonsoft.Json.JsonConvert.DeserializeObject<EnemyNativeManifest>(File.ReadAllText(manifestPath));
+                    var manifest=Newtonsoft.Json.JsonConvert.ReadNativeManifest501<EnemyNativeManifest>(manifestPath);
                     var byName=new Dictionary<string,EnemyNativeMaterial>(StringComparer.OrdinalIgnoreCase);
                     if(manifest?.materials!=null)foreach(var kv in manifest.materials)if(kv.Value!=null)byName[kv.Key]=kv.Value;
                     string sharedBindPath=Path.Combine(directory,"shared-tex-bindings.json");
@@ -215,9 +224,14 @@ namespace Gfl2.Destroyer.Rendering
                         string legacyBattle=Path.Combine(directory,"battle-surfaces.bundle");
                         if(File.Exists(legacyBattle))group.Battle=BundleLease.Open(legacyBattle);
                     }
-                    foreach(var adapter in adapters){scopes.Add(adapter,group);BindEnemySurface(adapter,byName,isCharManifest);}
+                    for(int i=0;i<adapters.Length;i++){
+                        var adapter=adapters[i];scopes.Add(adapter,group);
+                        building501=(used501!=null&&!used501[i])?new List<DelayedColor501>(2):null;
+                        BindEnemySurface(adapter,byName,isCharManifest);
+                        building501=null;
+                    }
                 }
-            }catch{DetachPack(adapters);throw;}finally{scope=null;}
+            }catch{ReleasePack(group);throw;}finally{building501=null;scope=null;}
         }
         private void EnsureSharedBattleMaps(){
             if(sharedBattleMapsChecked)return;
@@ -285,10 +299,17 @@ namespace Gfl2.Destroyer.Rendering
         }
         internal void DetachPack(Material[] adapters){
             if(adapters==null)return;
-            PackScope group=null;
-            foreach(var adapter in adapters)if(scopes.TryGetValue(adapter,out var found)){group=found;break;}
-            if(group==null)return;
-            foreach(var adapter in adapters){
+            foreach(var adapter in adapters)
+                if(!ReferenceEquals(adapter,null) && scopes.TryGetValue(adapter,out var group)){
+                    ReleasePack(group);
+                    return;
+                }
+        }
+        // A failed attach can own bundles before the first adapter is registered.
+        // Only undo registrations belonging to this attempt.
+        private void ReleasePack(PackScope group){
+            foreach(var adapter in group.Adapters){
+                if(ReferenceEquals(adapter,null) || !scopes.TryGetValue(adapter,out var owner) || owner!=group)continue;
                 Surfaces.Remove(adapter);if(adapter!=null)surfacesById.Remove(adapter.GetInstanceID());scopes.Remove(adapter);
                 foldedCloneBySource.Remove(adapter);microCloneBySource.Remove(adapter);
             }
@@ -321,7 +342,7 @@ namespace Gfl2.Destroyer.Rendering
                             srgbViews.Remove(key);owned.Remove(view);
                             var rt=view?.TryCast<RenderTexture>();if(rt!=null)rt.Release();
                             if(view!=null)Object.Destroy(view);
-                        }
+                        }else DropPending501(key);
                     }else srgbRefs[key]=rc-1;
                 }
             }
@@ -329,13 +350,24 @@ namespace Gfl2.Destroyer.Rendering
             foreach(var obj in group.Objects){owned.Remove(obj);var rt=obj?.TryCast<RenderTexture>();if(rt!=null)rt.Release();if(obj!=null)Object.Destroy(obj);}
             group.Objects.Clear();BundleLease.Close(group.Source);BundleLease.Close(group.Battle);
         }
+        // Unity's Windows D3D shader target covers both APIs. "original-d3d11"
+        // names the source bundle, not a requirement for a D3D11 device.
+        internal static bool SupportsColorDevice(GraphicsDeviceType device)
+        {
+            if (device == GraphicsDeviceType.Direct3D12) return true;
+            return device == GraphicsDeviceType.Direct3D11;
+        }
+
         private NativeLibrary(string directory)
         {
             commonRoot=directory;
             try
             {
-                if(SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11 || !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf))
-                    throw new NotSupportedException("The source client supplies D3D11 programs and uses an HDR colour layer.");
+                var device = SystemInfo.graphicsDeviceType;
+                if (!SupportsColorDevice(device))
+                    throw new NotSupportedException("Unsupported GF2 colour device: " + device);
+                if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf))
+                    throw new NotSupportedException("GF2 HDR colour requires ARGBHalf on " + device);
                 r11IsFmtSupported = SystemInfo.IsFormatSupported(GraphicsFormat.B10G11R11_UFloatPack32, FormatUsage.Render) &&
                                     SystemInfo.IsFormatSupported(GraphicsFormat.B10G11R11_UFloatPack32, FormatUsage.Sample);
                 r11LegacySupported = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGB111110Float);
@@ -375,7 +407,7 @@ namespace Gfl2.Destroyer.Rendering
                 var coverage=Own(new Material(coverageAssets.LoadAsset<Shader>("assets/destroyer/portraitcoverage.shader")));
                 Lighting=BattleLighting.Open(directory);
                 Layer=new NativeLayer(this,coverage);
-                Plugin.Log.LogInfo("Original GF2 D3D11 colour programs bound for "+Surfaces.Count+" materials; studio probe "+StudioCube.width+"px / "+StudioCube.mipmapCount+" mips, original 32-step UnrealFilmic LUT; R11G11B10="+supportsR11G11B10+" (isFmt="+r11IsFmtSupported+", legacy="+r11LegacySupported+").");
+                Plugin.Log.LogInfo("Original GF2 colour layer ready on "+device+", studio probe "+StudioCube.width+"px / "+StudioCube.mipmapCount+" mips, original 32-step UnrealFilmic LUT, R11G11B10="+supportsR11G11B10+" (isFmt="+r11IsFmtSupported+", legacy="+r11LegacySupported+").");
             }
             catch {Dispose();throw;}
         }
@@ -1005,81 +1037,305 @@ namespace Gfl2.Destroyer.Rendering
                 width=Mathf.Max(1,t.width>>firstMip);height=Mathf.Max(1,t.height>>firstMip);mips=t.mipmapCount-firstMip;
             }
             int gpuMipOffset=firstMip-baseMip;
-
+            // P1-4: Opaque color maps decode to 32-bit B10G11R11_UFloatPack32 (50% VRAM & bandwidth, zero banding);
+            // alpha-carrying maps keep 64-bit R16G16B16A16_SFloat (ARGBHalf).
             if (!needsAlpha && !supportsR11G11B10) r11RejNoSup++;
             GraphicsFormat targetFmt = (!needsAlpha && supportsR11G11B10)
                 ? GraphicsFormat.B10G11R11_UFloatPack32
                 : GraphicsFormat.R16G16B16A16_SFloat;
             var key = new ColorViewKey { Src = src, Width = width, Height = height, FirstMip = firstMip, EyeSampler = eyeSampler, Format = targetFmt };
-            Texture result;
-            // If an alpha-carrying material already decoded this exact slice as RGBA16F, reuse it instead of allocating a duplicate R11 view.
-            if (targetFmt == GraphicsFormat.B10G11R11_UFloatPack32 && !srgbViews.ContainsKey(key))
+            if (TryReuseColorView(key, out var cached)) return cached;
+            if (targetFmt == GraphicsFormat.B10G11R11_UFloatPack32)
             {
-                var f16Key = new ColorViewKey { Src = src, Width = width, Height = height, FirstMip = firstMip, EyeSampler = eyeSampler, Format = GraphicsFormat.R16G16B16A16_SFloat };
-                if (srgbViews.TryGetValue(f16Key, out var f16Existing) && f16Existing != null)
+                // An alpha-capable decode can also satisfy RGB, never the reverse.
+                var f16Key = key;
+                f16Key.Format = GraphicsFormat.R16G16B16A16_SFloat;
+                if (TryReuseColorView(f16Key, out cached, retireLost: false)) return cached;
+            }
+
+            var view = CreateColorView(t, key, mips, gpuMipOffset);
+            if (view != null) return view;
+            if (targetFmt == GraphicsFormat.B10G11R11_UFloatPack32)
+            {
+                supportsR11G11B10=false;
+                r11RejNoSup++;
+                Plugin.Log?.LogWarning("R11G11B10 mip-chain RT create failed for "+t.name+"; falling back to RGBA16F.");
+                return NativeColorTexture(src, true, eyeSampler);
+            }
+            AdaptiveMemoryGovernor.NotifyAllocationFailure("ColorView:" + t.name + " " + width + "x" + height);
+            throw new InvalidDataException("Source mip chain could not be decoded for "+t.name);
+        }
+
+        private bool TryReuseColorView(ColorViewKey key, out Texture result, bool retireLost = true)
+        {
+            if (!srgbViews.TryGetValue(key, out result)) return TryPending501(key,out result);
+            var rt = result != null ? result.TryCast<RenderTexture>() : null;
+            if (result != null && (rt == null || rt.IsCreated()))
+            {
+                Claim501(key);
+                return true;
+            }
+
+            // A compatibility probe must leave the other format's lifetime alone.
+            if (!retireLost) return false;
+
+            // Old materials reference the lost object. Retire their claims before
+            // reusing this key so detaching them cannot destroy its replacement.
+            srgbViews.Remove(key);
+            if (srgbRefs.TryGetValue(key, out int remaining))
+            {
+                srgbRefs.Remove(key);
+                foreach (var holder in scopes.Values)
+                    if (holder.ColorKeys.Remove(key) && --remaining == 0) break;
+            }
+            owned.Remove(result);
+            if (rt != null) { rt.Release(); Object.Destroy(rt); }
+            return false;
+        }
+
+        // Keep material object identity, creation order and per-pack ownership. An
+        // unallocated descriptor is never published in the physical-view table.
+        internal sealed class DelayedColor501
+        {
+            internal ColorViewKey Key;
+            internal RenderTexture View;
+            internal Texture2D Source;
+            internal uint Stamp;
+            internal int Mips,GpuFirst,SourceW,SourceH;
+            internal GraphicsFormat SourceFormat;
+            internal FilterMode OriginalFilter;
+            internal int OriginalU,OriginalV,OriginalAniso;
+            internal float OriginalBias;
+            internal bool Ready,Creating,Retired;
+            internal void Detach(bool ready)
+            {
+                Ready=ready;Retired=!ready;
+                Key=default;Source=null;View=null;
+            }
+        }
+        private readonly Dictionary<ColorViewKey,DelayedColor501> delayed501 = new Dictionary<ColorViewKey,DelayedColor501>();
+        private readonly HashSet<(int w,int h,int mips,GraphicsFormat fmt)> tested501 =
+            new HashSet<(int,int,int,GraphicsFormat)>();
+        private List<DelayedColor501> building501;
+
+        internal static NativeLibrary AcquireForMesh501(string common,string directory,Material[] adapters,
+            bool isEnemyPack,int colorMaxEdge,bool[] used)
+        {
+            if(used==null || adapters==null || used.Length!=adapters.Length)
+                return Acquire(common,directory,adapters,isEnemyPack,colorMaxEdge);
+            if(shared==null)shared=new NativeLibrary(common);
+            shared.AttachPack(directory,adapters,isEnemyPack,colorMaxEdge,used);
+            return shared;
+        }
+
+        private static int Limit501(Texture2D t)
+        {
+            return Mathf.Clamp(t.activeMipmapLimit,0,t.mipmapCount-1);
+        }
+        private bool MayDelay501(Texture2D t,RenderTexture view,ColorViewKey key,int mips,int gpuFirst)
+        {
+            if(building501==null || scope==null || key.Width*key.Height<65536 ||
+               !tested501.Contains((key.Width,key.Height,mips,key.Format)))return false;
+            try{
+                return !view.IsCreated() && !t.isReadable && !t.streamingMipmaps &&
+                    t.mipmapCount==mips+key.FirstMip && Limit501(t)==key.FirstMip-gpuFirst;
+            }catch(Exception){return false;}
+        }
+        private DelayedColor501 Plan501(Texture2D t,RenderTexture view,ColorViewKey key,int mips,int gpuFirst)
+        {
+            if(!MayDelay501(t,view,key,mips,gpuFirst))return null;
+            try{
+                return new DelayedColor501{
+                    Source=t,View=view,Key=key,Mips=mips,GpuFirst=gpuFirst,
+                    Stamp=t.updateCount,SourceW=t.width,SourceH=t.height,SourceFormat=t.graphicsFormat,
+                    OriginalFilter=t.filterMode,OriginalBias=t.mipMapBias,OriginalAniso=t.anisoLevel,
+                    OriginalU=(int)t.wrapModeU,OriginalV=(int)t.wrapModeV
+                };
+            }catch(Exception){return null;}
+        }
+
+        private void Claim501(ColorViewKey key)
+        {
+            if(scope!=null && scope.ColorKeys.Add(key)){
+                try{srgbRefs[key]=(srgbRefs.TryGetValue(key,out int n)?n:0)+1;}
+                catch{scope.ColorKeys.Remove(key);throw;}
+            }
+        }
+        private void Require501(DelayedColor501 p)
+        {
+            if(p.Ready)return;
+            var key=p.Key;
+            var t=p.Source;
+            var v=p.View;
+            if(p.Retired || p.Creating || t==null || v==null || !delayed501.TryGetValue(key,out var ownedPlan) ||
+               !ReferenceEquals(ownedPlan,p) || !srgbRefs.TryGetValue(key,out int n) || n<1)
                 {
-                    var f16Rt = f16Existing.TryCast<RenderTexture>();
-                    if (f16Rt == null || f16Rt.IsCreated())
+                    throw new InvalidDataException("Detached character color reservation");}
+            p.Creating=true;
+            bool allocated=false;
+            try{
+                if(t.width!=p.SourceW || t.height!=p.SourceH || t.mipmapCount!=p.Mips+key.FirstMip ||
+                   t.graphicsFormat!=p.SourceFormat || t.updateCount!=p.Stamp || Limit501(t)!=key.FirstMip-p.GpuFirst ||
+                   t.streamingMipmaps || t.isReadable || QualitySettings.activeColorSpace==ColorSpace.Linear ||
+                   t.filterMode!=p.OriginalFilter || t.mipMapBias!=p.OriginalBias || t.anisoLevel!=p.OriginalAniso ||
+                   (int)t.wrapModeU!=p.OriginalU || (int)t.wrapModeV!=p.OriginalV)
+                    throw new InvalidDataException("A reserved color source changed before first use");
+                // The RT may have been created by Unity in the meantime. Never mistake
+                // that for a populated view. Decode all authored mips before publishing.
+                bool automatic=v.IsCreated();
+                allocated=true;
+                if((!automatic && !v.Create()) || v.mipmapCount!=p.Mips || v.width!=key.Width ||
+                   v.height!=key.Height || v.graphicsFormat!=key.Format){
+                    AdaptiveMemoryGovernor.NotifyAllocationFailure("ColorView:deferred");
+                    throw new InvalidDataException("Could not activate character color target");
+                }
+                SetEyeSampling501(t,v,key,p.Mips);
+                Transfer501(t,v,key.Width,key.Height,p.Mips,p.GpuFirst);
+                srgbViews.Add(key,v);
+                if(!delayed501.Remove(key)){
+                    srgbViews.Remove(key);
+                    throw new InvalidDataException("Detached character color during transfer");
+                }
+                allocated=false;
+                p.Detach(true);
+            }
+            finally{
+                p.Creating=false;
+                if(allocated)v.Release();
+            }
+        }
+        private void Prepare501(Surface s)
+        {
+            var list=s?.Deferred501;
+            if(list==null)return;
+            for(int i=0;i<list.Count;i++)Require501(list[i]);
+            s.Deferred501=null;
+        }
+        internal void PrepareNamed501(Material m)
+        {
+            if(m!=null && Surfaces.TryGetValue(m,out var s))Prepare501(s);
+        }
+        internal void PrepareMesh501(Material[] mats,bool[] mask)
+        {
+            if(mats==null || delayed501.Count==0)return;
+            bool all=mask==null || mask.Length!=mats.Length;
+            for(int i=0;i<mats.Length;i++){
+                if(!all && !mask[i])continue;
+                if(mats[i]!=null && Surfaces.TryGetValue(mats[i],out var s))Prepare501(s);
+            }
+        }
+        private void PrepareDonor501(Surface s)
+        {
+            if(s.Deferred501!=null && s.Caster>=0 && scope!=null &&
+                (scope.ConsolidatedNativeCasterBaseBack==null||scope.ConsolidatedNativeCasterBaseOff==null))
+                Prepare501(s);
+        }
+        private bool TryPending501(ColorViewKey key,out Texture result)
+        {
+            result=null;
+            if(!delayed501.TryGetValue(key,out var p))return false;
+            var view=p.View;
+            if(building501!=null){
+                if(!building501.Contains(p))building501.Add(p);
+            }else Require501(p);
+            Claim501(key);
+            result=view;return true;
+        }
+        private void DropPending501(ColorViewKey key)
+        {
+            if(!delayed501.TryGetValue(key,out var p))return;
+            delayed501.Remove(key);
+            var v=p.View;
+            p.Detach(false);
+            owned.Remove(v);
+            if(v!=null){
+                if(v.IsCreated())v.Release();
+                Object.Destroy(v);
+            }
+        }
+        private static void SetEyeSampling501(Texture2D t,RenderTexture view,ColorViewKey key,int mips)
+        {
+                if (key.EyeSampler && mips > 1 && t.filterMode != FilterMode.Point)
+                {
+                    view.filterMode = FilterMode.Trilinear;
+                    view.mipMapBias = t.mipMapBias + IrisLodBias;
+                }
+        }
+        private void Transfer501(Texture2D t,RenderTexture view,int width,int height,int mips,int gpuMipOffset)
+        {
+                var cb = new CommandBuffer();
+                try
+                {
+                    cb.name = "Destroyer source texture transfer";
+                    var props = new MaterialPropertyBlock();
+                    props.SetTexture("_MainTex",t);
+                    for (int mip=0; mip<mips; mip++)
                     {
-                        if (scope != null && scope.ColorKeys.Add(f16Key))
-                            srgbRefs[f16Key] = (srgbRefs.TryGetValue(f16Key, out int rc) ? rc : 0) + 1;
-                        return f16Existing;
+                        props.SetVector("_FinalTint",new Vector4(0,0,mip+gpuMipOffset,0));
+                        cb.SetRenderTarget(view,mip);
+                        cb.SetViewport(new Rect(0,0,Mathf.Max(1,width>>mip),Mathf.Max(1,height>>mip)));
+                        cb.DrawProcedural(Matrix4x4.identity,decodeColor,0,MeshTopology.Triangles,3,1,props);
                     }
+                    Graphics.ExecuteCommandBuffer(cb);
                 }
-            }
-            if(srgbViews.TryGetValue(key,out result)){
-                var cachedRt=result!=null?result.TryCast<RenderTexture>():null;
-                if(result!=null && (cachedRt==null || cachedRt.IsCreated())){
-                    if(scope!=null && scope.ColorKeys.Add(key))
-                        srgbRefs[key]=(srgbRefs.TryGetValue(key,out int rc)?rc:0)+1;
-                    return result;
-                }
-                if(cachedRt!=null){
-                    owned.Remove(cachedRt);
-                    cachedRt.Release();
-                    Object.Destroy(cachedRt);
-                }
-                srgbViews.Remove(key);
-            }
+                finally { cb.Release(); }
+        }
+
+        private RenderTexture CreateColorView(Texture2D t, ColorViewKey key, int mips, int gpuMipOffset)
+        {
             // Unity's gamma player can force an explicitly requested BC7 sRGB view back to UNorm.
             // Decode each authored mip once before filtering. Alpha and data textures retain their original encoding.
-            var desc=new RenderTextureDescriptor(width,height,targetFmt,0)
+            int width = key.Width, height = key.Height;
+            var desc = new RenderTextureDescriptor(width,height,key.Format,0)
                 {useMipMap=mips>1,autoGenerateMips=false,mipCount=mips,msaaSamples=1};
-            var view=new RenderTexture(desc){name=t.name+" (native linear)",wrapModeU=t.wrapModeU,wrapModeV=t.wrapModeV,
-                filterMode=t.filterMode,anisoLevel=t.anisoLevel,mipMapBias=t.mipMapBias};
-            owned.Add(view);
-            if(!view.Create()||view.mipmapCount!=mips){
-                owned.Remove(view);view.Release();Object.Destroy(view);
-                if(targetFmt==GraphicsFormat.B10G11R11_UFloatPack32){
-                    supportsR11G11B10=false;
-                    r11RejNoSup++;
-                    Plugin.Log?.LogWarning("R11G11B10 mip-chain RT create failed for "+t.name+"; falling back to RGBA16F.");
-                    return NativeColorTexture(src, true, eyeSampler);
-                }
-                AdaptiveMemoryGovernor.NotifyAllocationFailure("ColorView:" + t.name + " " + width + "x" + height);
-                throw new InvalidDataException("Source mip chain could not be decoded for "+t.name);
-            }
-            if (eyeSampler && mips > 1 && t.filterMode != FilterMode.Point)
+            var view = new RenderTexture(desc);
+            bool published = false;
+            try
             {
-                // This is a decoded, private view, never the source or a
-                // shared diffuse slot. Keep tint, reflection and alpha intact.
-                view.filterMode = FilterMode.Trilinear;
-                view.mipMapBias = t.mipMapBias + IrisLodBias;
-            }
-            var cb=new CommandBuffer{name="Destroyer source texture transfer"};
-            var props=new MaterialPropertyBlock();props.SetTexture("_MainTex",t);
-            try {
-                for(int mip=0;mip<mips;mip++){
-                    props.SetVector("_FinalTint",new Vector4(0,0,mip+gpuMipOffset,0));
-                    cb.SetRenderTarget(view,mip);cb.SetViewport(new Rect(0,0,Mathf.Max(1,width>>mip),Mathf.Max(1,height>>mip)));
-                    cb.DrawProcedural(Matrix4x4.identity,decodeColor,0,MeshTopology.Triangles,3,1,props);
+                view.name = t.name+" (native linear)";
+                view.wrapModeU = t.wrapModeU;
+                view.wrapModeV = t.wrapModeV;
+                view.filterMode = t.filterMode;
+                view.anisoLevel = t.anisoLevel;
+                view.mipMapBias = t.mipMapBias;
+                var pending=Plan501(t,view,key,mips,gpuMipOffset);
+                if(pending==null){
+                    if (!view.Create() || view.mipmapCount != mips) return null;
+                    SetEyeSampling501(t,view,key,mips);
+                    Transfer501(t,view,width,height,mips,gpuMipOffset);
+                    if(view.graphicsFormat==key.Format)tested501.Add((width,height,mips,key.Format));
+                    srgbViews.Add(key,view);
+                }else{
+                    building501.Add(pending);
+                    delayed501.Add(key,pending);
                 }
-                Graphics.ExecuteCommandBuffer(cb);
-            }finally{cb.Release();}
-            srgbViews.Add(key,view);
-            if(scope!=null && scope.ColorKeys.Add(key))srgbRefs[key]=1;
-            else srgbRefs[key]=1;
-            return view;
+                try
+                {
+                    owned.Add(view);
+                    scope?.ColorKeys.Add(key);
+                    srgbRefs[key] = 1;
+                }
+                catch
+                {
+                    owned.Remove(view);
+                    if(pending==null)srgbViews.Remove(key);else delayed501.Remove(key);
+                    scope?.ColorKeys.Remove(key);
+                    srgbRefs.Remove(key);
+                    throw;
+                }
+                published = true;
+                return view;
+            }
+            finally
+            {
+                // DetachPack can only see published keys. Roll back locally,
+                // including a rejected R11 allocation before trying F16.
+                if (!published)
+                {
+                    try { view.Release(); }
+                    finally { Object.Destroy(view); }
+                }
+            }
         }
 
         private Material BattleVariant(string leaf,Material input){
@@ -1268,7 +1524,7 @@ namespace Gfl2.Destroyer.Rendering
             ConvertMaterialColorsToLinear(m);
             var disabled=new HashSet<string>(m.GetTag("DSTDisabledPasses",false,"").Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries),StringComparer.OrdinalIgnoreCase);
             Func<string,int> pass=n=>disabled.Contains(n)?-1:m.FindPass(n);
-            var surface=new Surface{Scope=scope,Material=m,Base=pass("GFCharForward"),Outline=pass("GFOutline"),HairShadow=pass("GFHairShadow"),
+            var surface=new Surface{Scope=scope,Deferred501=building501!=null&&building501.Count!=0?building501:null,Material=m,Base=pass("GFCharForward"),Outline=pass("GFOutline"),HairShadow=pass("GFHairShadow"),
                 FaceShadow=pass("GFCharFaceShadow"),Fringe=pass("GFCharHairTransE"),Back=pass("GFCharTransBack"),Front=pass("GFCharTransFront"),TransOutline=pass("GFCharTransOutline")};
             surface.LiquidBack=pass("GFLiquidTransBack");
             if(m.GetTag("DSTPhysicalAccessory",false,"")=="1"){m.SetFloat("_GlobalSfxIntensityScale",1f);surface.IsPhysicalAccessory=true;}
@@ -1327,6 +1583,7 @@ namespace Gfl2.Destroyer.Rendering
             surface.MergeExempt=surface.IsEye || surface.Glint || surface.FaceShadow>=0 || surface.FaceSign>=0 ||
                 surface.LiquidAnchor>=0 || surface.IsPhysicalAccessory || IsFacialMaterialName(companion.name);
             if(!surface.NoShadowCaster && !surface.Transparent && !surface.NeedsSurfaceDepth && !surface.IsAlphaTest && leaf=="uber"){
+                PrepareDonor501(surface);
                 EnsureConsolidatedShadowMaterials(companion,m,surface.Caster,false);
                 EnsureConsolidatedShadowMaterials(companion,m,surface.Caster,true);
             }
@@ -1381,7 +1638,7 @@ namespace Gfl2.Destroyer.Rendering
 
             var disabled=new HashSet<string>(info?.disabledPasses??Array.Empty<string>(),StringComparer.OrdinalIgnoreCase);
             Func<string,int> pass=n=>disabled.Contains(n)?-1:m.FindPass(n);
-            var surface=new Surface{Scope=scope,Material=m,Base=pass("GFCharForward"),Outline=pass("GFOutline"),HairShadow=pass("GFHairShadow"),
+            var surface=new Surface{Scope=scope,Deferred501=building501!=null&&building501.Count!=0?building501:null,Material=m,Base=pass("GFCharForward"),Outline=pass("GFOutline"),HairShadow=pass("GFHairShadow"),
                 FaceShadow=pass("GFCharFaceShadow"),Fringe=pass("GFCharHairTransE"),Back=pass("GFCharTransBack"),Front=pass("GFCharTransFront"),TransOutline=pass("GFCharTransOutline")};
             surface.LiquidBack=pass("GFLiquidTransBack");
             if(info!=null && info.physicalAccessory){m.SetFloat("_GlobalSfxIntensityScale",1f);surface.IsPhysicalAccessory=true;}
@@ -1399,7 +1656,9 @@ namespace Gfl2.Destroyer.Rendering
             surface.Transparent=surface.Front>=0;
             surface.NeedsSurfaceDepth=IsStencilMasked(companion) || IsStencilMasked(m) || surface.Transparent;
             surface.IsAlphaTest=m.IsKeywordEnabled("_ALPHATEST_ON") || (m.HasProperty("_UseAlphaTest") && m.GetFloat("_UseAlphaTest")>0.5f);
-
+            // Only a one-sided overlay baked from ubertrans into an alpha-tested uber
+            // needs to skip the opaque host depth substitute. Full-body alpha cutouts
+            // still depend on their normal queue and native depth for visibility.
             if (scope.IsEnemyPack && surface.IsAlphaTest && !surface.Transparent && leaf == "uber" &&
                 companion.name.EndsWith("_ubertrans", StringComparison.OrdinalIgnoreCase) &&
                 m.HasProperty("_Cull") && m.GetFloat("_Cull") > .5f)
@@ -1464,6 +1723,7 @@ namespace Gfl2.Destroyer.Rendering
             surface.MergeExempt=surface.IsEye || surface.Glint || surface.FaceShadow>=0 || surface.FaceSign>=0 ||
                 surface.LiquidAnchor>=0 || surface.IsPhysicalAccessory || IsFacialMaterialName(companion.name);
             if(!surface.NoShadowCaster && !surface.Transparent && !surface.NeedsSurfaceDepth && !surface.IsAlphaTest && leaf=="uber"){
+                PrepareDonor501(surface);
                 EnsureConsolidatedShadowMaterials(companion,m,surface.Caster,false);
                 EnsureConsolidatedShadowMaterials(companion,m,surface.Caster,true);
             }
@@ -1523,6 +1783,8 @@ namespace Gfl2.Destroyer.Rendering
         public void Dispose()
         {
             if(Layer!=null){Layer.Dispose();Layer=null;}
+            foreach(var p in delayed501.Values)p.Detach(false);
+            delayed501.Clear();tested501.Clear();building501=null;
             foreach(var o in owned){var rt=o?.TryCast<RenderTexture>();if(rt!=null)rt.Release();if(o!=null)Object.Destroy(o);}
             owned.Clear();Surfaces.Clear();surfacesById.Clear();scopes.Clear();srgbViews.Clear();srgbRefs.Clear();lookups.Clear();sceneLookups.Clear();
             noShadowFoldedClones.Clear();noShadowMicroClones.Clear();foldedCloneBySource.Clear();microCloneBySource.Clear();

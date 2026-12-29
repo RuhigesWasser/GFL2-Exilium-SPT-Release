@@ -41,7 +41,8 @@ namespace Tarkov.CharacterRendering
             float y=(float.IsNaN(d.y)||float.IsInfinity(d.y))?1f:Mathf.Clamp(d.y,0f,8f);
             float z=(float.IsNaN(d.z)||float.IsInfinity(d.z))?0f:d.z;
             float w=(float.IsNaN(d.w)||float.IsInfinity(d.w))?0f:Mathf.Clamp01(d.w);
-
+            // Prevent GPU `exp2(log2(a) * decode.y)` from evaluating `-INF * 0 = NaN` when an RGBM
+            // probe has w > 0, env.a == 0, and y == 0 (which turns pixels pure #000000 in PSPrepare).
             if(w>0.0001f && y<=0.001f){w=0f;y=1f;}
             else if(y<=0.001f){y=1f;}
             return new Vector4(x,y,z,w);

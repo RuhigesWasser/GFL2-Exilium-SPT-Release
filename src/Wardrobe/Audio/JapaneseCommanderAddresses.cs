@@ -409,6 +409,8 @@ namespace Gfl2.Destroyer
             "suomi/jp/tts_100.wav",
         };
 
+        // The old generic death subtitle sometimes spoke a name that isn't in the
+        // original recording. Replace that template only, never an edited caption.
         private static readonly Dictionary<string, string> OriginalDeathCaptions =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {

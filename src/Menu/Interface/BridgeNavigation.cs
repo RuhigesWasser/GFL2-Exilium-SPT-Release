@@ -24,7 +24,10 @@ namespace Gfl2.MainMenu
         {
             public readonly Assembly Assembly;
             public readonly EInventoryTab Key;
-            public WeakReference Controller;
+            // Keep the IL2CPP wrapper alive across the asynchronous screen transition.
+            // The pending request is consumed by Show or discarded on cancel/navigation.
+            public InventoryScreen.InventoryScreenController Controller;
+            public bool NativeShortcut=>ForceTab && Assembly==null;
             public bool ForceTab;
             public PendingTab(Assembly assembly,EInventoryTab key){Assembly=assembly;Key=key;}
         }
@@ -32,7 +35,7 @@ namespace Gfl2.MainMenu
         internal static bool OwnsMenu(MenuScreen screen)
         {
             if(screen==null || !screen.isActiveAndEnabled)return false;
-            var current=EftScreenManager.Instance.CurrentScreenController;
+            var current=EftScreenManager.Instance?.CurrentScreenController;
             return current!=null && current.ScreenType==EEftScreenType.MainMenu &&
                    Il2CppBridge.SameObject(screen.ScreenController,current);
         }
@@ -77,7 +80,8 @@ namespace Gfl2.MainMenu
             }
         }
 
-        internal static void Open(MenuScreen menu,EMenuType destination,bool refit=false,bool tasks=false)
+        internal static void Open(MenuScreen menu,EMenuType destination,bool refit=false,bool tasks=false,
+            EInventoryTab stashTab=EInventoryTab.Unchanged)
         {
             if(BridgeInput.Held || !Plugin.IsBridgeActive || !OwnsMenu(menu) || _dispatching || _lastDispatch==Time.frameCount)return;
             _lastDispatch=Time.frameCount;
@@ -87,11 +91,10 @@ namespace Gfl2.MainMenu
             {
                 if(destination==EMenuType.Player)
                 {
-                    // EFT's TasksScreen lives on the Notes tab. Bind this one
-                    // command to its new inventory controller even when the
-                    // wardrobe plugin isn't installed. Never save a default.
-                    if(tasks && _hooked)
-                        _request=new PendingTab(null,EInventoryTab.Quests){ForceTab=true};
+                    // Native shortcuts work without the optional wardrobe provider.
+                    if(tasks)stashTab=EInventoryTab.Quests;
+                    if(_hooked && (stashTab==EInventoryTab.Gear || stashTab==EInventoryTab.Quests || stashTab==EInventoryTab.Skills))
+                        _request=new PendingTab(null,stashTab){ForceTab=true};
                     else{
                         _request=WardrobeTarget();
                         if(_request!=null) _request.ForceTab=refit;
@@ -129,14 +132,14 @@ namespace Gfl2.MainMenu
                         __result.LastSelectedTab=new Il2CppSystem.Nullable<EInventoryTab>(EInventoryTab.Gear);
                     return;
                 }
-                intent.Controller=new WeakReference(__result);
+                intent.Controller=__result;
             }
         }
 
         internal static void ScreenChanged(EEftScreenType next)
         {
-            if(next==EEftScreenType.Inventory && _request!=null &&
-                Il2CppBridge.SameObject(_request.Controller?.Target,EftScreenManager.Instance.CurrentScreenController))return;
+            if(next==EEftScreenType.Inventory && _request?.Controller!=null &&
+                Il2CppBridge.SameObject(_request.Controller,EftScreenManager.Instance?.CurrentScreenController))return;
             if(!_dispatching || next!=EEftScreenType.None)_request=null;
         }
 
@@ -153,11 +156,11 @@ namespace Gfl2.MainMenu
             try
             {
                 var controller=__instance.ScreenController;
-                if(controller==null || !Il2CppBridge.SameObject(intent.Controller.Target,controller))return;
+                if(controller==null || !Il2CppBridge.SameObject(intent.Controller,controller))return;
                 _request=null;
                 if(!Plugin.CfgEnableOverhaul.Value || controller.InRaid || controller.IsInventoryBlocked ||
-                   !Il2CppBridge.SameObject(controller,EftScreenManager.Instance.CurrentScreenController) ||
-                   (__0!=EInventoryTab.Gear && __0!=EInventoryTab.Unchanged))return;
+                   !Il2CppBridge.SameObject(controller,EftScreenManager.Instance?.CurrentScreenController) ||
+                   (!intent.NativeShortcut && __0!=EInventoryTab.Gear && __0!=EInventoryTab.Unchanged))return;
                 var registered=__instance._tabDictionary;
                 global::Tab target = null;
                 // Show(10 args) Prefix runs before InventoryScreen.ShowGameObject() activates the screen hierarchy,
@@ -191,6 +194,10 @@ namespace Gfl2.MainMenu
                     Plugin.Log.LogInfo("[Bridge] Requested tab "+intent.Key+" unavailable. Keeping native selection.");
                     return;
                 }
+                // 48982's Show prefers this controller's remembered selection over argument 6.
+                // Both the native shortcuts and the validated refit click need the same tab
+                // on this controller. An explicit external refit entry was filtered above.
+                if(intent.ForceTab)controller.LastSelectedTab=new Il2CppSystem.Nullable<EInventoryTab>(intent.Key);
                 __0=intent.Key;
             }
             catch(Exception e)

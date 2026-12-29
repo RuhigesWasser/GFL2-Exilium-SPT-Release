@@ -186,7 +186,9 @@ namespace Gfl2.Destroyer
             float clearance=Lens==SignatureLens.Optical ? .046f : Lens==SignatureLens.Overlay ? .032f : .012f;
             if (compactView && frame && Lens==SignatureLens.BuiltIn)
                 clearance=Mathf.Clamp(-NearPlane(frame,origin,up),.003f,clearance);
-
+            // Without an authored window a high solid body can cover the
+            // centre after the rectangular cut is removed. Move the entire
+            // cosmetic only as far as necessary, on the same native blend.
             float height=seat+clearance;
             if(movingLease && movingLease.SolidRidge>0f)
             {

@@ -2,6 +2,9 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Gfl2.Destroyer;
 using System.Threading.Tasks;
 using SPTarkov.Common.Models.Logging;
 using SPTarkov.DI.Annotations;
@@ -48,7 +51,25 @@ namespace Gfl2.CharacterAppearance.Server
     {
         public int protocol { get; set; } = 1;
         public string location { get; set; } = "factory4_day";
+        // One setting for the whole sortie. Older clients omit it, and slot overrides are ignored.
+        [JsonConverter(typeof(DemoTierConverter))]
+        public int demoTier { get; set; } = DemoEscortRoster.DefaultTier;
         public EchelonSlotRequest[]? slots { get; set; }
+    }
+
+    // Reject malformed tier values locally without dropping the rest of a valid preparation request.
+    internal sealed class DemoTierConverter : JsonConverter<int>
+    {
+        public override int Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int tier))
+                return DemoEscortRoster.NormalizeTier(tier);
+            reader.Skip();
+            return DemoEscortRoster.DefaultTier;
+        }
+
+        public override void Write(Utf8JsonWriter writer, int tier, JsonSerializerOptions options) =>
+            writer.WriteNumberValue(DemoEscortRoster.NormalizeTier(tier));
     }
 
     public sealed class EchelonSettleRequest : IRequestData
@@ -120,20 +141,10 @@ namespace Gfl2.CharacterAppearance.Server
             "5d5d87f786f77427997cfaef"  // Velocity Systems MPPV
         };
 
-        private static readonly HashSet<string> MeleeRoleDollSlugs = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "charolic",
-            "krolik",
-            "ullrid",
-            "phaetusa",
-            "igla",
-            "sextans"
-        };
-
         private static bool IsMeleeDoll(string? dollId)
         {
-            string slug = ExtractDollSlug(dollId ?? "");
-            return !string.IsNullOrEmpty(slug) && MeleeRoleDollSlugs.Contains(slug);
+            var slug = ExtractDollSlug(dollId ?? "").Trim().ToLowerInvariant();
+            return Gfl2.Destroyer.DemoEscortRoster.Lookup(slug).WeaponClass == "BLADE";
         }
 
         private static readonly Dictionary<string, string[]> DollSignatureWeapons = new(StringComparer.OrdinalIgnoreCase)

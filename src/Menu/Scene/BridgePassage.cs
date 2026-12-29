@@ -1,3 +1,4 @@
+#pragma warning disable 0649
 using System;
 using System.IO;
 using System.IO.Compression;
@@ -8,6 +9,9 @@ namespace Gfl2.MainMenu
 {
     internal sealed partial class BridgeSceneStage
     {
+        // These two short clips have their own clock. Time zero, authored
+        // scene animation, voices and native camera remain on the old track.
+        // A model can have no extension. The default path is unchanged.
         private sealed class Passage
         {
             private sealed class Header

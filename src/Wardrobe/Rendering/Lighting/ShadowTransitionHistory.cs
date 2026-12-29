@@ -67,3 +67,4 @@ namespace Gfl2.Destroyer.Rendering
         public void Dispose(){ClearTargets();Object.Destroy(material);}
     }
 }
+

@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Comfort.Common;
-using EFT.Settings;
-using EFT.Settings.Sound;
 using EFT.UI;
 using UnityEngine;
 using UnityEngine.UI;
@@ -12,6 +10,14 @@ using static Gfl2.Destroyer.LockerDraw;
 
 namespace Gfl2.Destroyer
 {
+    // Unified Voice Appreciation Deck & Elmo Refitting Room Voice / Easter-Egg Engine:
+    //   1. Maps all 125 manifest.json triggers + interactions-v2 + interactions-rescue into clean broad Chinese categories
+    //      (zero raw English trigger names or uncategorized entries).
+    //   2. Displays ungenerated V4 TTS entries as text-only previews (`文本预览 · 待配音`) without audio playback errors,
+    //      automatically becoming playable the moment future TTS .wav/.vbank files are dropped in.
+    //   3. Powers Refitting Room interactive voices & easter eggs in the Main Menu (where GameWorld/BaseSpeaker do not exist):
+    //      slot acknowledgements, sortie confirmations, squad introductions, gifts and vows.
+    //      Only explicit manual playback may select arbitrary raid dialogue here.
     internal sealed partial class WardrobePage
     {
         private sealed class AuditionPlayItem
@@ -254,6 +260,11 @@ namespace Gfl2.Destroyer
         private string auditionSourceTitle = "";
         private string auditionCurrentSpeaker = "";
         private string auditionCurrentSubtitle = "";
+        private Gfl2InteractionEngine.AuditionTurnInfo pendingAuditionTurn;
+        private AudioClip auditionOwnedClip;
+        private int pendingAuditionReads;
+        private string auditionVoicePath, auditionSourceSpeaker, auditionSourceSubtitle;
+        private int auditionCaptionRevision;
         private bool auditionCurrentTextOnly;
 
         private bool auditionShowEnemies;
@@ -281,7 +292,8 @@ namespace Gfl2.Destroyer
                 return false;
             if (auditionCurrentTextOnly)
                 return Time.unscaledTime < auditionNextTurnAt;
-            return auditionQueue.Count > 0 || (auditionSource != null && auditionSource.isPlaying) || Time.unscaledTime < auditionNextTurnAt;
+            return pendingAuditionTurn != null || auditionQueue.Count > 0 ||
+                (auditionSource != null && auditionSource.isPlaying) || Time.unscaledTime < auditionNextTurnAt;
         }
 
         private IReadOnlyList<AuditionPlayItem> GetAuditionItemsForChoice(WardrobeChoice choice, bool hostileMode, out string modeNote)
@@ -321,36 +333,8 @@ namespace Gfl2.Destroyer
             auditionSource.spatialBlend = 0f;
             auditionSource.bypassReverbZones = true;
             auditionSource.ignoreListenerPause = true;
-            // Keep the original voice trim. EFT applies master and interface gain on the UI bus.
-            auditionSource.volume = 0.92f;
+            auditionSource.volume = 0f;
             return auditionSource;
-        }
-
-        private static void SyncAuditionMix(AudioSource source)
-        {
-            // ElmoAudio watches this source for speech focus. Keep it on the same UI
-            // bus even when music is disabled or EFT recreates the mixer mid-line.
-            var master = SoundSettingsController.MasterMixer;
-            var group = source.outputAudioMixerGroup;
-            if (master && (!group || group.audioMixer != master))
-            {
-                var gui = Singleton<GUISounds>.Instantiated ? Singleton<GUISounds>.Instance : null;
-                group = gui ? gui.UIMixerGroup : null;
-                if (!group && gui) group = gui.GetCommonSoundsMixerGroup();
-                if (!group || group.audioMixer != master || group.name != "UI")
-                {
-                    group = null;
-                    foreach (var candidate in master.FindMatchingGroups("UI"))
-                        if (candidate && candidate.name == "UI") { group = candidate; break; }
-                }
-                if (group) source.outputAudioMixerGroup = group;
-            }
-
-            // Keep timing, subtitles and queued lines running while muted or awaiting the mixer.
-            var settings = Singleton<SettingsManager>.Instantiated ? Singleton<SettingsManager>.Instance?.Sound?.Settings : null;
-            bool mute = !master || !group || settings == null ||
-                        settings.OverallVolume.Value <= 0 || settings.InterfaceVolume.Value <= 0;
-            if (source.mute != mute) source.mute = mute;
         }
 
         internal void StopVoiceAudition()
@@ -366,12 +350,17 @@ namespace Gfl2.Destroyer
             auditionSourceTitle = "";
             auditionCurrentSpeaker = "";
             auditionCurrentSubtitle = "";
+            pendingAuditionTurn = null;
+            var owned = auditionOwnedClip;
+            auditionOwnedClip = null;
+            auditionVoicePath = auditionSourceSpeaker = auditionSourceSubtitle = null;
             auditionCurrentTextOnly = false;
             VoiceSubtitleOverlay.ClearMenuAuditionSubtitles();
             LoungeFacialExperiment.NotifyAuditionStopped();
-            if (auditionSource != null)
+            if (auditionSource && owned && auditionSource.clip == owned)
             {
-                try { auditionSource.Stop(); auditionSource.clip = null; } catch { }
+                auditionSource.Stop();
+                auditionSource.clip = null;
             }
             RefreshAuditionBannerLabels();
         }
@@ -389,9 +378,33 @@ namespace Gfl2.Destroyer
 
         private void TickVoiceAudition()
         {
-            if (auditionSource != null && auditionSource.isPlaying)
-                SyncAuditionMix(auditionSource);
-
+            if (!ReferenceEquals(auditionOwnedClip, null) &&
+                (!auditionSource || !auditionOwnedClip || auditionSource.clip != auditionOwnedClip))
+            {
+                StopVoiceAudition();
+                return;
+            }
+            if (pendingAuditionTurn != null)
+            {
+                if (!RefitSynergyStillValid())
+                    StopVoiceAudition();
+                else if (auditionSource.isPlaying)
+                    BeginAuditionCaption(pendingAuditionTurn, auditionOwnedClip);
+                else if (Gfl2Bool.AudioListenerPause())
+                {
+                    pendingAuditionReads = 0;
+                    auditionNextTurnAt = Time.unscaledTime + .24f;
+                }
+                else if (++pendingAuditionReads >= 2 && Time.unscaledTime >= auditionNextTurnAt)
+                    StopVoiceAudition();
+                return;
+            }
+            if (auditionVoicePath != null && auditionCaptionRevision != ExiliumLanguage.Revision)
+            {
+                TranslateAuditionCaption();
+                RefreshAuditionBannerLabels();
+                onAuditionPlaybackStateChanged?.Invoke();
+            }
             if (auditionQueue.Count == 0)
             {
                 if (!string.IsNullOrEmpty(auditionPlayingItemId) &&
@@ -476,42 +489,74 @@ namespace Gfl2.Destroyer
                 return false;
 
             var src = EnsureAuditionAudioSource();
-            src.Stop();
-            src.clip = clip;
-            SyncAuditionMix(src);
-            src.Play();
+            if (!src || (src.clip && src.clip != auditionOwnedClip)) return false;
+            try
+            {
+                src.Stop();
+                auditionOwnedClip = clip;
+                src.clip = clip;
+                plugin.Audio.BindAuditionOutput(src);
+                src.Play();
+            }
+            catch (Exception ex)
+            {
+                Rendering.Plugin.Log?.LogWarning("Refit voice playback failed: " + ex.GetBaseException().Message);
+                return false;
+            }
+            if (!src || src.clip != clip) return false;
+            if (src.isPlaying) BeginAuditionCaption(turn, clip);
+            else
+            {
+                // Allow the mixer a startup frame before advancing a multi-speaker queue.
+                pendingAuditionTurn = turn;
+                pendingAuditionReads = 0;
+                auditionNextTurnAt = Time.unscaledTime + .24f;
+            }
+            return true;
+        }
 
+        private void BeginAuditionCaption(Gfl2InteractionEngine.AuditionTurnInfo turn, AudioClip clip)
+        {
+            pendingAuditionTurn = null;
             auditionPlayedTurns++;
             auditionCurrentTextOnly = false;
-            auditionCurrentSpeaker = !string.IsNullOrEmpty(turn.SpeakerName)
+            auditionVoicePath = turn.Wav;
+            auditionSourceSpeaker = !string.IsNullOrEmpty(turn.SpeakerName)
                 ? turn.SpeakerName
                 : VoiceSubtitleOverlay.LookupSpeakerName(turn.CharId, turn.CharId);
-            auditionCurrentSpeaker = ExiliumLanguage.Display(auditionCurrentSpeaker);
             var autoEngine = auditionCurrentPriority >= 1 && auditionCurrentPriority <= 5
                 ? Gfl2InteractionEngine.Instance : null;
-            string sub = autoEngine != null ? autoEngine.RefitSubtitle(turn.Wav)
-                                           : turn.SubtitleOverride ?? VoiceSubtitleOverlay.LookupSubtitleLine(turn.Wav);
-            sub = ExiliumLanguage.Subtitle(turn.Wav, sub == "（喘息）" ? ExiliumLanguage.Display(sub) : sub);
-            auditionCurrentSubtitle = !string.IsNullOrEmpty(sub)
-                ? sub
-                : (!string.IsNullOrEmpty(auditionCurrentTitle)
-                    ? ExiliumLanguage.Choice("（" + auditionCurrentTitle + "）", "(" + auditionCurrentTitle + ")")
-                    : ExiliumLanguage.Display("（战术语音通讯）"));
+            auditionSourceSubtitle = autoEngine != null ? autoEngine.RefitSubtitle(turn.Wav)
+                : turn.SubtitleOverride ?? VoiceSubtitleOverlay.LookupSubtitleLine(turn.Wav);
+            TranslateAuditionCaption();
             float holdDur = Mathf.Max(0.35f, clip.length) + 0.28f;
             auditionNextTurnAt = Time.unscaledTime + holdDur;
 
             // Show prominent centered subtitle at bottom-center of screen during manual audition!
             VoiceSubtitleOverlay.ShowMenuAuditionSubtitle(
-                auditionCurrentSpeaker,
-                auditionCurrentSubtitle,
+                auditionSourceSpeaker,
+                string.IsNullOrEmpty(auditionSourceSubtitle) ? auditionCurrentSubtitle : auditionSourceSubtitle,
                 auditionShowEnemies,
-                Mathf.Max(2.4f, clip.length + 0.55f));
+                Mathf.Max(2.4f, clip.length + 0.55f), auditionVoicePath);
 
+            // Isolated Lounge Facial Experiment hook (zero effect when ExperimentalLoungeExpressions is off)
             LoungeFacialExperiment.NotifyAuditionStarted(
                 turn.CharId, turn.Wav, clip.length, auditionSourceTitle, auditionPlayingItemId);
 
             RefreshAuditionBannerLabels();
-            return true;
+        }
+
+        private void TranslateAuditionCaption()
+        {
+            auditionCaptionRevision = ExiliumLanguage.Revision;
+            auditionCurrentSpeaker = ExiliumLanguage.Display(auditionSourceSpeaker);
+            string source = auditionSourceSubtitle;
+            string sub = ExiliumLanguage.Subtitle(auditionVoicePath, source == "（喘息）" ? ExiliumLanguage.Display(source) : source);
+            auditionCurrentSubtitle = !string.IsNullOrEmpty(sub)
+                ? sub
+                : (!string.IsNullOrEmpty(auditionCurrentTitle)
+                    ? ExiliumLanguage.Choice("（" + auditionCurrentTitle + "）", "(" + auditionCurrentTitle + ")")
+                    : ExiliumLanguage.Display("（战术语音通讯）"));
         }
 
         private void RefreshAuditionBannerLabels()
@@ -1128,9 +1173,18 @@ namespace Gfl2.Destroyer
                 auditionLineScroll.Content.anchoredPosition = new Vector2(0, Mathf.Clamp(prevY, 0, Mathf.Max(0, cy + 8f - auditionLineScroll.Height)));
         }
 
+        // ===================== SELECTIVE REFITTING ROOM EVENT VOICES (PRIORITY + ANTI-SPAM COOLDOWN GUARDED) =====================
+        // Strictly scoped per user design:
+        //   - NO voice on opening Refitting Room, entering Lounge, switching tabs, or clicking 3D preview/standees.
+        //   - Priority 1: Slot Assignment (`入槽`) & Toggle Deploy ON (`协同出击`, NEVER on toggle OFF) -> 5.5s global / 14s per-doll CD.
+        //   - Priority 2: Lounge Send Gift (`馈赠心意`) -> 8.5s global / 11s per-doll CD.
+        //   - Priority 3: Affinity Level-Up (`契合晋升`) -> 4.5s global CD.
+        //   - Priority 4: Squad Synergy Formation Banter (`凑齐队友且全员均已勾选协同出击`) -> 900s (15 min) per-combo CD + 120s global CD.
+        //   - Priority 5: Lv.5 Eternal Covenant Vow (`缔结唯一铭契`) -> highest event priority.
+        //   - Priority 99: Manual Voice Appreciation terminal clicks.
         private bool IsAnyRefitVoicePlaying()
         {
-            if (auditionQueue.Count > 0) return true;
+            if (pendingAuditionTurn != null || auditionQueue.Count > 0) return true;
             if (auditionSource != null && auditionSource.isPlaying) return true;
             return !string.IsNullOrEmpty(auditionPlayingItemId) && Time.unscaledTime < auditionNextTurnAt;
         }

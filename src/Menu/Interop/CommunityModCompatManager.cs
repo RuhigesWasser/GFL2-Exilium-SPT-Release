@@ -439,6 +439,7 @@ namespace Gfl2.MainMenu
             Collect(menu,menu.transform,true);
         }
 
+
         private bool IsExtension(GameObject go,Transform root,bool onMenu)
         {
             if(!go || !go.activeInHierarchy || !root || !go.transform.IsChildOf(root))return false;

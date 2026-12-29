@@ -37,8 +37,10 @@ namespace Gfl2.Destroyer
             internal CommanderView View;
             internal int Revision;
             internal int Touched;
-            internal bool Visible;
+            internal bool Visible, EscortPistol;
             internal float KeepUntil;
+            internal int DormantFrame=-1;
+            internal long DormantBytes;
         }
 
         private readonly Dictionary<int, WorldDoll> worldDolls = new Dictionary<int, WorldDoll>();
@@ -121,6 +123,8 @@ namespace Gfl2.Destroyer
         {
             if (local)
             {
+                // Use actual POV: the camera mode's requested state can outlast a
+                // temporary return to the native first-person view.
                 return player && (!player.FirstPersonPointOfView ||
                     owner.Body.PointOfView.Value == EPointOfView.ThirdPerson ||
                     owner.Body.PointOfView.Value == EPointOfView.FreeCamera ||
@@ -216,7 +220,7 @@ namespace Gfl2.Destroyer
                 UpdateWorldDoll(pair.Key,pair.Value,local,main,worldDollFrustum,optic,true);
             worldDollExpired.Clear();
             foreach (var pair in worldDolls)
-                if (pair.Value.Touched != frame) worldDollExpired.Add(pair.Key);
+                if (pair.Value.Touched!=frame && pair.Value.DormantFrame!=frame) worldDollExpired.Add(pair.Key);
             foreach (int id in worldDollExpired)
             {
                 worldDolls[id].View.ReleaseDollArm();
@@ -247,6 +251,9 @@ namespace Gfl2.Destroyer
                 if (!IsWorldDollParticipant(owner,player,remote,self)) return;
 
                 worldDolls.TryGetValue(id,out var entry);
+                bool sleeping=entry!=null && entry.DormantBytes>0;
+                if (sleeping) entry.DormantFrame=-1;
+                bool pastGrace=false,resumed=false;
                 bool visible = true;
                 Camera prepareCamera=primary;
                 if (!self)
@@ -264,12 +271,15 @@ namespace Gfl2.Destroyer
                     {
                         if (!defer) return;
                         deferredWorldDolls.Add(id);
-                        if (entry==null || now>=entry.KeepUntil) return;
+                        if (entry==null) return;
+                        pastGrace=now>=entry.KeepUntil;
+                        if (pastGrace && (!player || remote || now-entry.KeepUntil>=DormantSeconds501)) return;
                     }
                 }
 
                 if (!WorldDollModel(owner,player,remote,out var tree,out var anchor,out var item))
                 {
+                    if (sleeping || pastGrace) return;
                     ParkDoll(entry,owner,rig,remote,doll.id,frame);
                     return;
                 }
@@ -279,17 +289,44 @@ namespace Gfl2.Destroyer
                 bool itemIsMelee = CommanderCategory.Resolve(item) == 7;
                 if (dollIsMelee != itemIsMelee)
                 {
+                    if (sleeping || pastGrace) return;
                     ParkDoll(entry,owner,rig,remote,doll.id,frame);
                     return;
                 }
+                bool escortPistol = false;
+                // The escort registration can arrive after the first friendly
+                // view. A co-op player wearing the same outfit keeps their grip.
+                escortPistol = !self && doll.type == 1 && IsEscortActor(actor.ProfileId, null);
                 bool replace = entry == null || entry.Owner != owner || entry.Rig != rig || entry.Remote != remote ||
-                    entry.Character != doll.id || !entry.View.Matches(player,tree,anchor,item);
+                    entry.EscortPistol!=escortPistol || entry.Character!=doll.id ||
+                    !(sleeping ? entry.View.SameDormantHost501(player,tree,anchor,item)
+                               : entry.View.Matches(player,tree,anchor,item));
                 SignatureBook.Look look = null;
                 if (!replace && entry.Revision != Signatures.Revision)
                 {
                     look = Signatures.Read(doll);
                     replace = !look.Same(entry.Look);
                     if (!replace) entry.Revision = Signatures.Revision;
+                }
+                if (sleeping || pastGrace)
+                {
+                    bool eligible=!replace && !self && player && !remote &&
+                        now>=entry.KeepUntil && now-entry.KeepUntil<DormantSeconds501 &&
+                        IsLocalEscort501(local,player,actor.ProfileId) && !EchelonRescueSystem.IsActorDowned(player);
+                    if (!visible)
+                    {
+                        if (eligible && (sleeping || TryRestDoll501(entry)))
+                        {
+                            // Deliberately separate from active pose and driver scheduling.
+                            entry.Touched=-1;
+                            entry.Visible=false;
+                            entry.DormantFrame=frame;
+                        }
+                        return;
+                    }
+                    resumed=eligible && entry.View.TryResume501(Signatures,prepareCamera);
+                    replace=!resumed;
+                    if (resumed) entry.DormantBytes=0;
                 }
                 if (replace)
                 {
@@ -303,12 +340,9 @@ namespace Gfl2.Destroyer
                     }
                     entry = new WorldDoll {
                         Owner = owner, Rig = rig, Remote = remote, Character = doll.id, Look = look,
-                        Revision = Signatures.Revision,
+                        Revision = Signatures.Revision, EscortPistol = escortPistol,
                         View = new CommanderView(player,tree,anchor,item,doll.type,look,false,owner.Body,rig)
                     };
-                    bool escortPistol = false;
-                    // A friendly co-op player can wear the same outfit as an escort.
-                    escortPistol = !self && doll.type == 1 && IsEscortActor(actor.ProfileId, null);
                     entry.View.ConfigureDollPose(Signatures.Skin(look.skin).model,
                         Signatures.Skin(doll.skinId)?.model, escortPistol);
                     worldDolls[id] = entry;
@@ -317,7 +351,7 @@ namespace Gfl2.Destroyer
                 entry.Visible = false;
                 if (!visible) { entry.View.Park(Time.unscaledTimeAsDouble); return; }
                 entry.KeepUntil = now + 1.25f;
-                try { entry.View.Prepare(Signatures,prepareCamera); }
+                try { if (!resumed) entry.View.Prepare(Signatures,prepareCamera); }
                 catch { entry.View.ReleaseDollArm(); entry.View.Suspend(); throw; }
                 if (!entry.View.Root) { entry.View.ReleaseDollArm(); return; }
                 entry.Visible = true;

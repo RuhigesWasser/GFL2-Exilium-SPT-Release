@@ -4,11 +4,13 @@ using System.IO;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class AppearancePack : IDisposable
     {
+
         private void AddSeamPair(int a, int b, int delta)
         {
             if (a == b || a < 0 || b < 0) return;
@@ -1111,6 +1113,8 @@ namespace Gfl2.Destroyer
                 bodySurface.CalfRadius = Mathf.Max(bodySurface.CalfRadius, Percentile85(calfSamples, bodySurface.CalfRadius, 0.045f, 0.076f));
         }
 
+        // Keep a sparse outer profile in the source pose. The selected
+        // vertices follow their own joints even when a pocket swings.
         private SurfaceSample[] hipPoints;
         private void IncludeHipSurface(Vector3 v,Vector3 hip,int bone)
         {

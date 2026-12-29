@@ -635,6 +635,10 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Transport an approved bend as a single curve, in display space.
+        // Scale only the reach calculation by the avatar's own segment
+        // lengths. The approach ray leaves the finger free to settle at
+        // its natural depth, even for the largest hand profile.
         private void LayerThumb(int s,float hold,bool visual)
         {
             if(hold<.001f)return;
@@ -750,7 +754,8 @@ namespace Gfl2.Destroyer
             float rate=PoseStep*.16f;
             crossingSpace=Mathf.Max(space,priorCrossingSpace-rate);
             Vector3 travel=-f.Right*crossingSpace;
-
+            // While open, also test the other thumb against the moving
+            // palm plane. There is no contact outside the palm outline.
             var along=p[14]-p[7];
             var normal=Vector3.Cross(along,p[11]-p[20]).normalized;
             var cap=p[33]+q[33]*shape.ThumbSurface[1]-p[7];
@@ -765,6 +770,7 @@ namespace Gfl2.Destroyer
             }
             for(int k=Wrist;k<SideCount;k++)p[k]+=travel;
         }
+
 
         // During a raised two-hand pose the longer hand can leave a gap
         // between the palms while its fingertips are still in contact.

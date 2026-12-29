@@ -438,7 +438,7 @@ namespace Gfl2.Destroyer
             if (dist > 2.35f)
             {
                 var engage = TickEchelonCombatEngagement(m, isMoving: true);
-                bool shooting = engage == EchelonEngageState.Shooting || (now - m.LastCombatEngageTime) < 0.75f;
+                bool shooting = OwnsAimPosture(engage) || (now - m.LastCombatEngageTime) < 0.75f;
                 UpdateActiveMoveStuckTracker(m, now);
                 if (TryAutoUnstuckIfNeeded(m, m.Commander.Position, now))
                     return;

@@ -53,6 +53,7 @@ namespace Gfl2.Destroyer
         private void ClearWorldAppearances()
         {
             CloseWorldAppearanceFrame();
+            ReleaseHeldShadow();
             appearanceCamera?.Dispose();
             opticAppearanceCamera?.Dispose();
             appearanceCamera=opticAppearanceCamera=null;
@@ -160,9 +161,10 @@ namespace Gfl2.Destroyer
         private void ResumeWorldCamera(AppearancePass pass)
         {
             if (pass==null || !pass.Source) return;
-            // A child camera temporarily used the world skeleton. Return the
-            // lower body to the parent's palette before it continues rendering.
-            lowerBody?.ForCamera(pass.Main && CameraManager.Exist && pass.Source==CameraManager.Instance.Camera);
+            // The child camera temporarily used the world skeleton.
+            bool main=pass.Main && CameraManager.Exist && pass.Source==CameraManager.Instance.Camera;
+            lowerBody?.ForCamera(main);
+            heldShadow?.ForCamera(main);
             CollectAppearancePass(pass,true);
             for (int i=pass.Views.Count-1;i>=0;--i)
             {

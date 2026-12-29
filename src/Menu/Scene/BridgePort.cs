@@ -128,7 +128,10 @@ namespace Gfl2.MainMenu
                         rear.EnterHideoutMode(true,false,null);
                         var overview=Object.FindObjectOfType<HideoutScreenOverlay>();
                         if(overview&&overview.gameObject.activeInHierarchy)overview.Close();
-
+                        // Closing the overview can re-enable its task bar after the
+                        // player's POV callback. Until the deferred input check,
+                        // the bar then swallows the first Escape. Finish this
+                        // handoff now, only for our own direct visit to BattleUI.
                         if(ReferenceEquals(x,_intent) && owner && owner.FirstPersonMode &&
                            EftScreenManager.Instance?.CurrentScreenController?.ScreenType==EEftScreenType.BattleUI &&
                            PreloaderUI.Instantiated && PreloaderUI.Instance != null)

@@ -38,6 +38,8 @@ namespace Gfl2.MainMenu
             public Dictionary<string,SurfaceResponse> response;
         }
 
+        #pragma warning restore 0649
+
         // Recover per-draw reflection/lighting selection lost when the scene was batched.
         // Adjacent triangles with the same material, probe and light list share one submesh.
         private void ApplySurfaceBindings(Transform room,Mesh[] meshLibrary)
@@ -75,7 +77,7 @@ namespace Gfl2.MainMenu
                 SystemInfo.SupportsTextureFormat(TextureFormat.R8) && shader!=null){
                 detail=new Texture2D(4096,4096,TextureFormat.R8,true,true)
                     {name="Bridge.CabinContact",filterMode=FilterMode.Trilinear,wrapMode=TextureWrapMode.Clamp,anisoLevel=4};
-                Il2CppBridge.LoadRawBytes(detail,File.ReadAllBytes(detailPath));
+                Il2CppBridge.LoadCabinContact(detail,File.ReadAllBytes(detailPath));
                 detail.Apply(true,true);_textures[detail.name]=detail;
             }
             void BindMonitor(Material m) {

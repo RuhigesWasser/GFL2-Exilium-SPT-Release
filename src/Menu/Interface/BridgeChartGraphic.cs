@@ -9,7 +9,9 @@ namespace Gfl2.MainMenu
     internal sealed class BridgeChartGraphic : MaskableGraphic, IPointerEnterHandler, IPointerExitHandler
     {
         public BridgeChartGraphic(System.IntPtr ptr) : base(ptr) { }
-        internal enum Form { Panel, Row, Tag, Lock, Target, Arrow, Clock, Rule, Marker, Signal }
+        internal enum Form { Panel, Row, Tag, Lock, Target, Arrow, Clock, Rule, Marker, Signal,
+            Search, Clear, Platter
+        }
         internal Form Style;
         internal Color Edge,Accent;
         internal float Cut;
@@ -76,6 +78,22 @@ namespace Gfl2.MainMenu
             Vector2 P(float x,float y)=>c+new Vector2(x,y);
             void Line(float ax,float ay,float bx,float by,float w)=>Stroke(v,P(ax,ay),P(bx,by),w,color);
             switch(Style){
+                case Form.Search:
+                    Ring(v,P(-2.5f,2.5f),7f,0,Mathf.PI*2,color,2f);
+                    Line(2.5f,-2.5f,10,-10,2f);return;
+                case Form.Clear:
+                    Line(-7,7,7,-7,2f);Line(-7,-7,7,7,2f);return;
+                case Form.Platter:
+                    // The ticks stay fixed. Only the transparent record above the spindle turns.
+                    Ring(v,c,radius-7,0,2*Mathf.PI,color,.85f);
+                    Ring(v,c,25,0,2*Mathf.PI,color,1f);
+                    Ring(v,c,8,0,2*Mathf.PI,Edge,2.5f);
+                    for(int i=0;i<60;i++){
+                        float angle=i*Mathf.PI/30f;
+                        var tick=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
+                        Stroke(v,c+tick*(radius-5),c+tick*(radius-(i%5==0?0:3)),i%5==0?1.6f:.85f,i==15?Accent:Edge);
+                    }
+                    return;
                 case Form.Lock:
                     Ring(v,P(0,1),4.5f,0,Mathf.PI,color,1.65f);
                     Quad(v,P(-6,-7),P(-6,1),P(6,1),P(6,-7),color);

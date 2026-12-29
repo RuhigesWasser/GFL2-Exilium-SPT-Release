@@ -27,6 +27,9 @@ namespace Gfl2.MainMenu
             renderer.bones=palette;
         }
 
+        // Alternate hair geometry can have five joints where the animated
+        // branch has four. Transfer directions along each strand, never its
+        // segment lengths. Every sample starts from an absolute authored pose.
         private sealed class StrandPair
         {
             internal Transform[] Mesh,Driver;

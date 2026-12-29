@@ -19,7 +19,11 @@ namespace Gfl2.Destroyer.Rendering
         }
         private static void Finalizer(Previous __state){Owner=__state.Owner;Commands=__state.Commands;}
     }
-
+    // Note: RenderStackStructure.HbaoStructure.HbaoRenderer.GetFinalPass() is inlined by IL2CPP (CallerCount=0)
+    // in EFT 1.3.5.1, and Harmony-detouring RenderStackUtils.BlitFullscreenTriangle(..., RenderTargetIdentifier, ...)
+    // corrupts Il2CppInterop native->managed marshaling of the 40-byte by-value RenderTargetIdentifier struct
+    // (throwing NullReferenceException every frame). ElmoLounge suppresses RenderStack HBAO via non-inlined
+    // HbaoRenderer.RenderHbao() + HbaoFeature; legacy HBAO maps continue using BufferedOcclusion + CharacterOcclusionHook.
     [HarmonyPatch(typeof(HBAO_Core),"GetFinalPass")]
     internal static class CharacterOcclusionHook
     {

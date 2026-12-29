@@ -32,7 +32,7 @@ namespace Gfl2.MainMenu
     {
         public const string PluginGuid = "com.gfl2.mainmenuoverhaul";
         public const string PluginName = "GFL2 Elmo Bridge Main Menu Overhaul";
-        public const string PluginVersion = "2.9.5";
+        public const string PluginVersion = "2.9.5-rc1";
 
         internal ManualLogSource Logger => base.Log;
         private PluginHost _host;
@@ -41,6 +41,9 @@ namespace Gfl2.MainMenu
         internal static TMP_FontAsset CachedChineseFont;
         internal static BridgeSceneStage LocalStage => _instance?._stage;
         internal static bool IsBridgeActive => _instance != null && _instance._lastBridgeActiveState;
+        // A covered MenuScreen may remain enabled during native controller handoff.
+        internal static bool ContactForeground => IsBridgeActive && _instance._hud && _instance._hud.isActiveAndEnabled &&
+            BridgeNavigation.OwnsMenu(_instance._activeMenuScreen);
         internal static CommunityModCompatManager Controls => _instance?._compat;
         internal static SchemeADeckHud ActiveHud => IsBridgeActive ? _instance._hud : null;
         private EftScreenManager _screens;
@@ -289,7 +292,8 @@ namespace Gfl2.MainMenu
         private void TickUpdate()
         {
             ExiliumLanguage.RefreshSettings();
-
+            // A retained MenuScreen may still be active underneath another
+            // controller. Always use the same ownership test as the event path.
             RefreshScreenState();
             if (_lastBridgeActiveState && _hudLanguage != ExiliumLanguage.Revision)
                 OnMenuScreenShown(_activeMenuScreen);

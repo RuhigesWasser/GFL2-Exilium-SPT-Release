@@ -24,6 +24,8 @@ namespace Gfl2.Destroyer
     {
         internal static void TrackRaidSpeech(Player player, AudioClip clip, AudioSource direct, bool local)
         {
+            // Captions also need the result of Play() when facial animation is disabled.
+            if (local && player != null) VoiceSubtitleOverlay.TrackLocalPlayback(player.Speaker, clip, direct);
             if (!FacialConfig.SpokenRaidFaces || player == null || player.PlayerBody == null ||
                 clip == null || !Rendering.RaidWorldReady.IsBattleRaid) return;
             if (!StatesByBody.TryGetValue(player.PlayerBody.GetInstanceID(), out var st) ||
@@ -37,8 +39,9 @@ namespace Gfl2.Destroyer
             st.Performance.WatchSpeech(clip, direct);
         }
 
-        internal static void NotifyVoiceStopped(Player player)
+        internal static void NotifyVoiceStopped(Player player, bool clearCaption = true)
         {
+            if (clearCaption && player != null) VoiceSubtitleOverlay.ClearSpeaker(player.Speaker);
             if (player == null || player.PlayerBody == null || !FacialConfig.SpokenRaidFaces ||
                 !Rendering.RaidWorldReady.IsBattleRaid) return;
             if (StatesByBody.TryGetValue(player.PlayerBody.GetInstanceID(), out var st) &&
@@ -51,7 +54,7 @@ namespace Gfl2.Destroyer
             AudioClip watchedClip;
             AudioSource voiceSource;
             bool clockBound;
-            int searchFrames, lastSample, stalledReads;
+            int searchFrames, lastSample, stalledReads, startupReads;
             float nextSourceSearch, lastProgress, lastProgressOrigin;
             internal bool usesSampleTime => clockBound;
             internal void WatchSpeech(AudioClip clip, AudioSource source)
@@ -59,7 +62,7 @@ namespace Gfl2.Destroyer
                 watchedClip = clip;
                 voiceSource = source;
                 clockBound = false;
-                searchFrames = stalledReads = 0;
+                searchFrames = stalledReads = startupReads = 0;
                 lastSample = -1;
                 nextSourceSearch = -100;
                 lastProgress = Time.unscaledTime;
@@ -116,16 +119,23 @@ namespace Gfl2.Destroyer
                 }
                 try
                 {
-                    if (voiceSource.clip != watchedClip || !voiceSource.isPlaying)
+                    bool sameClip = voiceSource.clip == watchedClip;
+                    if (!sameClip && (clockBound || st.IsLocal))
                     {
-                        if (Gfl2Bool.AudioListenerPause() || Time.timeScale < .001f) return;
-                        if (clockBound || now - st.VoiceStartedAt > .24f)
+                        StopSpeech(st, now);
+                        return;
+                    }
+                    if (!sameClip || !voiceSource.isPlaying)
+                    {
+                        if (Gfl2Bool.AudioListenerPause() || Time.timeScale < .001f) { startupReads = 0; return; }
+                        if (clockBound || (++startupReads >= 2 && now - st.VoiceStartedAt > .24f))
                         {
                             if (clockBound || st.IsLocal) StopSpeech(st, now);
                             else ReleaseClock();
                         }
                         return;
                     }
+                    startupReads = 0;
                     int at = voiceSource.timeSamples;
                     if (at < 0 || watchedClip.frequency < 1 || at >= watchedClip.samples) return;
                     if (clockBound && lastSample > at + watchedClip.frequency / 5)

@@ -146,6 +146,21 @@ namespace Gfl2.Destroyer
             harmony.CreateClassProcessor(typeof(TabGroupShowGuard)).Patch();
             harmony.CreateClassProcessor(typeof(TabGroupSelectTabGuard)).Patch();
             harmony.CreateClassProcessor(typeof(OverallScreenShowGuard)).Patch();
+            // uGUI consumes the text, but EFT also processes a separate keyboard command stream.
+            foreach (var type in new[] { typeof(InventoryScreen), typeof(MenuTaskBar) })
+            {
+                var translate = AccessTools.DeclaredMethod(type, "TranslateCommand", new[] { typeof(EFT.InputSystem.ECommand) });
+                if (translate != null && translate.ReturnType == typeof(EFT.InputSystem.InputNode.ETranslateResult))
+                    harmony.Patch(translate, prefix: new HarmonyMethod(typeof(WardrobeUI), nameof(GuardDollSearchCommand))
+                        { priority = Priority.First });
+            }
+        }
+
+        private static bool GuardDollSearchCommand(ref EFT.InputSystem.InputNode.ETranslateResult __result)
+        {
+            if (current?.IsOpen != true || !current.page.IsDollSearchTyping) return true;
+            __result = EFT.InputSystem.InputNode.ETranslateResult.BlockAll;
+            return false;
         }
 
         private bool IsActiveGroup(TabGroup group)
@@ -1110,7 +1125,7 @@ namespace Gfl2.Destroyer
                 if (normalCaption != null)
                 {
                     normalCaption.color = idleTextCol;
-                    normalCaption.fontStyle |= FontStyles.Bold;
+                    ExiliumTypography.SetCaption(normalCaption, ExiliumTypography.UiFont(normalCaption.font));
                     EnsureCaptionBevelBackplate(normalCaption, new Color(0.95f, 0.97f, 0.99f, 0.56f), new Vector2(0f, -0.8f));
                 }
                 if (normalIcon != null)
@@ -1131,7 +1146,7 @@ namespace Gfl2.Destroyer
                 if (selectedCaption != null)
                 {
                     selectedCaption.color = selTextCol;
-                    selectedCaption.fontStyle |= FontStyles.Bold;
+                    ExiliumTypography.SetCaption(selectedCaption, ExiliumTypography.UiFont(selectedCaption.font));
                     EnsureCaptionBevelBackplate(selectedCaption, new Color(0.04f, 0.05f, 0.07f, 0.92f), new Vector2(1f, -1f));
                 }
                 if (selectedIcon != null)
@@ -1569,7 +1584,11 @@ namespace Gfl2.Destroyer
         private void RefreshTabLanguage()
         {
             tabLanguageRevision = ExiliumLanguage.Revision;
-            foreach (var label in slot.GetComponentsInChildren<TMP_Text>(true)) label.text = RefitTabText;
+            foreach (var label in slot.GetComponentsInChildren<TMP_Text>(true))
+            {
+                ExiliumTypography.SetCaption(label, ExiliumTypography.UiFont(label.font));
+                label.text = RefitTabText;
+            }
         }
 
         internal void Tick()

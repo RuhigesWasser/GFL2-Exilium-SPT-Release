@@ -77,10 +77,111 @@ namespace Gfl2.MainMenu
             private readonly float[] _face;
             private readonly AccessoryFit _fittings;
             private readonly int[] _shape;
+            private readonly Mesh _headMesh;
+            private readonly int _shapeCount;
             private bool _applied;
             private readonly float _initialClip;
             private readonly Vector3 _pivot;
             private readonly ResidentOutfit _wardrobe;
+            // The handoff was authored on an unarmed resident. Keep only an
+            // accessory which the native pose already puts in a hand. The arm
+            // remains on its approved track; the grip follows that arm.
+            private sealed class CarriedProp
+            {
+                private readonly Transform joint,hand;
+                private readonly bool[] local;
+                private Vector3 offset;
+                private Quaternion turn;
+                internal bool Owns(int i)=>local[i];
+
+                private CarriedProp(Transform root,Transform wrist,Transform[] bones)
+                {
+                    joint=root;hand=wrist;local=new bool[bones.Length];
+                    for(int i=0;i<bones.Length;i++)
+                        local[i]=bones[i]==root || bones[i].IsChildOf(root);
+                }
+
+                internal static CarriedProp Find(Transform[] joints,string[] names,
+                    System.Collections.Generic.ICollection<string> allowed,Transform frame)
+                {
+                    if(allowed==null || allowed.Count==0)return null;
+                    var members=new System.Collections.Generic.HashSet<Transform>();
+                    for(int i=0;i<names.Length;i++)
+                        if(allowed.Contains(names[i]))members.Add(joints[i]);
+                    int left=Array.IndexOf(names,"Wrist_L"),right=Array.IndexOf(names,"Wrist_R");
+                    int head=Array.IndexOf(names,"Head_M");
+                    if(left<0 || right<0 || head<0)return null;
+                    float radius=.14f*frame.TransformVector(Vector3.right).magnitude;
+                    CarriedProp found=null;
+                    foreach(var node in members){
+                        // Exclude face accessories, unweighted scene roots and
+                        // anything which could move an arm rather than a prop.
+                        if(members.Contains(node.parent) || node.IsChildOf(joints[head]) ||
+                           joints[left].IsChildOf(node) || joints[right].IsChildOf(node) ||
+                           joints[head].IsChildOf(node) || node.localScale.sqrMagnitude<.002f)continue;
+                        float a=(node.position-joints[left].position).magnitude;
+                        float b=(node.position-joints[right].position).magnitude;
+                        if(Mathf.Min(a,b)>radius || Mathf.Max(a,b)<=radius)continue;
+                        if(found!=null)return null;
+                        found=new CarriedProp(node,joints[a<b?left:right],joints);
+                    }
+                    return found;
+                }
+
+                internal void Store()
+                {
+                    offset=hand.InverseTransformPoint(joint.position);
+                    turn=Quaternion.Inverse(hand.rotation)*joint.rotation;
+                }
+
+                internal void Apply(float amount)
+                {
+                    joint.SetPositionAndRotation(hand.TransformPoint(offset),hand.rotation*turn);
+                    // The native scale was freshly sampled before this handoff.
+                    // Do not accumulate scale changes or modify the live outfit.
+                    joint.localScale*=Mathf.Clamp01(amount);
+                }
+            }
+            private readonly System.Collections.Generic.ICollection<string> _propJoints;
+            private CarriedProp _carry;
+            private bool _gripResolved;
+            private IDisposable _performance;
+            private Action<float,bool> _samplePerformance;
+            private ContactFit _contactFit;
+            private bool _disposed;
+
+            // This optional wardrobe extension owns just this take. Older
+            // wardrobe versions and costumes without a prop keep their pose.
+            private System.Collections.Generic.ICollection<string> BindPerformance(SpawnedDollActor actor,string model,string directory){
+                var pack=actor.WardrobePack;
+                var open=pack?.GetType().GetMethod("OpenPerformanceProps",AllFlags);
+                if(open==null)return null;
+                try{
+                    _performance=open.Invoke(pack,new object[]{actor.RigInstance,BridgeLayer,true}) as IDisposable;
+                    if(_performance==null)return null;
+                    var type=_performance.GetType();
+                    var joints=type.GetProperty("PerformanceJoints",AllFlags)?.GetValue(_performance) as System.Collections.Generic.ICollection<string>;
+                    if(joints==null)throw new InvalidDataException("Missing accessory tracks");
+                    _samplePerformance=(Action<float,bool>)Delegate.CreateDelegate(typeof(Action<float,bool>),_performance,type.GetMethod("SampleContact",AllFlags));
+                    if(joints.Contains("Mask01"))_contactFit=ContactFit.For(actor,model,directory);
+                    return joints;
+                }catch(Exception e){
+                    ReleasePerformance();
+                    Plugin.Log?.LogWarning("[Contact] Accessory binding skipped for "+model+" "+e.GetBaseException().Message);
+                    return null;
+                }
+            }
+            private static void Release(string name,Action cleanup){
+                try{cleanup();}
+                catch(Exception ex){Plugin.Log?.LogWarning("[Contact] Could not release "+name+" "+ex.GetBaseException().Message);}
+            }
+            private void ReleasePerformance(){
+                _samplePerformance=null;
+                if(_contactFit!=null)Release("contact fit",_contactFit.Dispose);
+                _contactFit=null;
+                if(_performance!=null)Release("accessories",_performance.Dispose);
+                _performance=null;
+            }
             private readonly FieldInfo _heldField;
             private readonly Component _layer;
             internal bool Layered=>_layer;
@@ -97,11 +198,13 @@ namespace Gfl2.MainMenu
                     _joints[j]=actor.Joints[at];
                 }
                 foreach(var j in info.top)_world[j]=true;
-                var mesh=actor.HeadRenderer.sharedMesh;
+                var mesh=_headMesh=actor.HeadRenderer.sharedMesh;
+                if(!mesh||actor.FaceWeights==null)throw new InvalidDataException("Missing contact face mesh");
+                _shapeCount=mesh.blendShapeCount;
                 _shape=new int[info.channels.Length];_face=new float[_shape.Length];
                 for(int j=0;j<_shape.Length;j++){
                     int index=mesh.GetBlendShapeIndex(info.channels[j]);
-                    if(index<0||index>=actor.FaceWeights.Length)
+                    if(index<0||index>=_shapeCount||index>=actor.FaceWeights.Length)
                         throw new InvalidDataException("Unmatched face channel "+info.channels[j]);
                     _shape[j]=index;
                 }
@@ -115,10 +218,10 @@ namespace Gfl2.MainMenu
                 var basis=Quaternion.LookRotation(axis.normalized,up);
                 float scale=holder.TransformVector(Vector3.right).magnitude;
                 Frame=new GameObject("Bridge.Close."+info.model){layer=BridgeLayer}.transform;
-                Frame.SetParent(stage.StageRoot.transform,false);
-                Frame.localScale=Vector3.one*(scale/stage.StageRoot.transform.lossyScale.x);
-                Frame.SetPositionAndRotation(_pivot-basis*(Pos27(info.pivot)*scale),basis);
                 try{
+                    Frame.SetParent(stage.StageRoot.transform,false);
+                    Frame.localScale=Vector3.one*(scale/stage.StageRoot.transform.lossyScale.x);
+                    Frame.SetPositionAndRotation(_pivot-basis*(Pos27(info.pivot)*scale),basis);
                     // The native studio presents its characters after ordinary
                     // transparent geometry. Use the actual refit layer sharing
                     // that depth buffer only when real emitters need it.
@@ -131,7 +234,8 @@ namespace Gfl2.MainMenu
                         held!=null && _heldField!=null && available is bool ok && ok &&
                         _heldField.GetValue(actor.RigInstance)==null;
                     if(layered)Frame.SetParent(actor.Root.transform,true);
-                    _wardrobe=new ResidentOutfit(_joints,track,directory);
+                    var props=_propJoints=BindPerformance(actor,info.model,directory);
+                    _wardrobe=new ResidentOutfit(_joints,track,directory,props);
                     _fittings=AccessoryFit.Bind(_joints,track,_wardrobe,directory);
                     Media=new FaceMedia(Frame,info,directory);
                     Effects=new FaceEffects(stage,actor,Frame,info,directory,layered,_wardrobe);
@@ -143,13 +247,21 @@ namespace Gfl2.MainMenu
                     }
                 }catch{Dispose();throw;}
             }
-
+            // The resident skin may replace the shared mesh on the same renderer.
+            // Indices from the old mesh are invalid even if both counts agree.
+            internal bool HasBoundFace(){
+                var head=Actor.HeadRenderer;
+                return head&&_headMesh&&head.sharedMesh==_headMesh&&_headMesh.blendShapeCount==_shapeCount;
+            }
+            // Restore the input of the previous frame before the resident
+            // animation, garment simulation and the normal gaze solver run.
+            // A transition never samples the previous blended output.
             internal void Unapply(){
                 if(!_applied)return;
                 _applied=false;
                 for(int j=0;j<_joints.Length;j++)if(_joints[j])_base[j].Restore(_joints[j]);
                 var head=Actor.HeadRenderer;
-                if(head)for(int i=0;i<_shape.Length;i++){
+                if(HasBoundFace())for(int i=0;i<_shape.Length;i++){
                     int ch=_shape[i];head.SetBlendShapeWeight(ch,_face[i]);Actor.FaceWeights[ch]=_face[i];
                 }
             }
@@ -172,7 +284,14 @@ namespace Gfl2.MainMenu
                     }
                 }
                 if(_edge!=null){
-                    for(int j=0;j<_joints.Length;j++)_edge.Put(j,_joints[j],_base[j],_world[j],Frame);
+                    if(!_gripResolved){
+                        _carry=CarriedProp.Find(_joints,Track.Info.joints,_propJoints,Frame);
+                        _gripResolved=true;
+                    }
+                    _carry?.Store();
+                    for(int j=0;j<_joints.Length;j++)
+                        if(_carry==null || !_carry.Owns(j))_edge.Put(j,_joints[j],_base[j],_world[j],Frame);
+                    _carry?.Apply(amount);
                 }else if(Track.PassageData!=null){
                     Track.PassageData.ReleaseArm(Clock,_joints);
                 }else if(amount<1){
@@ -207,6 +326,7 @@ namespace Gfl2.MainMenu
                         (1-EaseSelection((t-Duration)/(.54f*Outro)));
                 }
                 Pose(Weight);
+                _samplePerformance?.Invoke(t,Weight>0f);
                 var v=Track.Value;int lens=Track.Lens;
                 var target=Frame.TransformPoint(Pos27(v,lens));
                 var angle=Frame.rotation*Rot27(v,lens+3);
@@ -221,18 +341,24 @@ namespace Gfl2.MainMenu
                 return true;
             }
             public void Dispose(){
-                try{Unapply();}
-                finally{
+                if(_disposed)return;
+                _disposed=true;
+                if(Media!=null)Release("media",Media.Dispose);
+                Release("pose",Unapply);
+                Release("camera",()=>{
                     if(_stage&&_stage.StageCamera)_stage.StageCamera.nearClipPlane=_initialClip;
-                    if(_layer){
-                        if(Actor.RigInstance!=null&&ReferenceEquals(_heldField.GetValue(Actor.RigInstance),_layer))
-                            _heldField.SetValue(Actor.RigInstance,null);
-                        Object.Destroy(_layer);
-                    }
-                    _stage._cinematicLens?.Clear();
-                    Effects?.Dispose();Media?.Dispose();
+                });
+                Release("layer binding",()=>{
+                    if(!ReferenceEquals(_layer,null)&&Actor.RigInstance!=null&&ReferenceEquals(_heldField.GetValue(Actor.RigInstance),_layer))
+                        _heldField.SetValue(Actor.RigInstance,null);
+                });
+                Release("layer",()=>{if(_layer)Object.Destroy(_layer);});
+                Release("lens",()=>_stage._cinematicLens?.Clear());
+                ReleasePerformance();
+                if(Effects!=null)Release("effects",Effects.Dispose);
+                Release("frame",()=>{
                     if(Frame){Frame.gameObject.SetActive(false);Object.Destroy(Frame.gameObject);}
-                }
+                });
             }
         }
         private FaceTake _take;
@@ -254,7 +380,10 @@ namespace Gfl2.MainMenu
             BlendLens(cam,eye,cam.transform.position,cam.transform.rotation,cam.fieldOfView,
                 dest,q,2*Mathf.Atan(12f/65)*Mathf.Rad2Deg,EaseSelection(zoom));
         }
-        private bool CanContact()=>_adjutantActor?.Sight?.Head&&_adjutantActor.Root&&_adjutantActor.HeadRenderer&&
+        private bool CanContact()=>
+            Plugin.ContactForeground&&
+            _adjutantActor?.Sight?.Head&&_adjutantActor.Root&&_adjutantActor.HeadRenderer&&
+            _adjutantActor.HasCurrentFace()&&
             _adjutantActor.Resident!=null&&StageCamera&&StageRoot&&StageRoot.activeInHierarchy&&
             !IsHoloModeTarget&&HoloFlightProgress<.005f;
         internal bool PortraitHit(Vector2 vp,bool headOnly){
@@ -296,7 +425,7 @@ namespace Gfl2.MainMenu
             var folder=Path.Combine(_assetsDir,"Interaction");
             try{
                 if(string.IsNullOrEmpty(model)||Path.GetFileName(model)!=model)return false;
-
+                // This model has a second equally weighted close head branch.
                 string file=Path.Combine(folder,"Motions",model+".bin");
                 string alternate=Path.Combine(folder,"Motions",model+".around.bin");
                 if(File.Exists(alternate)&&UnityEngine.Random.value<.5f)file=alternate;
@@ -312,6 +441,7 @@ namespace Gfl2.MainMenu
                         if(File.Exists(specific))binding=specific;
                     }
                 }
+                _log.LogInfo("[Contact] Preparing "+actor.ChoiceId+" "+Path.GetFileName(file));
                 if(_recentTake==null||_lastTake!=binding){
                     _recentTake=new FaceTrack(file,model,binding);_lastTake=binding;
                 }
@@ -332,6 +462,11 @@ namespace Gfl2.MainMenu
             try{
                 if(!CanContact()||(_take!=null&&!ReferenceEquals(_take.Actor,_adjutantActor))){EndFace(false);return;}
                 if(_take!=null){
+                    if(!_take.HasBoundFace()){
+                        _log.LogWarning("[Contact] Face mesh changed during "+_take.Track.Info.clip);
+                        EndFace(false);
+                        return;
+                    }
                     if(!_take.Tick(dt))EndFace(true);
                 }else if(_zoomTarget>0||_faceZoom>0){
                     _faceZoom=Mathf.MoveTowards(_faceZoom,_zoomTarget,dt*1.85f);

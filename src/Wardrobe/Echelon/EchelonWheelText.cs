@@ -32,6 +32,7 @@ namespace Gfl2.Destroyer
                 "狙击优先攻击" => "Sniper Priority",
                 "拉烟掩护" => "Smoke Screen",
                 "定点架枪" => "Overwatch",
+                "呼叫急救" => "Request Aid",
                 _ => ExiliumLanguage.Display(source)
             };
         }

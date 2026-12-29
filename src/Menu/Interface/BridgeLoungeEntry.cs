@@ -5,6 +5,12 @@ namespace Gfl2.MainMenu
 {
     public static partial class ElmoMainMenuApi
     {
+        /// <summary>
+        /// Call on the game thread inside the expansion's lounge transition,
+        /// after EnsureLoungeLoaded succeeds and before TeleportPlayerSafely.
+        /// True once for an explicit bridge to lounge trip. No profile state,
+        /// spawn positions or normal drydock routes are changed here.
+        /// </summary>
         public static bool TryConsumeLoungeEntry()
         {
             var scope=_step;

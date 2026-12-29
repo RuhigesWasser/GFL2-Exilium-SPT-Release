@@ -159,6 +159,10 @@ namespace Gfl2.Destroyer
             }
         }
 
+        /// <summary>
+        /// Must be called on the Unity main thread (creates a temporary 1x1 Texture2D to obtain Unity's D3D11 SRV).
+        /// Returns true if adapter description was newly obtained during this call.
+        /// </summary>
         internal static bool EnsureInitializedOnMainThread(bool allowRetryThrottle = true)
         {
             if (!IsWindowsPlatform())
@@ -222,7 +226,7 @@ namespace Gfl2.Destroyer
 
                 // Always validate via QueryInterface before indexing any COM vtable.
                 Guid iidDc = IidD3D11DeviceChild;
-                int hr = Marshal.QueryInterface(srv, in iidDc, out devChild);
+                int hr = Marshal.QueryInterface(srv, ref iidDc, out devChild);
                 if (hr != 0 || devChild == IntPtr.Zero)
                 {
                     lock (Sync) { _dxgiStatus = "qi-devchild-0x" + hr.ToString("X8"); _lastDxgiHr = hr; }
@@ -238,7 +242,7 @@ namespace Gfl2.Destroyer
                 }
 
                 Guid iidDxgiDev = IidDxgiDevice;
-                hr = Marshal.QueryInterface(dev, in iidDxgiDev, out dxgiDev);
+                hr = Marshal.QueryInterface(dev, ref iidDxgiDev, out dxgiDev);
                 if (hr != 0 || dxgiDev == IntPtr.Zero)
                 {
                     lock (Sync) { _dxgiStatus = "qi-dxgidev-0x" + hr.ToString("X8"); _lastDxgiHr = hr; }
@@ -254,7 +258,7 @@ namespace Gfl2.Destroyer
                 }
 
                 Guid iidAdapter1 = IidDxgiAdapter1;
-                hr = Marshal.QueryInterface(adapter, in iidAdapter1, out adapter1);
+                hr = Marshal.QueryInterface(adapter, ref iidAdapter1, out adapter1);
                 if (hr != 0 || adapter1 == IntPtr.Zero)
                 {
                     lock (Sync) { _dxgiStatus = "qi-adapter1-0x" + hr.ToString("X8"); _lastDxgiHr = hr; }
@@ -270,7 +274,7 @@ namespace Gfl2.Destroyer
                 }
 
                 Guid iidAdapter3 = IidDxgiAdapter3;
-                int hr3 = Marshal.QueryInterface(adapter, in iidAdapter3, out adapter3);
+                int hr3 = Marshal.QueryInterface(adapter, ref iidAdapter3, out adapter3);
                 QueryVideoMemoryInfoDelegate queryDel = null;
                 if (hr3 == 0 && adapter3 != IntPtr.Zero)
                     queryDel = ReadVTableDelegate<QueryVideoMemoryInfoDelegate>(adapter3, 14);

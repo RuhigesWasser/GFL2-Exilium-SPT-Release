@@ -6,12 +6,19 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
-    [Serializable] internal sealed class WardrobeManifest { public int version; public WardrobeCharacter[] characters; }
+#pragma warning disable 0649
+    [Serializable] internal sealed class WardrobeManifest
+    {
+        public int version;
+        public WardrobeCharacter[] characters;
+        public Dictionary<string, string> optionalOutfits;
+    }
     [Serializable] internal sealed class WardrobeCharacter { public string id,name; public bool selfOnly; public WardrobeSkin[] skins; }
     [Serializable] internal sealed class WardrobeSkin { public string id,name,folder,footwear; public WardrobeGroup[] groups; public WardrobeVariant[] variants; }
     [Serializable] internal sealed class WardrobeGroup { public string name; public WardrobeOption[] options; }
     [Serializable] internal sealed class WardrobeOption { public string id,name; }
     [Serializable] internal sealed class WardrobeVariant { public string id,mesh; public int[] parts; }
+#pragma warning restore 0649
 
     internal sealed class WardrobeChoice
     {
@@ -47,6 +54,7 @@ namespace Gfl2.Destroyer
         internal readonly WardrobeManifest Manifest;
         internal readonly string Root;
         private readonly Dictionary<string, WardrobeChoice> choices = new Dictionary<string, WardrobeChoice>(StringComparer.Ordinal);
+        private readonly Dictionary<string, WardrobeChoice> optionalOutfits = new Dictionary<string, WardrobeChoice>(StringComparer.Ordinal);
         private readonly Dictionary<string, AppearancePack> packs = new Dictionary<string, AppearancePack>(StringComparer.Ordinal);
         private readonly Dictionary<string, AppearancePack> materialOwners = new Dictionary<string, AppearancePack>(StringComparer.OrdinalIgnoreCase);
         private readonly List<AppearancePack> menuLruOwners = new List<AppearancePack>(4);
@@ -138,7 +146,7 @@ namespace Gfl2.Destroyer
                         }
 
                         var choice = new WardrobeChoice { Character = character, Skin = skin, Variant = variant };
-                        if (choice.Id.Length > 96 || choice.Id.Any(c => !((c < 128 && char.IsLetterOrDigit(c)) || c == '.' || c == '_' || c == '-')))
+                        if (!IsChoiceId(choice.Id))
                         {
                             failedKeys.Add(choice.Id);
                             continue;
@@ -171,7 +179,28 @@ namespace Gfl2.Destroyer
             if (skippedMissing > 0 && Rendering.Plugin.Log != null)
                 Rendering.Plugin.Log.LogInfo("Modular wardrobe scan: skipped " + skippedMissing + " uninstalled optional appearance entries.");
 
-            Manifest = new WardrobeManifest { version = raw.version, characters = validCharacters.ToArray() };
+            raw.characters = validCharacters.ToArray();
+            Manifest = raw;
+            // Resolve aliases only after scanning the whole wardrobe. A later pack
+            // can then restore the exact saved ID without a settings migration.
+            if (raw.optionalOutfits != null)
+            {
+                foreach (var mapping in raw.optionalOutfits)
+                {
+                    var id = mapping.Key;
+                    if (!IsChoiceId(id) || choices.ContainsKey(id) ||
+                        string.IsNullOrEmpty(mapping.Value) || !choices.TryGetValue(mapping.Value, out var target) ||
+                        target.Skin.id != "base" || IsEnemyChoice(target) ||
+                        !id.StartsWith(target.Character.id + ".", StringComparison.Ordinal)) continue;
+                    // A choice has exactly two components after the character ID.
+                    // Never resolve an alias through another alias or a longer character ID.
+                    int skinStart = target.Character.id.Length + 1;
+                    int separator = id.IndexOf('.', skinStart);
+                    if (separator <= skinStart || separator == id.Length - 1 ||
+                        id.IndexOf('.', separator + 1) >= 0) continue;
+                    optionalOutfits.Add(id, target);
+                }
+            }
             if (Rendering.Plugin.Log != null)
             {
                 int friendlySkins = playableCharacters.Sum(c => c.skins?.Length ?? 0);
@@ -195,12 +224,25 @@ namespace Gfl2.Destroyer
             return path;
         }
 
+        private static bool IsChoiceId(string id)
+        {
+            return !string.IsNullOrEmpty(id) && id.Length <= 96 &&
+                id.All(c => (c < 128 && char.IsLetterOrDigit(c)) || c == '.' || c == '_' || c == '-');
+        }
+
         internal WardrobeChoice Find(string id)
         {
+            if (string.IsNullOrEmpty(id)) return null;
+            if (choices.TryGetValue(id, out var value)) return value;
+            if (optionalOutfits.TryGetValue(id, out value)) return value;
+            const string tactical = "gfl2.commandermale.cn29186.tactical";
             if (id == AppearanceSync.ModelId) id = "gfl2.destroyer.cn29186.base.default";
-            else if (id == "gfl2.commandermale.cn29186.tactical.glasses") id = "gfl2.commandermale.cn29186.base.glasses";
-            else if (id != null && id.StartsWith("gfl2.commandermale.cn29186.tactical", StringComparison.Ordinal)) id = "gfl2.commandermale.cn29186.base.default";
-            return id != null && choices.TryGetValue(id, out var value) ? value : null;
+            else if (id == tactical + ".glasses") id = "gfl2.commandermale.cn29186.base.glasses";
+            else if (id == tactical || (id.StartsWith(tactical + ".", StringComparison.Ordinal) &&
+                id.Length > tactical.Length + 1 && id.IndexOf('.', tactical.Length + 1) < 0 && IsChoiceId(id)))
+                id = "gfl2.commandermale.cn29186.base.default";
+            else return null;
+            return choices.TryGetValue(id, out value) ? value : null;
         }
 
         internal WardrobeChoice FindPlayable(string id)

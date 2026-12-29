@@ -4,6 +4,8 @@ using HarmonyLib;
 
 namespace Gfl2.Destroyer
 {
+    // A removed EnemyInfo keeps its old PriorityIndex. A pending sight check
+    // can still write its Distance after EFT has compacted or reused the slot.
     internal static class EchelonEnemyTracking
     {
         internal static void Install(Harmony harmony)
@@ -46,6 +48,8 @@ namespace Gfl2.Destroyer
                    slots[__0]?.PriorityIndex == __0 && slots[__1]?.PriorityIndex == __1;
         }
 
+        // EFT 4.1.6 Remove shifts entries by reading slots[i+1], including the
+        // empty sentinel after the last target. Grow only on reaching that limit.
         private static void ReserveTail(BotEnemiesController __instance)
         {
             var slots = __instance.SortedInfos;

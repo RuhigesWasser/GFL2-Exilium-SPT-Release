@@ -235,7 +235,9 @@ namespace Gfl2.Destroyer
             var art=activeArt;
             HandSurface frame;
             bool valid;
-
+            // Before culling the presentation root may still be in the previous
+            // camera's world space. Reapply the last local patch in the current
+            // animation frame. The main camera supplies the exact result below.
             bool reuse=art!=null && !resolvingCamera && !placedForSkin && targetArt[i]==art && localTargets[i].Horizontal>0;
             if(reuse)
             {
@@ -262,12 +264,34 @@ namespace Gfl2.Destroyer
             }
             bool followsClip=s==0 && supportAway && valid;
             if(followsClip)factor=1-Mathf.InverseLerp(.012f,.100f,supportTravel);
+            // LOOK moves the wrist before the generic release threshold.
+            // Fade the grip from actual travel, including the return stroke.
+            bool b25Look=s==0 && b25Surface>=0 && valid && attached && art==null &&
+                frame.Column && !frame.Paired && motion==SignatureAction.Inspect &&
+                !interacting && !watchingGesture && lastGestureBlend<.001f && !player.IsInventoryOpened &&
+                Gfl2Cast.Is<EFT.Player.FirearmController>(player.HandsController, out var rifle) &&
+                Gfl2Cast.Is<EFT.Player.FirearmController.UtilityOperation>(rifle.CurrentOperation, out var look) &&
+                look._utilityOperationType==EFT.Player.FirearmController.UtilityOperation.EUtilityType.ExamineWeapon;
+            if(b25Look && wristKnown)
+                factor=1-Mathf.InverseLerp(.003f,.078f,awayDistance);
             // A top-carry animation and an underslung display can have
             // opposite wrist normals. Share that turn over the free
             // approach instead of flipping the palm on the last two frames.
             float spread=followsClip && art!=null && !frame.Column?frame.Canopy:0;
             if(spread>.001f)
                 factor=Mathf.Lerp(factor,1-Mathf.InverseLerp(.010f,.196f,supportTravel),spread);
+            // The host's LOOK clip can open the palm beyond a shorter cosmetic.
+            // Use the actual visual support surface, never the loading or chamber hand.
+            if (valid && s==0 && art!=null && !frame.Paired && !watchingGesture &&
+                lastGestureBlend<.001f && !player.IsInventoryOpened &&
+                Gfl2Cast.Is<EFT.Player.FirearmController>(player.HandsController, out var fc) &&
+                Gfl2Cast.Is<EFT.Player.FirearmController.UtilityOperation>(fc.CurrentOperation, out var op) &&
+                op._utilityOperationType==EFT.Player.FirearmController.UtilityOperation.EUtilityType.ExamineWeapon)
+            {
+                factor=1f;
+                wristAway=false;
+                handFreeTime=0f;
+            }
             if(!valid)factor=0;
             if(s==0)
             {
@@ -339,7 +363,7 @@ namespace Gfl2.Destroyer
                 w>.995f && factor>.995f;
             bool cacheable=(settled || aligned) && w>.9999f && factor>.9999f &&
                 (art!=null || sections[i]==null || !sections[i].Moving);
-            if(!FromContactPose(s,frame,art) && !RestoreRestingPose(s,frame,art,cacheable))
+            if(!FromContactPose(s,frame,art,b25Look) && !RestoreRestingPose(s,frame,art,cacheable))
             {
                 bool measuredContact=s==0?PlaceOffsetHand(frame,art):PlacePrimaryHand(frame,art);
                 if(!measuredContact)FitContact(s,frame);
@@ -398,8 +422,11 @@ namespace Gfl2.Destroyer
                     // The moving fingers can prepare in advance; the
                     // wrist must not overtake an advancing support hand.
                     float close=1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.014f,.089f,gap));
-                    if(approachedGrip)
-                        close=Mathf.Max(close,Mathf.SmoothStep(0,1,Mathf.InverseLerp(.77f,.999f,w)));
+                    // At a high sampling rate the last approach may never
+                    // cross the per-frame motion threshold. The arrival
+                    // must still meet the fully seated pose at w=.999.
+                    float seated=Mathf.SmoothStep(0,1,Mathf.InverseLerp(.77f,.999f,w));
+                    close=Mathf.Max(close,seated);
                     position*=Mathf.Lerp(.20f,1f,close);
                 }
                 var targetWrist=p[wrist];
@@ -562,6 +589,10 @@ namespace Gfl2.Destroyer
 
         private void AllowForGlove(HandSurface f,NativeHandSection section,float forward)
         {
+            // A forward palm turns the proximal crease under the lower
+            // edge. The joint itself may be clear while the line between
+            // two landmarks is touching. Reserve a small part of the
+            // measured finger pad at the edge, in the moving profile.
             if(f.Column || f.Overhand || section==null || !section.Ready || !nativePivots[0])return;
             var map=section.CoordinatesIn(nativePivots[0]);
             var below=-f.Across;

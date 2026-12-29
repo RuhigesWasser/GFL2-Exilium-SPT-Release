@@ -56,7 +56,6 @@ namespace Gfl2.Destroyer
         private readonly DestroyerAppearance plugin;
         private readonly RectTransform host, page;
         private readonly Font font;
-        private readonly bool ownsFont;
         private readonly Dictionary<string, Texture2D> images = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
         private readonly HashSet<string> pinnedThemeKeys = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> missing = new HashSet<string>(StringComparer.Ordinal);
@@ -150,17 +149,7 @@ namespace Gfl2.Destroyer
         {
             plugin = owner;
             host = parent;
-            try
-            {
-                font = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "SimHei" }, 18);
-                ownsFont = font != null;
-            }
-            catch { }
-            if (font == null)
-            {
-                font = Resources.FindObjectsOfTypeAll<Font>().FirstOrDefault(f => f != null && f.dynamic &&
-                    f.HasCharacter('整') && f.HasCharacter('备') && f.HasCharacter('芙'));
-            }
+            font = WardrobeTypeface.Regular;
 
             EchelonSettings.EnsureLoaded();
             RefitV3MetaStore.EnsureLoaded(plugin.Catalog.Root);
@@ -217,6 +206,7 @@ namespace Gfl2.Destroyer
             }
 
             float dt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0005f, 0.05f);
+            TickDollSearch();
             FlushPendingSignatureOpen();
             TickVoiceAudition();
             TickCoreAnimations(dt);
@@ -338,8 +328,17 @@ namespace Gfl2.Destroyer
                     }
                     RenderCurrentScreen(keepScroll: true, animatePane: false);
                 }
+                else if (IsEscortPreview && loungeChoice != null && screenState == RefitScreen.L2_CharPicker)
+                {
+                    if (!TryPickerPreview(loungeChoice))
+                    {
+                        loungeChoice = null;
+                        SyncPickerCardSelectionVisualsV5();
+                        RefreshTopGantryState();
+                    }
+                }
                 else if (IsEscortPreview && loungeChoice != null &&
-                         (screenState == RefitScreen.L2_CharPicker || screenState == RefitScreen.L2_DollHub || screenState == RefitScreen.L2_Growth))
+                         (screenState == RefitScreen.L2_DollHub || screenState == RefitScreen.L2_Growth))
                 {
                     // Suspension cleared the preview. Do not animate the PMC in place of the escort.
                     try { plugin.PreviewWardrobeChoice(loungeChoice.Id); }
@@ -380,6 +379,7 @@ namespace Gfl2.Destroyer
             backdropLoungeRaw = V4Raw(bgRoot, "BackdropLounge", 0, 0, LogicW, StageH, "stage_backdrop_lounge", new Color(1f, 1f, 1f, 0f));
             backdropHostileRaw = V4Raw(bgRoot, "BackdropHostile", 0, 0, LogicW, StageH, "stage_backdrop_hostile", new Color(1f, 1f, 1f, 0f));
 
+            // Full-stage `.hangar-atmosphere-veil` from approved elmo_v5_refit_suite.html (rgba(7,10,15,0.50) -> 0.30 -> 0.86)
             var atmoVeil = Box(bgRoot, "HangarAtmosphereVeil", 0, 0, LogicW, StageH).gameObject.AddComponent<Gfl2VignetteGraphic>();
             atmoVeil.SetStops(
                 new Color(0.027f, 0.039f, 0.059f, 0.50f),
@@ -437,6 +437,7 @@ namespace Gfl2.Destroyer
             gantryTooltipGroup.interactable = false;
             gantryTooltipAccent = Image(gantryTooltipBox, "AccentPip", 0, 3f, 3f, 18f, Red);
             gantryTooltipLabel = Label(gantryTooltipBox, "TipTxt", "", 10f, 0, 292f, 24f, 11, Ink, TextAnchor.MiddleLeft, true);
+
 
             // Right Socket 1 (left: 862px, top: 16px, width: 119px, height: 43px)
             BuildGantrySocket(bridgeHost, "GantrySock1", 862f, 16f, 119f, 43f,
@@ -605,8 +606,10 @@ namespace Gfl2.Destroyer
                     s1Text = "◁ 返回";
                     s1Color = C(232, 236, 244);
 
-                    string selName = loungeChoice?.Character != null ? loungeChoice.Character.name : "人形";
-                    s2Text = ExiliumLanguage.Choice("确认派遣 · ", "Assign · ") + ExiliumLanguage.Display(selName);
+                    s2Text = loungeChoice?.Character == null
+                        || !CanDispatchSearchChoice
+                        ? ExiliumLanguage.Choice("请选择人形", "Select a Doll")
+                        : ExiliumLanguage.Choice("确认派遣 · ", "Assign · ") + ExiliumLanguage.Display(loungeChoice.Character.name);
                     s2Color = C(255, 244, 230);
                     s2Glow = new Color(0.95f, 0.44f, 0.12f, 0.28f);
                     break;
@@ -1019,6 +1022,7 @@ namespace Gfl2.Destroyer
             ResetLoungeHubCachedRefs();
             ResetHostileCloudCachedRefs();
 
+            // Optional Developer Test Drawer at top of Friendly L1 when toggled on
             float devOffset = 0f;
 
             switch (screenState)
@@ -1300,6 +1304,7 @@ namespace Gfl2.Destroyer
                     continue;
                 }
 
+
                 float enterT = ElmoMotion.EaseSnapOut(Mathf.Clamp01(elapsed / 0.22f));
                 float exitT = elapsed > it.Duration ? Mathf.Clamp01((elapsed - it.Duration) / 0.22f) : 0f;
                 float alpha = enterT * (1f - exitT);
@@ -1357,7 +1362,7 @@ namespace Gfl2.Destroyer
         private Text Label(Transform parent, string name, string value, float x, float y, float w, float h,
                            int size, Color tint, TextAnchor align = TextAnchor.MiddleLeft, bool bold = false)
         {
-            string str = ExiliumLanguage.Display(value) ?? "";
+            string str = ExiliumTypography.Display(value) ?? "";
             bool singleLine = h <= size * 2.25f && str.IndexOf('\n') < 0;
             float safeH = singleLine ? Mathf.Max(h, size + 8f) : h;
             float safeY = singleLine ? (y - (safeH - h) * 0.5f) : y;
@@ -1636,6 +1641,7 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Lossless Uncropped Full-Body Standee (`FullStandees/<cid>.<sid>.png` preferred, fallback `TallCards/`, NEVER legacy 128×128 root!)
         private Texture2D TallCardTexture(WardrobeChoice choice)
         {
             if (choice?.Character == null || choice.Skin == null) return null;
@@ -1647,6 +1653,7 @@ namespace Gfl2.Destroyer
                 ?? PortraitTexture(Path.Combine("Enemies", choice.Character.id));
         }
 
+        // Lossless 512×512 Big-Head Avatar (`Cards/` for friendly dolls, `Enemies/` for hostile units — NEVER legacy 128×128 root!)
         private Texture2D HeadTexture(WardrobeCharacter character, WardrobeSkin skin = null)
         {
             if (character == null) return null;
@@ -1754,7 +1761,6 @@ namespace Gfl2.Destroyer
                 asyncPngEpoch++;
                 asyncPngBytes.Clear();
             }
-            if (ownsFont && font != null) Object.Destroy(font);
         }
     }
 }

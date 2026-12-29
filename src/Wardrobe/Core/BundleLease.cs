@@ -67,6 +67,9 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Wait for the old Unity renderers and material clones to be destroyed.
+        // Reacquiring the same file during a swap cancels its pending unload.
+        // Reclaim at most one retired bundle per update to bound the frame cost.
         internal static void ReleaseRetired()
         {
             while (retired.Count > 0)

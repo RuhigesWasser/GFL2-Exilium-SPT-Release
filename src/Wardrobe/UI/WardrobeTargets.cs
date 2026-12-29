@@ -91,19 +91,19 @@ namespace Gfl2.Destroyer
             activeSlotKey = slotKey ?? SelfKey;
             screenState = RefitScreen.L2_CharPicker;
             selectedSquadFilter = "all";
+            ResetDollSearch();
 
             var cur = ResolveCurrentEquippedChoiceForSlot(activeSlotKey);
             bool allowSelfOnly = activeSlotKey == SelfKey || activeSlotKey == WardrobeAssignments.OwnScav;
-            loungeChoice = cur ?? (allowSelfOnly
+            var initial = cur ?? (allowSelfOnly
                 ? (plugin.Catalog.FindPlayable(plugin.ChoiceId) ?? plugin.Catalog.FirstPlayable)
                 : plugin.Catalog.PlayableCharacters
                     .Where(c => c != null && !c.selfOnly && c.skins != null && c.skins.Length > 0)
                     .Select(c => FirstVariantChoice(c, c.skins[0]))
                     .FirstOrDefault());
+            loungeChoice = null;
+            TryPickerPreview(initial);
             committedHubChoice = cur ?? loungeChoice;
-
-            if (loungeChoice != null)
-                try { plugin.PreviewWardrobeChoice(loungeChoice.Id); } catch { }
 
             RenderCurrentScreen(keepScroll: false, animatePane: true, dirX: 0f, dirY: 10f);
         }

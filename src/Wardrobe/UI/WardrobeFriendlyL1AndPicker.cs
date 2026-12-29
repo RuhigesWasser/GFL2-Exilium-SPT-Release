@@ -101,6 +101,10 @@ namespace Gfl2.Destroyer
             pickerScopeValueLabel = null;
         }
 
+        // ====================================================================================================
+        // SCREEN 1: FRIENDLY L1 HANGAR (`364px` Frameless Hero Platform vs `748px` Stepped-Down Escort Gantry)
+        // Exact 1:1 implementation of approved `render_l1_vfx_mid.png` / `elmo_v5_refit_suite.html`
+        // ====================================================================================================
         private void BuildFriendlyL1Screen(RectTransform area, float topOffset)
         {
             escortBaysV5.Clear();
@@ -130,7 +134,8 @@ namespace Gfl2.Destroyer
             // Single-line Header (`26px` — title + English code side-by-side on the SAME row, zero overlap with rail!)
             var hdr = Box(gantryZone, "GantryHeader", 0, 0, gantryW, 26f);
             V5Label(hdr, "H2", "外勤随行整备工位", 2f, 0f, 144f, 24f, 15, C(222, 230, 244), TextAnchor.MiddleLeft, true);
-            V5Label(hdr, "SubEn", "ESCORT HANGAR BAYS // 01-04", 150f, 2f, 240f, 22f, 10, C(112, 126, 148), TextAnchor.MiddleLeft, true, tech: true);
+            V5Label(hdr, "SubEn", "ESCORT BAYS // 01-04", 150f, 2f, 168f, 22f, 10, C(112, 126, 148), TextAnchor.MiddleLeft, true, tech: true);
+            BuildDemoTierSelector(hdr);
 
             var statusBox = Box(hdr, "SortieStatus", gantryW - 196f, 1f, 194f, 24f);
             Image(statusBox, "Pip", 26f, 8.5f, 6f, 6f, Green);
@@ -163,6 +168,7 @@ namespace Gfl2.Destroyer
 
         private void BuildPmcHeroPlatformV5(RectTransform parent, float x, float y, float w, float h)
         {
+            // Frameless architectural Hero column (NO loud orange box border around column — exact match to render_l1_vfx_mid.png!)
             var hero = Box(parent, "PmcHeroPlatform", x, y, w, h);
             pmcHeroRoot = hero;
 
@@ -330,6 +336,7 @@ namespace Gfl2.Destroyer
                 BayEntranceGroup = bayCg
             };
 
+            // 1. Dark-Anodized Bay Crown (`178 x 34` — exact @2x `356 x 68`)
             const float crownH = 34f;
             var crownBox = Box(bayRoot, "AnodizedCrown", 0f, 0f, bayW, crownH);
             rt.CrownActiveRaw = V5Raw(crownBox, "CrownAct", 0f, 0f, bayW, crownH, "crown_0" + seatIdx + "_anodized_active", Color.white, true);
@@ -370,6 +377,7 @@ namespace Gfl2.Destroyer
                 }
             }
 
+            // Catapult Warm-Amber + Emerald Uplight (`elmo_v5_refit_suite.html` line 567)
             var upBox = Box(cradle, "CatapultUplight", 0f, cradleH - 180f, bayW, 180f);
             rt.UplightGroup = upBox.gameObject.AddComponent<CanvasGroup>();
             rt.UplightGroup.blocksRaycasts = false;
@@ -429,6 +437,7 @@ namespace Gfl2.Destroyer
 
             BuildEscortDeck(cradle,rt,bayW,cradleH);
 
+            // Persimmon-orange 2px bottom lip along BayCradle (`border-bottom: 2px solid rgba(240,110,30,0.68)` in render_l1_vfx_mid.png!)
             rt.CradleBottomLip = Image(cradle, "CradleBottomLip", 0f, cradleH - 2f, bayW, 2f, new Color(0.94f, 0.43f, 0.12f, 0.72f));
 
             // Whole-Cradle Catapult Scan-Beam Overlay
@@ -698,19 +707,28 @@ namespace Gfl2.Destroyer
             var curHolder = ResolveCurrentEquippedChoiceForSlot(activeSlotKey);
             string holderStr = curHolder?.Character != null ? curHolder.Character.name : "未指派";
             string targetDesc = ExiliumLanguage.Choice("正在调配：", "Assign to ") + ExiliumLanguage.Display(DescribeSlotDisplayName(activeSlotKey)) + ExiliumLanguage.Choice("（当前在岗：", " (Current: ") + ExiliumLanguage.Display(holderStr) + ExiliumLanguage.Choice("）", ")");
-            V5Label(bar, "TargetDesc", targetDesc, 190f, 0f, 480f, 42f, 13, Ink, TextAnchor.MiddleLeft, true);
+            ConsoleText(bar, "TargetDesc", targetDesc, 190f, 0f, IsEscortPreview ? 356f : 480f, 42f, 13, Ink, TextAnchor.MiddleLeft, true, 11);
 
-            pickerScopeValueLabel = V5Label(bar, "ScopeVal", "检索范围：全部所属小队", innerW - 320f, 0f, 306f, 42f, 12, C(196, 208, 226), TextAnchor.MiddleRight, true);
+            if (IsEscortPreview)
+            {
+                ConsoleButton(bar, "Replay", "secondary", 560f, 5f, 128f, 32f, "refresh", PickerMotionLabel(false), () => PlayPickerMotion(false), 13);
+                ConsoleButton(bar, "Inspect", "secondary", 696f, 5f, 128f, 32f, "eye", PickerMotionLabel(true), () => PlayPickerMotion(true), 13);
+            }
+
+            BuildDollSearch(bar, innerW - 320f, 5f, 306f, RefreshFriendlyDollSearch, PreviewSinglePickerResult);
 
             // 2. Body (`y = 70, h = 710`)
             float bodyY = padTop + 54f; // 70f
             float bodyH = StageH - bodyY - 18f; // 712f
             const float spineW = 264f;
 
+            // Left 264px Solid Dark Carbon-Obsidian Crest Spine + Vertical Calibration Axis + Monumental Watermark!
+            // Grounded dark surface (`render_l2_picker_v5.png`) — NEVER white and NEVER transparent!
             var spineRack = Chamfer(area, "PickerFramelessSpine", padX, bodyY, spineW, bodyH,
                 C(12, 16, 23, 242), C(8, 11, 16, 248), C(168, 184, 208, 30), 6f, 6f, 1f, Accent, false).rectTransform;
             spineRack.gameObject.AddComponent<RectMask2D>();
 
+            // Continuous Vertical Precision Calibration Line along Emblem Centers (`x = 28px`, `elmo_v5_refit_suite.html` line 838)
             var calAxis = Box(spineRack, "SpineCalibrationAxis", 28f, 10f, 1f, bodyH - 42f).gameObject.AddComponent<Gfl2VignetteGraphic>();
             calAxis.SetStops(new Color(0.94f, 0.43f, 0.12f, 0.42f), new Color(0.66f, 0.72f, 0.82f, 0.13f), Color.clear, 0.25f);
 
@@ -719,7 +737,7 @@ namespace Gfl2.Destroyer
                 pickerGiantCrestRaw = ContainRaw(spineRack, "GiantCrestAnchor", defLogo, -24f, bodyH - 224f, 224f, 224f, new Color(1f, 1f, 1f, 0.065f));
 
             pickerSquadScroll = new LockerList(spineRack, "SpineScroll", 0f, 4f, spineW - 2f, bodyH - 30f);
-            V5Label(spineRack, "SpineFoot", "滚轮切换全部所属编制", 12f, bodyH - 22f, spineW - 24f, 18f, 10, C(110, 124, 146), TextAnchor.MiddleLeft, false, minFitDelta: 0);
+            pickerScopeValueLabel = V5Label(spineRack, "ScopeVal", "", 12f, bodyH - 22f, spineW - 24f, 18f, 12, Muted, TextAnchor.MiddleLeft, true);
 
             BuildFramelessPickerSpineRows();
 
@@ -767,8 +785,10 @@ namespace Gfl2.Destroyer
                 var item = entries[i];
                 var row = Box(pickerSquadScroll.Content, "SpineItem_" + item.Key, 0f, cy, rowW, rowH);
 
+                // Dark emblem halo masks the 1px vertical calibration line cleanly behind the emblem (`elmo_v5_refit_suite.html` line 900)
                 Image(row, "EmblemHalo", 10f, 9f, 36f, 36f, C(10, 14, 20, 235));
 
+                // Active Warm Ceramic-Ivory Cantilever Pointer Strip (`left: 48px` -> `rowW - 4`, with Persimmon bar on RIGHT edge — exact match to render_l2_picker_v5.png!)
                 var ptrBg = Image(row, "CeramicPointer", 48f, 5f, rowW - 52f, rowH - 10f, Color.clear, true);
                 var pBar = Image(row, "PersimmonEdge", rowW - 9f, 5f, 5f, rowH - 10f, Color.clear);
 
@@ -837,7 +857,11 @@ namespace Gfl2.Destroyer
                 if (act)
                 {
                     if (pickerScopeValueLabel != null)
-                        pickerScopeValueLabel.text = ExiliumLanguage.Choice("检索范围：", "Squad: ") + ExiliumLanguage.Display(r.SquadName);
+                    {
+                        pickerScopeValueLabel.text = ExiliumLanguage.Choice("检索范围：", "Squad: ") + ExiliumTypography.Display(r.SquadName);
+                        pickerScopeValueLabel.fontSize = 12;
+                        FitLine(pickerScopeValueLabel, pickerScopeValueLabel.rectTransform.rect.width, 12, 10);
+                    }
                     if (pickerGiantCrestRaw != null)
                     {
                         var lg = ThemeTexture(r.LogoKey) ?? ThemeTexture("Img_CampLogo_ElmoG");
@@ -879,6 +903,7 @@ namespace Gfl2.Destroyer
                 : allowed.Where(c => string.Equals(
                     RefitV3MetaStore.GetCharacterSquad(plugin.Catalog.Root, c.id).key,
                     selectedSquadFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (dollSearchQuery.Length != 0) filtered = filtered.Where(DollMatchesSearch).ToList();
 
             var squadOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < orderedSquads.Count; i++)
@@ -891,12 +916,14 @@ namespace Gfl2.Destroyer
 
             var equippedChoice = ResolveCurrentEquippedChoiceForSlot(activeSlotKey);
 
+            // 5 Columns of EXACT `158 x 192` (@2x `316 x 384`) + `12px` gap = `838px`!
             const float contentW = 838f;
             const int cols = 5;
             const float cardW = 158f;
             const float cardH = 192f;
             const float gap = 12f;
 
+            if (groups.Count == 0 && dollSearchQuery.Length != 0) DrawDollSearchEmpty(pickerGridScroll, contentW);
             float cy = 0f;
             foreach (var grp in groups)
             {
@@ -1005,11 +1032,12 @@ namespace Gfl2.Destroyer
                 pickerGridScroll.Top();
 
             SyncPickerCardSelectionVisualsV5();
+            RefreshTopGantryState();
         }
 
         private void OnPickerCardClickedV5(WardrobeCharacter ch, WardrobeSkin preferredSkin)
         {
-            if (ch == null) return;
+            if (screenState != RefitScreen.L2_CharPicker || pickerPreviewPending || ch == null) return;
             if (loungeChoice != null && loungeChoice.Character == ch)
             {
                 ConfirmCharacterPickerDispatch();
@@ -1017,12 +1045,38 @@ namespace Gfl2.Destroyer
             }
 
             PlayUiSfx(ElmoSfx.PickerTick, 0.74f);
+            if (preferredSkin == null && (ch.skins == null || ch.skins.Length == 0)) return;
             var next = FirstVariantChoice(ch, preferredSkin ?? ch.skins[0]);
-            if (next == null) return;
-            loungeChoice = next;
-            try { plugin.PreviewWardrobeChoice(next.Id); } catch { }
+            if (!TryPickerPreview(next)) return;
             SyncPickerCardSelectionVisualsV5();
             RefreshTopGantryState();
+        }
+
+        private bool pickerPreviewPending;
+
+        private bool TryPickerPreview(WardrobeChoice next)
+        {
+            if (next == null || pickerPreviewPending || screenState != RefitScreen.L2_CharPicker) return false;
+            string seat = activeSlotKey;
+            pickerPreviewPending = true;
+            try
+            {
+                // Clicking the selected card a second time confirms dispatch.
+                // Only publish a new selection after its portrait loaded.
+                plugin.PreviewWardrobeChoice(next.Id);
+                if (screenState != RefitScreen.L2_CharPicker || activeSlotKey != seat) return false;
+                loungeChoice = next;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Rendering.Plugin.Log?.LogWarning("[Refit] Preview failed for " + seat + " / " + next.Id + ": " + ex);
+                EnqueueSystemToast(ExiliumLanguage.Choice("人形预览", "Doll Preview"),
+                    ExiliumLanguage.Choice("预览加载失败，请重新选择", "Preview failed. Select the Doll again."),
+                    "", "muted");
+                return false;
+            }
+            finally { pickerPreviewPending = false; }
         }
 
         private void SyncPickerCardSelectionVisualsV5()
@@ -1043,7 +1097,8 @@ namespace Gfl2.Destroyer
 
         private void ConfirmCharacterPickerDispatch()
         {
-            if (loungeChoice == null) return;
+            if (screenState != RefitScreen.L2_CharPicker || pickerPreviewPending || loungeChoice == null) return;
+            if (!CanDispatchSearchChoice) return;
             var dispatchedChoice = loungeChoice;
             string dispatchedSlot = activeSlotKey;
             PlayUiSfx(ElmoSfx.DispatchConfirm, 0.80f);

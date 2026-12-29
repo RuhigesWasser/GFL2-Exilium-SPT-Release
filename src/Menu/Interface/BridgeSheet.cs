@@ -195,7 +195,8 @@ namespace Gfl2.MainMenu
             return new Vector2((1+clip.x/clip.z)*.5f*Screen.width,(1+clip.y/clip.z)*.5f*Screen.height);
         }
         internal bool Intersect(Vector2 pixels,out Vector2 design){
-
+            // Undo the *presented* pose on the input thread, before the next
+            // LateUpdate. No previous screen offsets or hover rectangles.
             var ray=new Vector3((2*pixels.x/Screen.width-1+bx)*ix,(2*pixels.y/Screen.height-1+by)*iy,1);
             float dot=Vector3.Dot(ray,Normal);
             if(dot<=.01f){design=Vector2.zero;return false;}

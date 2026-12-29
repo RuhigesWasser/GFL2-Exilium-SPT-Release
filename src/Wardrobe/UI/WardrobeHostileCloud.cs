@@ -127,6 +127,7 @@ namespace Gfl2.Destroyer
         private readonly List<HostileL1CardRuntime> hostileL1Cards = new List<HostileL1CardRuntime>(32);
         private readonly List<Hl2CassetteRuntime> hl2CassetteNodes = new List<Hl2CassetteRuntime>(120);
 
+        // Hostile L2 Draft / Commit & Mainframe Cartridge state
         private string hl2TargetKey = "";
         private int hl2SliceIdx;
         private int hl2SlicePageOffset;
@@ -464,6 +465,7 @@ namespace Gfl2.Destroyer
             int primeRows = Mathf.CeilToInt((float)primeList.Count / primeCols);
             cy += primeRows * primeH + Mathf.Max(0, primeRows - 1) * primeGapY + 20f;
 
+            // ===================== TIER 2: RECESSED `1U` SERVER DRAWER ARRAY (`354 × 64` EXACT @2x!) =====================
             if (subList.Count > 0)
             {
                 BuildRackLaserSectionHeader(boardScroll.Content, 0f, cy, stageW,
@@ -547,6 +549,7 @@ namespace Gfl2.Destroyer
             string idleStem = twoCol ? "cloud_blade_prime_2col_idle" : "cloud_blade_prime_idle";
             string lockStem = twoCol ? "cloud_blade_prime_2col_locked" : "cloud_blade_prime_locked";
 
+            // EXACT @2x native sizes (358×150 or 544×150) — 0.00% stretch!
             var idleBg = V5Raw(card, "IdleBg", 0, 0, w, h, idleStem, Color.white, true);
             var lockBg = V5Raw(card, "LockedBg", 0, 0, w, h, lockStem, Color.clear, false);
 
@@ -663,7 +666,7 @@ namespace Gfl2.Destroyer
         private void BuildSubordinate1USlot(RectTransform parent, float x, float y, float w, float h, int uIdx, WardrobeTarget target)
         {
             var slot = Box(parent, "Sub1USlot_" + target.Key, x, y, w, h);
-
+            // EXACT 354×64 @2x `cloud_1u_slot_idle` — 0.00% stretch!
             var idleBg = V5Raw(slot, "Slot1UBg", 0, 0, w, h, "cloud_1u_slot_idle", Color.white, true);
 
             // Exception-Only Left Optical Fiber Strip
@@ -1171,6 +1174,7 @@ namespace Gfl2.Destroyer
             string curName = HostileDisplayName(curChoice);
             string curSkin = WardrobeAssignments.UseScavRole(target) ? ExiliumLanguage.Choice("外观 ", "Look ") + (hl2SliceIdx + 1).ToString("00") : ExiliumLanguage.Display(target.Name);
 
+            // 1. Active Expanded Smoked-Quartz Slice Pod (`366 × 200` EXACT @2x `cloud_slice_pod_active` — 0.00% stretch!)
             var actPod = Box(bay, "ActiveSlicePod", 0f, 0f, 366f, 200f);
             V5Raw(actPod, "Bg", 0, 0, 366f, 200f, "cloud_slice_pod_active", Color.white, true);
 
@@ -1192,6 +1196,7 @@ namespace Gfl2.Destroyer
             V5Label(actPod, "FootL", "● 3D 视窗与声纹实时联动", ix, 156f, 136f, 18f, 10, C(125, 211, 252), TextAnchor.MiddleLeft, true);
             V5Label(actPod, "FootR", "SLICE " + codeStr, ix + iw - 58f, 156f, 58f, 18f, 10, C(125, 211, 252), TextAnchor.MiddleRight, true, tech: true);
 
+            // 2. Collapsed Stepped-Down Idle Slice Cartridges (`67 × 164` EXACT @2x `cloud_slice_pod_idle` — 36px shorter skyline!)
             var idleIndices = Enumerable.Range(0, slices.Count).Where(i => i != hl2SliceIdx).ToList();
             const int maxVisibleIdle = 5;
             if (idleIndices.Count > maxVisibleIdle)
@@ -1277,6 +1282,7 @@ namespace Gfl2.Destroyer
 
         private void BuildSoloSovereignBlade(RectTransform bay, WardrobeTarget target, WardrobeChoice soloChoice, string enCallsign, string gflCodename)
         {
+            // EXACT 746×200 @2x `cloud_sovereign_master_blade` — 0.00% stretch!
             var pod = Box(bay, "SoloSovereignPod", 0f, 0f, 746f, 200f);
             V5Raw(pod, "SovBg", 0, 0, 746f, 200f, "cloud_sovereign_master_blade", Color.white);
 
@@ -1384,7 +1390,7 @@ namespace Gfl2.Destroyer
             Color pipCol = isVan ? C(56, 189, 248) : (isMimic ? C(251, 191, 36) : C(244, 63, 94));
 
             var bay = Box(parent, "MainframeOpen_" + hostId, x, y, w, h);
-
+            // EXACT 376×398 @2x (`752×796`) — 0.00% stretch!
             V5Raw(bay, "OpenPlate2x", 0, 0, w, h, openStem, Color.white, true);
 
             // Fixed Outer Mainframe CNC Wing Stencils
@@ -1558,7 +1564,7 @@ namespace Gfl2.Destroyer
             bool isMimic = mode == EnemyAssignmentMode.Custom;
 
             var bay = Box(parent, "MainframeClosed_" + mode, x, y, w, h);
-
+            // EXACT 173×334 @2x (`346×668`) — 0.00% stretch!
             V5Raw(bay, "ClosedPlate2x", 0, 0, w, h, "mainframe_bay_closed", new Color(0.86f, 0.89f, 0.94f, 1f), true);
 
             string hostCode = isVan ? "HOST-02" : (isMimic ? "HOST-03" : "HOST-01");
@@ -1638,6 +1644,7 @@ namespace Gfl2.Destroyer
                 V5Label(hl2VoiceRailHost, "HdrL", "云端声纹鉴赏", 2f, 0f, 140f, 22f, 14, C(226, 232, 240), TextAnchor.MiddleLeft, true);
                 V5Label(hl2VoiceRailHost, "HdrR", "RAW RADIO BYPASS", w - 150f, 0f, 148f, 22f, 10, C(125, 211, 252), TextAnchor.MiddleRight, true, tech: true);
 
+                // EXACT 340×82 @2x `cloud_voice_oscilloscope` — 0.00% stretch!
                 var osc = Box(hl2VoiceRailHost, "OscilloscopeBypass", 0f, 30f, w, 82f);
                 V5Raw(osc, "OscBg", 0, 0, w, 82f, "cloud_voice_oscilloscope", Color.white);
                 V5Label(osc, "Track", "封锁区原生电台透传中", 20f, 16f, w - 40f, 22f, 13, C(186, 230, 253), TextAnchor.MiddleLeft, true);
@@ -1681,6 +1688,7 @@ namespace Gfl2.Destroyer
             V5Label(hl2VoiceRailHost, "HdrR", ExiliumLanguage.Choice("收录 " + allItems.Count + " 组声纹", "Clips: " + allItems.Count), w - 130f, 0f, 128f, 22f,
                 11, new Color(0.58f, 0.64f, 0.72f, 0.78f), TextAnchor.MiddleRight, true, tech: true);
 
+            // Oscilloscope Monitor Pod (`340 × 82` EXACT @2x `cloud_voice_oscilloscope` — 0.00% stretch!)
             var oscPod = Box(hl2VoiceRailHost, "OscilloscopePod", 0f, 30f, w, 82f);
             V5Raw(oscPod, "OscBg", 0, 0, w, 82f, "cloud_voice_oscilloscope", Color.white);
 
@@ -1866,6 +1874,7 @@ namespace Gfl2.Destroyer
             hl2DraftMode = EnemyAssignmentMode.Custom;
             hl2JustSaved = false;
             hl2MimicOverlayOpen = true;
+            ResetDollSearch();
             SyncHostileL2StagePreview(target);
             if (hl2MimicOverlayRoot != null)
             {
@@ -1950,8 +1959,31 @@ namespace Gfl2.Destroyer
             float rightX = 14f + leftW + 12f;
             float rightW = w - rightX - 14f;
             mimicryAvatarScroll = new LockerList(panel, "MimicDollMatrixScroll", rightX, bodyY, rightW, bodyH);
+            // Keep the search field and left inspector alive while the grid changes.
+            BuildDollSearch(panel, 740f, 11f, w - 960f, () =>
+            {
+                Clear(mimicryAvatarScroll.Content);
+                BuildHl2MimicryGrid(target, focusChar, dolls, rightW, false, 0f);
+            }, () =>
+            {
+                var found = dolls.Where(DollMatchesSearch).Take(2).ToList();
+                if (found.Count != 1 || found[0] == focusChar) return;
+                // A search should never toggle the entry in a random pool.
+                hl2MimicFocusCharId = found[0].id;
+                RebuildHl2MimicryOverlayContent(target, keepScroll: true);
+            });
+            BuildHl2MimicryGrid(target, focusChar, dolls, rightW, keepScroll, prevY);
+        }
 
+        private void BuildHl2MimicryGrid(WardrobeTarget target, WardrobeCharacter focusChar,
+            List<WardrobeCharacter> dolls, float rightW, bool keepScroll, float prevY)
+        {
             float gw = rightW - 12f;
+            if (dollSearchQuery.Length != 0)
+            {
+                dolls = dolls.Where(DollMatchesSearch).ToList();
+                if (dolls.Count == 0) DrawDollSearchEmpty(mimicryAvatarScroll, gw);
+            }
             const int cols = 6;
             const float gap = 8f;
             float cardW = Mathf.Floor((gw - gap * (cols - 1)) / cols);
@@ -2006,6 +2038,8 @@ namespace Gfl2.Destroyer
             mimicryAvatarScroll.SetHeight(totalH);
             if (keepScroll)
                 mimicryAvatarScroll.Content.anchoredPosition = new Vector2(0, Mathf.Clamp(prevY, 0, Mathf.Max(0, totalH - mimicryAvatarScroll.Height)));
+            else
+                mimicryAvatarScroll.Top();
         }
 
         private void BuildHl2MimicLeftInspector(RectTransform leftCol, float w, float h, WardrobeTarget target, WardrobeCharacter focusChar, WardrobeChoice focusChoice)

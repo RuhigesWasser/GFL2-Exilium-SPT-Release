@@ -275,6 +275,11 @@ namespace Gfl2.Destroyer
             }
         }
 
+
+        // The pose is acquired in the visible model's frame. A finger-only
+        // correction cannot remove a seam of palm inside a thicker receiver.
+        // All candidate offsets are rigid. Keep knuckles, cloth holes and
+        // finger length together, and seat the digits after this test.
         private readonly Vector3[] palmTests=new Vector3[320];
         private void SeatDisplayPalm(int start,HandSurface f,HandEnvelope.Contact map)
         {

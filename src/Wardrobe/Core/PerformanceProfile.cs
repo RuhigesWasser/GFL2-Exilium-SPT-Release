@@ -584,7 +584,7 @@ namespace Gfl2.Destroyer
 
                 case PerformanceTier.High:
                 default:
-
+                    // 2K high-framerate profile: crisp 2048 self, 1024 escorts (~792 MiB VRAM saved), no wasted 4K menu SSAA.
                     s.SelfColorMaxEdge = 2048;
                     s.EscortColorMaxEdge = 1024;
                     s.EnemyColorMaxEdge = 1024;

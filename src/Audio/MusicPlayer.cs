@@ -19,6 +19,7 @@ namespace Gfl2.ElmoAudio
         Packets cache,cache2;
         LoadJob work;
         float seconds=.35f;
+        float missingMixerAt=-1f;
         int finished;
         double stoppedAt=-1, nextRecovery;
         string lastContext="";
@@ -40,7 +41,8 @@ namespace Gfl2.ElmoAudio
             marks[v.Context]=new Mark{id=v.Track.AudioId,position=v.Position(AudioSettings.dspTime)};
         }
         internal void Forget(string context)=>marks.Remove(context);
-
+        // Retain exclusive ownership of the menu sources until the old record
+        // has reached zero. A new selection can cancel the fade on the next tick.
         internal bool FadingOut()
         {
             if(live==null || !live.Source || live.Level<=0f || !mix.Valid || mix.MusicZero)return false;
@@ -56,6 +58,7 @@ namespace Gfl2.ElmoAudio
         internal void Halt(bool keep,bool dropCache=false,bool holdMenu=false)
         {
             stoppedAt=-1;
+            if(!holdMenu)missingMixerAt=-1f;
             if(keep)Save(live);
             bool changed=live!=null||Wanted!=0;
             live?.Dispose();live=null;
@@ -96,7 +99,8 @@ namespace Gfl2.ElmoAudio
             seconds=phase ? .9f:quick ? .19f:context=="result" ? .1f:live==null ? .8f:.7f;
             var fresh=new RecordVoice(host,mix.Music,song,packet,context,frame,when);
             if(!phase)Save(live);
-
+            // The replacement is scheduled at zero gain. Retire the old source
+            // before allowing the new one to fade in, even on rapid previews.
             live?.Dispose();
             live=fresh;stoppedAt=-1;SwapCount++;
             mix.Claim();plugin.Changed();
@@ -127,6 +131,17 @@ namespace Gfl2.ElmoAudio
                 else mix.Claim();
                 return;
             }
+            // A device reset can temporarily invalidate every mixer group.
+            // Preserve the saved cursor and ownership through that brief gap,
+            // but allow native fallback if the mixer never comes back.
+            if(!mix.Valid&&mix.Claimed&&id!=0&&library.Available(id)){
+                if(missingMixerAt<0f)missingMixerAt=Time.unscaledTime;
+                if(Time.unscaledTime-missingMixerAt<.75f){
+                    if(live!=null||tail!=null||Wanted!=0)Halt(true,holdMenu:true);
+                    else mix.Claim();
+                    return;
+                }
+            }else missingMixerAt=-1f;
             if(!mix.Valid||id==0||!library.Available(id)){
                 if(FadingOut())return;
                 if(live!=null||tail!=null||Wanted!=0||mix.Claimed)Halt(true);

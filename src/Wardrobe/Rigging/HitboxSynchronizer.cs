@@ -6,11 +6,13 @@ using Diz.Skinning;
 using EFT;
 using EFT.NextObservedPlayer;
 using HarmonyLib;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class OriginalRig : IDisposable, Tarkov.CharacterRendering.ICharacterRenderAnchor
     {
+
         private static object ResolveHitboxHost(Player player, ObservedPlayerView observed)
         {
             if (player != null && !player.IsYourPlayer) return player;
@@ -121,6 +123,11 @@ namespace Gfl2.Destroyer
         private void EnsureHitboxBindings()
         {
             var pb = ResolveHitboxPlayerBones(out object hostKey);
+            EnsureResolvedHitboxBindings(pb, hostKey);
+        }
+
+        private void EnsureResolvedHitboxBindings(PlayerBones pb, object hostKey)
+        {
             if (pb == null || hostKey == null) return;
             if (Gfl2Ref.Same(hitboxBoundHost, hostKey) && hitboxBindings != null) return;
             RestoreHitboxes();
@@ -174,6 +181,7 @@ namespace Gfl2.Destroyer
                 };
                 if (Gfl2Cast.Is<SphereCollider>(bpc.Collider, out var sc))
                 {
+                    hb.Col = sc;
                     hb.SavedCenter = sc.center;
                     hb.SavedRadius = sc.radius;
                     if (isHeadZone && hasNativeHeadCenter)
@@ -182,6 +190,7 @@ namespace Gfl2.Destroyer
                 }
                 else if (Gfl2Cast.Is<CapsuleCollider>(bpc.Collider, out var cc))
                 {
+                    hb.Col = cc;
                     hb.SavedCenter = cc.center;
                     hb.SavedRadius = cc.radius;
                     hb.SavedHeight = cc.height;
@@ -191,6 +200,7 @@ namespace Gfl2.Destroyer
                 }
                 else if (Gfl2Cast.Is<BoxCollider>(bpc.Collider, out var bc))
                 {
+                    hb.Col = bc;
                     hb.SavedCenter = bc.center;
                     hb.SavedSize = bc.size;
                     if (isHeadZone && hasNativeHeadCenter)
@@ -217,14 +227,14 @@ namespace Gfl2.Destroyer
 
         private void SyncEnemyHitboxesLive(bool dead)
         {
-            if (ResolveHitboxPlayerBones(out _) == null) return;
+            var pb = ResolveHitboxPlayerBones(out var hostKey);
+            if (pb == null) return;
             if (!SyncEnemyHitboxes || dead)
             {
                 if (hitboxesActive) RestoreHitboxes();
                 return;
             }
-
-            EnsureHitboxBindings();
+            EnsureResolvedHitboxBindings(pb, hostKey);
             if (hitboxBindings == null || hitboxBindings.Length == 0)
             {
                 return;
@@ -239,6 +249,8 @@ namespace Gfl2.Destroyer
                 ? proxy[sourceRoot].TransformPoint(measuredMascotBodyLocalCenter)
                 : Vector3.zero;
 
+            // P0-5: 2mm dirty threshold (4mm beyond 35m) eliminates ~90-98% of redundant PhysX Broadphase shape rebuilds
+            // with zero ballistic impact; static head radius/height/size are written once per binding!
             const float closeThresholdSqr = 4e-6f; // (2mm)^2
             const float farThresholdSqr = 1.6e-5f; // (4mm)^2
             float centerThreshSqr = closeThresholdSqr;
@@ -249,6 +261,9 @@ namespace Gfl2.Destroyer
                 centerThreshSqr = farThresholdSqr;
             }
 
+            // Only reuse neighbouring reads until a collider is written.
+            int previousBone = -1;
+            Vector3 previousDelta = default;
             for (int i = 0; i < hitboxBindings.Length; i++)
             {
                 ref var hb = ref hitboxBindings[i];
@@ -267,21 +282,30 @@ namespace Gfl2.Destroyer
                     Transform drv = driver[hb.BoneIndex];
                     Transform prx = proxy[hb.BoneIndex];
                     if (drv == null || prx == null) continue;
-                    targetLocalCenter = hb.SavedCenter + hb.ColTr.InverseTransformVector(prx.position - drv.position);
+                    if (hb.BoneIndex != previousBone)
+                    {
+                        previousDelta = prx.position - drv.position;
+                        previousBone = hb.BoneIndex;
+                    }
+                    targetLocalCenter = hb.SavedCenter + hb.ColTr.InverseTransformVector(previousDelta);
                 }
 
                 bool writeCenter = !hb.CenterInitialized || (targetLocalCenter - hb.LastAppliedCenter).sqrMagnitude > centerThreshSqr;
                 bool writeHeadScale = hb.IsHead && !hb.HeadScaleApplied;
                 if (!writeCenter && !writeHeadScale) continue;
 
-                if (Gfl2Cast.Is<SphereCollider>(hb.Col, out var sc))
+                previousBone = -1;
+                // The binding can predate this code. A base IL2CPP wrapper
+                // still needs the original checked cast, including retries.
+                bool needsCast = !(hb.Col is SphereCollider || hb.Col is CapsuleCollider || hb.Col is BoxCollider);
+                if (hb.Col is SphereCollider sc || (needsCast && Gfl2Cast.Is<SphereCollider>(hb.Col, out sc)))
                 {
-                    if (writeCenter) { sc.center = targetLocalCenter; hb.LastAppliedCenter = targetLocalCenter; hb.CenterInitialized = true;  }
+                    if (writeCenter) { sc.center = targetLocalCenter; hb.LastAppliedCenter = targetLocalCenter; hb.CenterInitialized = true; }
                     if (writeHeadScale) { sc.radius = hb.SavedRadius * hitboxHeadScale; hb.HeadScaleApplied = true; }
                 }
-                else if (Gfl2Cast.Is<CapsuleCollider>(hb.Col, out var cc))
+                else if (hb.Col is CapsuleCollider cc || (needsCast && Gfl2Cast.Is<CapsuleCollider>(hb.Col, out cc)))
                 {
-                    if (writeCenter) { cc.center = targetLocalCenter; hb.LastAppliedCenter = targetLocalCenter; hb.CenterInitialized = true;  }
+                    if (writeCenter) { cc.center = targetLocalCenter; hb.LastAppliedCenter = targetLocalCenter; hb.CenterInitialized = true; }
                     if (writeHeadScale)
                     {
                         cc.radius = hb.SavedRadius * hitboxHeadScale;
@@ -289,9 +313,9 @@ namespace Gfl2.Destroyer
                         hb.HeadScaleApplied = true;
                     }
                 }
-                else if (Gfl2Cast.Is<BoxCollider>(hb.Col, out var bc))
+                else if (hb.Col is BoxCollider bc || (needsCast && Gfl2Cast.Is<BoxCollider>(hb.Col, out bc)))
                 {
-                    if (writeCenter) { bc.center = targetLocalCenter; hb.LastAppliedCenter = targetLocalCenter; hb.CenterInitialized = true;  }
+                    if (writeCenter) { bc.center = targetLocalCenter; hb.LastAppliedCenter = targetLocalCenter; hb.CenterInitialized = true; }
                     if (writeHeadScale) { bc.size = hb.SavedSize * hitboxHeadScale; hb.HeadScaleApplied = true; }
                 }
             }

@@ -150,7 +150,6 @@ namespace Gfl2.Destroyer
             var offset = point - origin;
             if (Mathf.Abs(offset.y) > SweepHeight || offset.x * offset.x + offset.z * offset.z > radius * radius)
                 return false;
-
             if (!NavMesh.CalculatePath(origin, point, NavMesh.AllAreas, sharedNavPath) ||
                 sharedNavPath.status != NavMeshPathStatus.PathComplete) return false;
             var corners = sharedNavPath.corners;
@@ -244,12 +243,19 @@ namespace Gfl2.Destroyer
 
         public static bool CanWalkSweep(EchelonMemberState m) => m.IsAlive && !m.IsDowned &&
             m.Order == EchelonOrder.AreaSweep && !m.HasUrgentRescueTask && !m.IsBagOpenByCommander &&
-            m.BotOwner?.Memory != null && !m.BotOwner.Memory.IsUnderFire && !m.BotOwner.Memory.HaveEnemy &&
+            m.BotOwner?.Memory != null && !m.BotOwner.Memory.IsUnderFire &&
+            !HasRecentCombatTarget(m.BotOwner.Memory.GoalEnemy, 2.5f) &&
             !HasCloseCqbContact(m, 20f, 8f, out _);
 
         public static void TickSweep(EchelonMemberState m)
         {
             if (!CanWalkSweep(m)) return;
+            AdvanceSweep(m);
+        }
+
+        // The fallback dispatcher already evaluated contact and priority for this tick.
+        internal static void AdvanceSweep(EchelonMemberState m)
+        {
             float now = Time.time;
             if (now < m.SweepPauseUntil) return;
             var route = m.SweepRoute;

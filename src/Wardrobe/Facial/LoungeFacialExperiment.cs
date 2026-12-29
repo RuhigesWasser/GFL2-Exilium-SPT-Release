@@ -3,6 +3,18 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// ISOLATED, ZERO-RESIDUE Out-of-Raid / Refitting Room Lounge Facial Experiment Layer.
+    ///
+    /// Rollback guarantee:
+    ///   - Turning off F12 `Facial / ExperimentalLoungeExpressions` immediately bypasses this module (0ms rollback).
+    ///   - Deleting this single file cleanly removes the entire Lounge experiment without touching Raid expressions!
+    ///
+    /// Restraint rules (avoiding uncanny static faces during outfit browsing):
+    ///   - Idle browsing does NOT distort face; retains natural `face-motion.bin` display clip & blinking.
+    ///   - Only activates during active Voice Appreciation audition, Gift/Covenant vows, or Slot Deploy voices,
+    ///     capped to a gentle close-up intensity (0.58x–0.72x) with real 20Hz PCM lip-sync + soft camera gaze.
+    /// </summary>
     internal static class LoungeFacialExperiment
     {
         private static string activeCharId = "";

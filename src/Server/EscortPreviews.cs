@@ -55,7 +55,7 @@ namespace Gfl2.CharacterAppearance.Server
             }
         }
         private static void AddSide(List<EscortPreview> result,List<SptProfile> owned,List<SptProfile> active,Func<SptProfile,PmcData?> side){
-
+            // MCS 1.1.4 assigns radio callsigns 5+ in ascending raid profile ID order.
             var groupIds=active.Select(p=>side(p)?.Id?.ToString()).OfType<string>()
                 .Distinct(StringComparer.Ordinal).OrderBy(id=>id,StringComparer.Ordinal).ToList();
             foreach(var hire in owned){

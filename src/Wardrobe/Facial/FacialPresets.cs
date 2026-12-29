@@ -2,6 +2,15 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Hand-tuned GFL2 facial expression presets based on verified Mica Team BlendShape anatomy:
+    ///   - Brow_In_Down_L/R  = inner brow pressed down (focus / pain frown / anger)
+    ///   - Brow_Out_Down_L/R = outer brow dropped (anxious / worried / sad / downed)
+    ///   - Eyes_Close_Up_L/R = lower lid raised (happy crescent ^_^ OR tight pain squeeze)
+    ///   - Eyes_Close_Down_L/R = upper lid closed (blink / weak half-close / heavy pain / death)
+    /// Female dolls use vivid anime theatrical weights (75%–95% raid peak);
+    /// Male Commander uses a stoic masculine archetype (never anime crescent smiles).
+    /// </summary>
     internal static class FacialPresets
     {
         internal struct SlotWeight

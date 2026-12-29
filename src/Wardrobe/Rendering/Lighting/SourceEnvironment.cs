@@ -26,6 +26,7 @@ namespace Gfl2.Destroyer.Rendering
         public bool rounded,whiteCapable,taa,taaAlpha,bloomHigh,toon,fogLinear,fogHeightEnabled;public string[] active;
     }
 
+#pragma warning restore 0649
     internal sealed class SourceEnvironments : IDisposable
     {
         internal readonly Shader Uber,Opaque,Final,Bloom,Temporal,LutBuilder,Shaft;
@@ -42,6 +43,7 @@ namespace Gfl2.Destroyer.Rendering
         internal IEnvironmentInput WorldReader=new EftEnvironmentReader();
         internal SourceEnvironment Preview {get{return scenes[Schedule.preview];}}
         internal EnvironmentMixer NewMixer(){return new EnvironmentMixer(ids,Schedule);}
+
 
         internal SourceEnvironments(string folder)
         {

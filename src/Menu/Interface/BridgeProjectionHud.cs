@@ -48,7 +48,9 @@ namespace Gfl2.MainMenu
             BridgeInput.Release(this);
             ResetTableChoice();
             HideMenuLight();
-
+            // A page change suspends the stage as well. No release frames can
+            // advance there. Do not resume an old hover on re-opening the HUD.
+            // Pure view and ordinary mouse exits keep their animated release.
             if(_stage)_stage.ResetSelection();
             if(_holoGroup){
                 _holoGroup.alpha=0f;_holoGroup.interactable=false;_holoGroup.blocksRaycasts=false;

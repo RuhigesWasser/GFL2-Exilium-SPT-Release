@@ -110,7 +110,8 @@ namespace Gfl2.Destroyer
                     pages[actor] = lines;
                 }
                 if (lines == null || !lines.TryGetValue(path, out var take)) return null;
-
+                // A future replacement under an old filename with a substantially different
+                // duration must not replay an old wink or punchline at the wrong time.
                 return Math.Abs(seconds - take.Duration) <= Math.Max(.060f, take.Duration * .015f) ? take : null;
             }
         }

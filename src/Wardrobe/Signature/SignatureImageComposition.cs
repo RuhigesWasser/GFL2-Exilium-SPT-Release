@@ -4,6 +4,22 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    public sealed partial class DestroyerAppearance
+    {
+        private bool displayImageRegistered;
+
+        // Some post-processing paths draw the native lens via an explicit
+        // command even if the normal Renderer is disabled. This is separate
+        // from production of the native scene texture. Leave all the native
+        // post-processing steps in place, including mode-specific effects.
+        private void EnsureDisplayImagePass()
+        {
+            // SSAAPropagator was removed in EFT 1.3.5.1 (Unity 6 RenderStack).
+            displayImageRegistered = true;
+        }
+
+    }
+
     internal sealed partial class CommanderView
     {
         private Renderer deliveredLayer;
@@ -15,6 +31,9 @@ namespace Gfl2.Destroyer
             if (deliveredFrame==Time.frameCount)
                 return deliveredLayer==r && currentImage && currentImage.IsCreated();
 
+            // PostProcessLayer records FillCommandBuffer before the main
+            // onPreCull handler. Do not use a previous draw or an enabled
+            // background camera. Resolve the current animation state again.
             var a=player.ProceduralWeaponAnimation;
             var view=SelectedView(a);
             if (view==null || !view.Bone || !view.Bone.IsChildOf(tree) ||

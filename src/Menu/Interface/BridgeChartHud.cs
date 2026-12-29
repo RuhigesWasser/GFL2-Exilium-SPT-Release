@@ -385,7 +385,7 @@ namespace Gfl2.MainMenu
             if(node==null){UpdateClock();return;}
             _siteSymbol.sprite=selection.Landmark.sprite;
             _siteName.text=node.LocalizedName;
-            string badge=ElmoMainMenuApi.TryGetSectorBadge(node.Id);
+            string badge=ExiliumTypography.Clean(ElmoMainMenuApi.TryGetSectorBadge(node.Id));
             _status.text=Lang.Display(node.Locked?"未解锁":!string.IsNullOrEmpty(badge)?badge:
                 node.HasAccessKeyRequirement?"需要通行凭证":!node.PmcAllowed?"PMC 等级受限":node.IsModMap?"扩展区域":"已开放");
             _status.color=node.Locked?Muted:node.HasAccessKeyRequirement||!node.PmcAllowed?Copper:Ice;

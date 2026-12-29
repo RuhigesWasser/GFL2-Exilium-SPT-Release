@@ -114,7 +114,8 @@ namespace Gfl2.Destroyer
                     for (int j=0;j<width;j++)
                     {
                         float value = Mathf.LerpUnclamped(a[j],b[j],u);
-
+                        // Animation curves store display-space colour. Capture 34355
+                        // E1505: (2.419,1.708,3.094) -> (6.984,3.246,12.002).
                         result[j] = track.property == Tint && j < 3 ? Mathf.GammaToLinearSpace(value) : value;
                     }
                     track.material.SetVector(track.property,result);

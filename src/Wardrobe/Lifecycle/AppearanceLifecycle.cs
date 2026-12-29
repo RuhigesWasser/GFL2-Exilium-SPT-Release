@@ -137,7 +137,8 @@ namespace Gfl2.Destroyer
         {
             private static void Prefix(ref Il2CppSystem.Collections.Generic.ICollection<ResourceKey> resources){CustomizationFallback.FilterValidResources(ref resources);}
         }
-
+        // Includes group joins, transit, websocket refreshes, and profiles whose
+        // visual equipment is cloned. Track the instance passed to PlayerBody.Init.
         [HarmonyPatch(typeof(RaidPlayer),nameof(RaidPlayer.UpdateVisualRepresentation))]
         internal static class GroupVisual {
             private static void Prefix(RaidPlayer __instance,PlayerVisualRepresentation __0){
@@ -277,6 +278,16 @@ namespace Gfl2.Destroyer
             // EquipmentSlot overload is inlined into ValidateHoodedDress(GameObject) under IL2CPP.
             private static IEnumerable<MethodBase> TargetMethods(){return typeof(PlayerBody).GetMethods(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic).Where(m=>m.Name=="ValidateHoodedDress"&&m.GetParameters().Length==1&&m.GetParameters()[0].ParameterType==typeof(GameObject));}
             private static void Postfix(PlayerBody __instance){try{DestroyerAppearance.Instance?.NotifyWearChanged(__instance);}catch{}}
+        }
+        // DestroyCurrentModel returns the whole model to EFT's pool and clears the slot references.
+        [HarmonyPatch(typeof(PlayerBody.SlotView), nameof(PlayerBody.SlotView.DestroyCurrentModel))]
+        internal static class SlotViewModelReleasing
+        {
+            private static void Prefix(PlayerBody.SlotView __instance)
+            {
+                try { DestroyerAppearance.Instance?.ReleaseWornGear(__instance); }
+                catch (Exception ex) { Rendering.Plugin.Log?.LogWarning("Wearable release failed: " + ex.GetBaseException().Message); }
+            }
         }
         [HarmonyPatch(typeof(PlayerBody.SlotView),"CreateAndParent")]
         internal static class SlotViewModelAttached

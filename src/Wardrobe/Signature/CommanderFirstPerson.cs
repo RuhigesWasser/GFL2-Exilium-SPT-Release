@@ -38,7 +38,7 @@ namespace Gfl2.Destroyer
         {
             wardrobe?.LateTick();
             var world=Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
-
+            if (world) EnsureDisplayImagePass();
             var camera=CameraManager.Exist ? CameraManager.Instance.Camera : null;
             if (world==null || catalog==null || !camera || wardrobe?.IsOpen==true)
             {
@@ -79,6 +79,7 @@ namespace Gfl2.Destroyer
                 (player.HealthController==null || player.HealthController.IsAlive) &&
                 !ExternalCameraBridge.IsExternalFreecamActive && !ExternalCameraBridge.IsExternalThirdPersonActive;
         }
+
     }
 
     internal sealed partial class CommanderView : IDisposable

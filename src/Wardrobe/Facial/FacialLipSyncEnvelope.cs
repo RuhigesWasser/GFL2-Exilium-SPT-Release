@@ -27,20 +27,37 @@ namespace Gfl2.Destroyer
 
         internal static void ComputeAndCache(string relativeKey, float[] samples, int sampleFrames, int channels, int sampleRate)
         {
-            if (string.IsNullOrEmpty(relativeKey) || samples == null || sampleFrames <= 0 || channels < 1 || sampleRate < 4000)
-                return;
-            string norm = NormalizeKey(relativeKey);
-            if (Envelopes.ContainsKey(norm))
-                return;
-            if (Envelopes.Count >= MaxCachedEntries)
-                Clear();
+            var env = Prepare(relativeKey, samples, sampleFrames, channels, sampleRate, out var spectrum);
+            if (env != null) PublishPrepared(relativeKey, env, spectrum);
+        }
 
-            byte[] env = Analyse(samples, sampleFrames, channels, sampleRate, out var spectrum);
-            if (env != null && env.Length > 0)
-            {
-                Brightness[norm] = spectrum;
-                Envelopes[norm] = env;
-            }
+        // Synchronous view of the clip's own upload buffer. Only the derived
+        // envelope and spectrum are stored. The caller owns its lifetime.
+        internal static void ComputeAndCacheClip(string relativeKey, ReadOnlySpan<float> samples, int sampleFrames, int channels, int sampleRate)
+        {
+            if (string.IsNullOrEmpty(relativeKey) || sampleFrames <= 0 || channels < 1 || sampleRate < 4000) return;
+            if (Envelopes.ContainsKey(NormalizeKey(relativeKey))) return;
+            var env = AnalyseSpan(samples, sampleFrames, channels, sampleRate, out var spectrum);
+            if (env != null) PublishPrepared(relativeKey, env, spectrum);
+        }
+        internal static byte[] Prepare(string relativeKey, float[] samples, int sampleFrames, int channels, int sampleRate,
+            out byte[] spectrum)
+        {
+            spectrum = null;
+            if (string.IsNullOrEmpty(relativeKey) || samples == null || sampleFrames <= 0 || channels < 1 || sampleRate < 4000)
+                return null;
+            if (Envelopes.ContainsKey(NormalizeKey(relativeKey))) return null;
+            return Analyse(samples, sampleFrames, channels, sampleRate, out spectrum);
+        }
+
+        internal static void PublishPrepared(string relativeKey, byte[] env, byte[] spectrum)
+        {
+            if (env == null || env.Length == 0) return;
+            string norm = NormalizeKey(relativeKey);
+            if (Envelopes.ContainsKey(norm)) return;
+            if (Envelopes.Count >= MaxCachedEntries) Clear();
+            Brightness[norm] = spectrum;
+            Envelopes[norm] = env;
         }
 
         internal static byte[] Articulation(string relativeKey)
@@ -59,6 +76,11 @@ namespace Gfl2.Destroyer
             if (samples == null || sampleFrames <= 0 || channels < 1 || sampleRate < 4000)
                 return null;
 
+            return AnalyseSpan(samples, sampleFrames, channels, sampleRate, out spectrum);
+        }
+
+        private static byte[] AnalyseSpan(ReadOnlySpan<float> samples, int sampleFrames, int channels, int sampleRate, out byte[] spectrum)
+        {
             int bucketFrames = Mathf.Max(64, Mathf.RoundToInt(sampleRate / SampleRateHz));
             int bucketCount = Mathf.Clamp((sampleFrames + bucketFrames - 1) / bucketFrames, 1, 2400);
             float[] rawRms = new float[bucketCount];
@@ -147,6 +169,7 @@ namespace Gfl2.Destroyer
                 return Mathf.Clamp01(a * cadence) * tailFade;
             }
 
+            // Synthetic fallback (e.g. F12 audition test or unindexed clip)
             float wave1 = 0.5f + 0.5f * Mathf.Sin(elapsedSec * 14.5f);
             float wave2 = 0.5f + 0.5f * Mathf.Sin(elapsedSec * 6.3f + 1.1f);
             float pause = Mathf.Sin(elapsedSec * 2.1f) > -0.65f ? 1f : 0.15f;

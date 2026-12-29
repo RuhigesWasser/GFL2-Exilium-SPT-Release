@@ -30,7 +30,10 @@ namespace Gfl2.ElmoAudio
                 if(opening!=null&&opening.IsCompleted)opening=null;
                 if(entering!=null&&entering.IsCompleted)entering=null;
                 if(opening!=null||entering!=null)return true;
-
+                // The overlay component is pooled. It can stay enabled (with
+                // both graphics at zero alpha) through overview, dock, menu,
+                // inventory and a subsequent visit. Test the visible cover in
+                // every zone, after both foreground tasks have actually ended.
                 if(!hideoutCover||!hideoutCover.isActiveAndEnabled)return false;
                 var ui=hideoutCover.TryCast<EFT.Hideout.HideoutLoadingScreen>();
                 if(ui!=null)
@@ -50,8 +53,10 @@ namespace Gfl2.ElmoAudio
             bool menu=true;
             // The trader pool and scheduled menu tracks can create or resume
             // their own sources after the last frame's music selection.
-            foreach(var method in new[]{"PlayMenuAudio","PlayNextMenuTrack","PlayScheduledMenuTrack",
-                    "ResumeMenuBackgroundMusic","PlayMusic","PlayMusicPool",
+            // On IL2CPP PlayScheduledMenuTrack and PlayMusic inline their
+            // calls to PlayNextMenuTrack and PlayCrossfadeSound respectively.
+            foreach(var method in new[]{"PlayMenuAudio","PlayNextMenuTrack","PlayCrossfadeSound",
+                    "ResumeMenuBackgroundMusic","PlayMusicPool",
                     "RestartMenuTrackIfPlaying","AudioEngineResetHandler"})
                 menu &= Hook(AccessTools.Method(typeof(GUISounds),method),nameof(HoldStockMusic),nameof(HoldStockMusic));
             bool boot=true; // Read PreloaderUI.Instance._loader directly (SetLoaderStatus shares native body with MessagesContainer in IL2CPP).

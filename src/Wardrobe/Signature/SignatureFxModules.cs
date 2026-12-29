@@ -37,7 +37,8 @@ namespace Gfl2.Destroyer
             main.startRotationZ = Curve(init["startRotation"]);
             main.flipRotation = F(init,"randomizeRotationDirection");
             main.gravityModifier = Curve(init["gravityModifier"]);
-            main.startColor = GradientRange(init["startColor"]);
+            var startColor = GradientRange(init["startColor"]);
+            main.startColor = startColor;
             main.maxParticles = Mathf.Clamp(I(init,"maxNumParticles",128),1,2048);
             main.simulationSpeed = Mathf.Max(0f,F(p,"simulationSpeed",1));
             main.simulationSpace = I(p,"moveWithTransform") == 1 ? ParticleSystemSimulationSpace.World : ParticleSystemSimulationSpace.Local;
@@ -93,7 +94,7 @@ namespace Gfl2.Destroyer
 
             data = p["ColorModule"];
             if (Enabled(data))
-                WardrobeParticleCompat.ConfigureColorOverLifetime(ps, true, GradientRange(data["gradient"]));
+                WardrobeParticleCompat.ConfigureColorOverLifetime(ps, startColor, GradientRange(data["gradient"]));
 
             data = p["SizeModule"];
             if (Enabled(data))

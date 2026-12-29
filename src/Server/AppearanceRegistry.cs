@@ -53,7 +53,10 @@ namespace Gfl2.CharacterAppearance.Server
                 return JsonSerializer.Serialize(new{protocol=1,error="invalid model identifier",players=Array.Empty<Selection>()});
             if(scavModel.Length>96||scavModel.Any(c=>!(char.IsAsciiLetterOrDigit(c)||c=='.'||c=='-'||c=='_')))
                 return JsonSerializer.Serialize(new{protocol=1,error="invalid scav model identifier",players=Array.Empty<Selection>()});
-
+            // The authenticated session owns its selection. No client-supplied
+            // profile or equipment identifier can replace another player's entry.
+            // MCS patches GetProfile to return the escort while its warehouse is
+            // open. Publish only for the real account, even during that switch.
             if(!saves.ProfileExists(session))return JsonSerializer.Serialize(new{protocol=1,error="profile not ready",players=Array.Empty<Selection>()});
             var actual=saves.GetProfile(session);
             if(actual?.CharacterData?.PmcData?.Id?.ToString()!=session.ToString())

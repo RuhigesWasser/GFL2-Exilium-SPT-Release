@@ -139,6 +139,7 @@ namespace Gfl2.MainMenu
                 DropProjectionTexture(ref _receiverMask);
                 _receiverMask = ProjectionTarget("GarmentCoverage", w, h);
                 _projectionReceive.SetTexture(BaseMapId, _casterMask);
+
             }
             if (!_casterMask.IsCreated() && !_casterMask.Create()) return;
             if (!_receiverMask.IsCreated() && !_receiverMask.Create()) return;

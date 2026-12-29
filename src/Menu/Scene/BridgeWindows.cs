@@ -37,6 +37,50 @@ namespace Gfl2.MainMenu
             new WindowShaft(8, -.946918f, 2.973675f, 1.104737f, 114,80,51,67,3027)
         };
 
+        // The 5.0 client can expose the sheet module while stripping both tile
+        // setters. Keep one complete cell per volume without changing the atlas
+        // shared with other materials. The stage owns and disposes _textures.
+        private Texture WindowFleckFrame(Texture atlas, bool window)
+        {
+            string name = atlas.name;
+            if (name.EndsWith("#window", StringComparison.Ordinal) ||
+                name.EndsWith("#aisle", StringComparison.Ordinal)) return atlas;
+            string key = name + (window ? "#window" : "#aisle");
+            if (_textures.TryGetValue(key, out var frame) && frame) return frame;
+            if (!_textures.TryGetValue(name, out var source) || !source ||
+                source.format != TextureFormat.BC7 ||
+                (SystemInfo.copyTextureSupport & UnityEngine.Rendering.CopyTextureSupport.Basic) == 0)
+                return _softParticleTex;
+
+            try
+            {
+                // CopyTexture takes full-resolution coordinates, even when Unity
+                // loaded a lower mip. The non-mipped destination uses GPU pixels.
+                int width = source.width / 2, height = source.height / 2;
+                int limit = source.activeMipmapLimit;
+                int w = width >> limit, h = height >> limit;
+                if (w < 4 || h < 4 || ((w | h) & 3) != 0 ||
+                    (w << limit) * 2 != source.width || (h << limit) * 2 != source.height)
+                    return _softParticleTex;
+                frame = new Texture2D(w, h, source.format, false, !source.isDataSRGB)
+                {
+                    name = key,
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Bilinear
+                };
+                frame.Apply(false, true);
+                Graphics.CopyTexture(source, 0, 0, window ? 0 : width, height, width, height, frame, 0, 0, 0, 0);
+                _textures[key] = frame;
+                return frame;
+            }
+            catch (Exception ex)
+            {
+                if (frame) Destroy(frame);
+                _log?.LogWarning($"[Bridge] Using soft particle fallback for {key}: {ex.Message}");
+                return _softParticleTex;
+            }
+        }
+
         private int CalibrateWindowParticles(bool cardsForDock)
         {
             if (!_shaders.TryGetValue("ElmoLounge/BridgeDust", out var shader) || shader == null || !shader.isSupported)
@@ -57,6 +101,8 @@ namespace Gfl2.MainMenu
                 // The front window and the companion volume behind the camera share texture names.
                 bool window = StageRoot.transform.InverseTransformPoint(ps.transform.position).x < -2.5f;
                 ps.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+                if (fleck && !Il2CppParticleCompat.SupportsTextureGrid)
+                    tex = WindowFleckFrame(tex, window);
                 // The two near emitters in the original wide shot lie above
                 // and behind the 28-degree E frustum. Keep their sprite sets
                 // and animation, moving the local volumes to the two aisles.
@@ -75,9 +121,9 @@ namespace Gfl2.MainMenu
                                        : new ParticleSystem.MinMaxCurve(.105f, .64f);
                 if (!window && cardsForDock)
                     main.startSize=fleck?new ParticleSystem.MinMaxCurve(.032f,.14f):new ParticleSystem.MinMaxCurve(.086f,.34f);
-                main.startColor = fleck ? new ParticleSystem.MinMaxGradient(
-                    new Color32(31,23,15,60), new Color32(45,34,22,177)) :
-                    new ParticleSystem.MinMaxGradient(new Color32(32,25,24,8), new Color32(47,33,34,29));
+                Color minColor = fleck ? new Color32(31,23,15,60) : new Color32(32,25,24,8);
+                Color maxColor = fleck ? new Color32(45,34,22,177) : new Color32(47,33,34,29);
+                Il2CppParticleCompat.SetStartColorRange(ps, minColor, maxColor);
                 // Five separate captures: 258–305 main specks, 84–101 secondary specks,
                 // and 7–17 soft flecks. The original conversion capped both types at 72.
                 main.maxParticles = fleck ? (window ? 316 : 107) : 18;
@@ -226,6 +272,8 @@ namespace Gfl2.MainMenu
                 var sky = _skyDomeRenderer.sharedMaterial;
                 if (sky.shader != null && sky.shader.name == "ElmoLounge/Gfl2Skybox")
                 {
+                    // The legacy dome uses gamma-space tints and a 2x multiplier. Compensate its
+                    // convention against the measured 4.594794x radiance and the two fog limits.
                     sky.SetVector(BaseColorId,new Vector4(.9002f,.9098f,.8431f,1f));
                     sky.SetVector(AoeSelectColorId,new Vector4(1f,.9978f,.8868f,1f));
                     sky.SetVector(FinalTintId,new Vector4(266f*Mathf.Deg2Rad,-.22f,.36f,2.297397f));

@@ -6,6 +6,8 @@ namespace Gfl2.Destroyer
     // Never use the raid's internal resolution or an inventory tab as a quality setting.
     internal static class PortraitSampling
     {
+        // 2160 is the default value already written by the previous client.
+        // Other configured edges still cap the longest dimension, including manual low presets.
         internal const int Automatic = 2160;
 
         internal static Vector2Int Size(float width, float height, float uvWidth, float uvHeight,

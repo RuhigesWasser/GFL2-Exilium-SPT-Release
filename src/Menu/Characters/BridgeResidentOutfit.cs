@@ -1,3 +1,4 @@
+#pragma warning disable 0649
 using System;
 using System.IO;
 using System.Collections.Generic;
@@ -20,7 +21,7 @@ namespace Gfl2.MainMenu
             private readonly HashSet<string> _stowed=new HashSet<string>(StringComparer.Ordinal);
             internal readonly int[] Protected;
             internal bool Stowed(string joint)=>_stowed.Contains(joint);
-            internal ResidentOutfit(Transform[] joints,FaceTrack track,string directory)
+            internal ResidentOutfit(Transform[] joints,FaceTrack track,string directory,ICollection<string> props)
             {
                 string file=Path.Combine(directory,"resident-equipment.json");
                 Rule rule=null;
@@ -38,6 +39,9 @@ namespace Gfl2.MainMenu
                 var keep=new HashSet<Transform>();
                 for(int i=0;i<joints.Length;i++){
                     Transform joint=joints[i];string name=info.joints[i];
+                    // Keep the native key only for a prop that actually loaded.
+                    // This does not change the dominant arm or its grip.
+                    if(props!=null&&props.Contains(name))continue;
                     var s=joint.localScale;
                     var p=joint.localPosition;
                     // Some costumes shrink firearm roots and others park

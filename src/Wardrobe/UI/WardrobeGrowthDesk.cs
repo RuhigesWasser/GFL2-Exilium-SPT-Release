@@ -80,7 +80,7 @@ namespace Gfl2.Destroyer
         private void OpenGrowthDesk(string slot,int seat,WardrobeChoice choice)
         {
             PlayUiSfx(ElmoSfx.PickerTick,.55f);
-            EnqueueSystemToast("人形养成","暂未实装","Demo 版暂未开放独立养成与职业技能","muted");
+            EnqueueSystemToast("全队等级","请在整备室切换全队等级","素体、职业与专武同步切换","muted");
             return;
         }
         private void ReleaseGrowthDesk()
@@ -345,6 +345,7 @@ namespace Gfl2.Destroyer
             }catch(Exception){}
             return tier>=3?1f:tier==2 ? .75f:.50f;
         }
+
 
         private void DrawCostPanel(RectTransform parent)
         {

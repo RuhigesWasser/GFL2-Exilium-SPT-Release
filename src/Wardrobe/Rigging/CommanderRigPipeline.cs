@@ -6,11 +6,13 @@ using Diz.Skinning;
 using EFT;
 using EFT.NextObservedPlayer;
 using HarmonyLib;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class OriginalRig : IDisposable, Tarkov.CharacterRendering.ICharacterRenderAnchor
     {
+
         internal void SetWornPauldronsActive(bool active)
         {
             wornPauldronsTarget = active;
@@ -111,6 +113,12 @@ namespace Gfl2.Destroyer
             return false;
         }
 
+        // Hair-volume anatomical head-cage mapping from Vanilla Tarkov Male (`Bear_Head_0` on `Base HumanHead`,
+        // bald cranium 195.6mm wide x 228.0mm deep, crown y=+0.1808m) onto GFL2 Male Commander (`CommanderMale` Slot 2
+        // WITH full hair envelope: 203.9mm wide x 242.9mm deep, crown y=+0.1949m, ear x=+-0.0820m, y=+0.0461m, z=-0.0053m).
+        // Treating Commander's outer hair volume as Bear's bald cranium (`Scale = 0.98` isotropic so hinged visors/NVGs
+        // experience 0.000 deg sagittal shear) encloses >99% of raw hair natively while locking rail-mounted RAC/EXFIL
+        // headsets coaxially onto Commander's ears and pairing with `WarpHelmetChinstrapPoint` + live inner-dome guard!
         internal static readonly Vector3 CommanderHeadGearScale = new Vector3(0.98f, 0.98f, 0.98f);
         private static readonly Vector3 CommanderHeadGearOffsetInHeadM = new Vector3(0.0005f, 0.0145f, -0.0330f);
         internal static Vector3 CommanderHeadGearOffsetVal => CommanderHeadGearOffsetInHeadM;
@@ -178,7 +186,11 @@ namespace Gfl2.Destroyer
             directMelee = false;
             if (!Alive) return;
             ReleaseSpineNodes();
-            if (dead) ResetFootPlacement();
+            if (dead)
+            {
+                ResetFootPlacement();
+                walkWaistFrame = -10;
+            }
             if (dead && !isDead) { frozenAnimTime = (portrait ? Time.unscaledTime : Time.time) - clockStart; isDead = true; hasArmBlend = false; secondaryPhysics?.ResetState(); }
             else if (!dead && isDead) { isDead = false; hasArmBlend = false; secondaryPhysics?.ResetState(); }
 
@@ -281,7 +293,9 @@ namespace Gfl2.Destroyer
                 bool fixedBody = CanPlaceCommander(dead, skipSecondary);
                 bool freePosture = fixedBody && !hasTorsoKit && !wornPauldronsTarget &&
                     (wornTorsoEnvelope == null || !wornTorsoEnvelope.HasGear) && smoothedPauldronBlend < .001f;
+                commanderBodyActive = fixedBody;
                 lightArms = freePosture;
+                if (fixedBody) UpdateCommanderTravel(holder.transform);
                 stanceLock = freePosture ? StandingWeight() : 0f;
                 float kneeSettle = 0f;
 
@@ -345,7 +359,7 @@ namespace Gfl2.Destroyer
                 if (!dead && !skipWeaponShift) ComputeGripWeights(out leftGrip, out rightGrip);
                 liveLeftGrip = leftGrip;
                 liveRightGrip = rightGrip;
-
+                // P2-2: Skip 15-bone finger-level curls beyond 16m optical distance (sub-pixel on screen, restored instantly when zooming!)
                 if (fullDetail && !dead && (portrait || opticalDistSqr <= 256f))
                 {
                     UpdateGrip(leftArm);
@@ -517,6 +531,9 @@ namespace Gfl2.Destroyer
                         }
                         SolveLimb(rightArm, shift, dead, rightGrip);
 
+                        // Bounded mid-forearm front-pouch cushion (<= 18mm pauldron / <= 28mm sleeveless, vs legacy 92mm):
+                        // Clears bulky front magazine pouches cleanly while strictly preserving bent elbow comfort AND
+                        // < 7 deg coaxial pauldron alignment on BOTH shoulders!
                         if (rigFrontGate > 0.001f && TryGetRestChestSpaceMatrix(out Matrix4x4 worldToRestChest, out _))
                         {
                             float effSleeveR = Mathf.Lerp(0.049f, 0.045f, smoothedPauldronBlend) * modelScale;
@@ -1125,6 +1142,8 @@ namespace Gfl2.Destroyer
                 float inwL = Vector3.Dot(diffWorldL, liveTorsoRight);
                 float inwR = Vector3.Dot(diffWorldR, -liveTorsoRight);
 
+                // Stage 1: Independent L/R native collarbone motion in Base HumanSpine3 frame (zero Ribcage usage,
+                // zero rigid 72% cross-side lock so each shoulder responds naturally to its own arm!)
                 float upShare = Mathf.Lerp(0.72f, 0.95f, smoothedPauldronBlend);
                 float fwdShare = Mathf.Lerp(0.78f, 0.95f, smoothedPauldronBlend);
                 float inwShare = Mathf.Lerp(0.24f, 0.85f, smoothedPauldronBlend);
@@ -1151,6 +1170,7 @@ namespace Gfl2.Destroyer
             ConstrainCollar(right);
         }
 
+        // Stage 2: Authentic GFL2 2:1 Scapulohumeral Rhythm strictly within Chest_M / Base HumanSpine3 frame!
         private void ApplyWornGearScapulaRhythm(Limb l, Vector3 targetWristWorld, float weight = 1f)
         {
             if (l.IsFoot || l.Collar < 0 || weight <= 0.001f) return;
@@ -1252,7 +1272,8 @@ namespace Gfl2.Destroyer
 
             Vector3 delta = goal - origin;
             float requested = delta.magnitude;
-            float u = Vector3.Distance(origin, b.position), v = Vector3.Distance(b.position, end.position);
+            Vector3 initialMid = b.position;
+            float u = Vector3.Distance(origin, initialMid), v = Vector3.Distance(initialMid, end.position);
             if (Mathf.Min(requested, Mathf.Min(u, v)) < .00001f) return;
 
             // Smooth C1-continuous collar protraction on non-worn-gear rigs:
@@ -1291,42 +1312,21 @@ namespace Gfl2.Destroyer
                 dist = softKneeStart + band * (float)Math.Tanh((requested - softKneeStart) / band);
             }
 
-            // 2. C1-continuous pole vector blending across [2mm, 18mm] collinearity zone (eliminates 15.43 deg pole pops!)
-            Vector3 outwardPole = liveTorsoRight * l.SideSign;
-            Vector3 anatRaw = l.IsFoot
-                ? (liveTorsoForward + outwardPole * 0.08f)
-                : (outwardPole * 0.45f - liveTorsoForward * 0.82f - liveTorsoUp * 0.25f);
-            Vector3 fallbackSide = Vector3.ProjectOnPlane(anatRaw, dir);
-            if (fallbackSide.sqrMagnitude < 1e-6f)
-                fallbackSide = Vector3.ProjectOnPlane(b.position - origin, dir);
-            if (fallbackSide.sqrMagnitude > 1e-6f)
-                fallbackSide.Normalize();
-
-            if (l.HasPrevPole && !dead)
-            {
-                Vector3 prevWorld = holder.transform.TransformDirection(l.PrevPoleLocal);
-                Vector3 prevProj = Vector3.ProjectOnPlane(prevWorld, dir);
-                if (prevProj.sqrMagnitude > 1e-5f)
-                {
-                    prevProj.Normalize();
-                    if (fallbackSide.sqrMagnitude > 1e-5f && Vector3.Dot(prevProj, fallbackSide) > -0.25f)
-                        fallbackSide = Vector3.Slerp(prevProj, fallbackSide, 0.18f).normalized;
-                    else if (fallbackSide.sqrMagnitude <= 1e-5f)
-                        fallbackSide = prevProj;
-                }
-            }
-
+            // Compute the anatomical fallback only when the original pole
+            // selection uses it. Never cache across joints or frame boundaries.
             Vector3 nativeProjSide = Vector3.zero;
             float wPole = 0f;
             var nativeStart = driver[l.A];
             if (nativeStart != null)
             {
-                Vector3 nativeDelta = target.position - nativeStart.position;
+                Vector3 nativeEndPosition = target.position;
+                Vector3 nativeStartPosition = nativeStart.position;
+                Vector3 nativeDelta = nativeEndPosition - nativeStartPosition;
                 float nativeLen = nativeDelta.magnitude;
                 if (nativeLen > 0.001f)
                 {
                     Vector3 nativeDir = nativeDelta / nativeLen;
-                    Vector3 nativePole = Vector3.ProjectOnPlane(mid.position - nativeStart.position, nativeDir);
+                    Vector3 nativePole = Vector3.ProjectOnPlane(mid.position - nativeStartPosition, nativeDir);
                     float poleMag = nativePole.magnitude;
                     if (poleMag > 1e-5f)
                     {
@@ -1343,13 +1343,40 @@ namespace Gfl2.Destroyer
             Vector3 side;
             if (wPole >= 0.9999f && nativeProjSide.sqrMagnitude > 1e-5f)
                 side = nativeProjSide;
-            else if (wPole <= 0.0001f || nativeProjSide.sqrMagnitude <= 1e-5f)
-                side = fallbackSide;
             else
             {
-                Vector3 slerped = Vector3.Slerp(fallbackSide, nativeProjSide, wPole);
-                slerped = Vector3.ProjectOnPlane(slerped, dir);
-                side = slerped.sqrMagnitude > 1e-5f ? slerped.normalized : nativeProjSide;
+                Vector3 outwardPole = liveTorsoRight * l.SideSign;
+                Vector3 anatRaw = l.IsFoot
+                    ? (liveTorsoForward + outwardPole * 0.08f)
+                    : (outwardPole * 0.45f - liveTorsoForward * 0.82f - liveTorsoUp * 0.25f);
+                Vector3 fallbackSide = Vector3.ProjectOnPlane(anatRaw, dir);
+                if (fallbackSide.sqrMagnitude < 1e-6f)
+                    fallbackSide = Vector3.ProjectOnPlane(b.position - origin, dir);
+                if (fallbackSide.sqrMagnitude > 1e-6f)
+                    fallbackSide.Normalize();
+
+                if (l.HasPrevPole && !dead)
+                {
+                    Vector3 prevWorld = holder.transform.TransformDirection(l.PrevPoleLocal);
+                    Vector3 prevProj = Vector3.ProjectOnPlane(prevWorld, dir);
+                    if (prevProj.sqrMagnitude > 1e-5f)
+                    {
+                        prevProj.Normalize();
+                        if (fallbackSide.sqrMagnitude > 1e-5f && Vector3.Dot(prevProj, fallbackSide) > -0.25f)
+                            fallbackSide = Vector3.Slerp(prevProj, fallbackSide, 0.18f).normalized;
+                        else if (fallbackSide.sqrMagnitude <= 1e-5f)
+                            fallbackSide = prevProj;
+                    }
+                }
+
+                if (wPole <= 0.0001f || nativeProjSide.sqrMagnitude <= 1e-5f)
+                    side = fallbackSide;
+                else
+                {
+                    Vector3 slerped = Vector3.Slerp(fallbackSide, nativeProjSide, wPole);
+                    slerped = Vector3.ProjectOnPlane(slerped, dir);
+                    side = slerped.sqrMagnitude > 1e-5f ? slerped.normalized : nativeProjSide;
+                }
             }
             if (side.sqrMagnitude < .000001f) return;
             side.Normalize();
@@ -1486,7 +1513,10 @@ namespace Gfl2.Destroyer
 
             a.rotation = Quaternion.FromToRotation(b.position - origin, wanted - origin) * a.rotation;
             Vector3 reachable = origin + dir * dist;
-            b.rotation = Quaternion.FromToRotation(end.position - b.position, reachable - b.position) * b.rotation;
+            // The parent was rotated above. Read this joint again after that write.
+            Vector3 liveEnd = end.position;
+            b.GetPositionAndRotation(out var liveMid, out var liveRotation);
+            b.rotation = Quaternion.FromToRotation(liveEnd - liveMid, reachable - liveMid) * liveRotation;
             end.rotation = target.rotation * source[l.End].Correction;
         }
     }

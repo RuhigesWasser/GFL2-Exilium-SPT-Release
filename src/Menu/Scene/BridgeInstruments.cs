@@ -7,6 +7,9 @@ using TMPro;
 
 namespace Gfl2.MainMenu
 {
+    // The same master defines the portrait, socket, hover seam and hit test.
+    // Extend both left runs to meet their horizontal edges directly.
+    // Sample at the original scale so the eyes keep their position.
     internal sealed class BridgeWatchPortrait : RawImage
     {
         public BridgeWatchPortrait(IntPtr ptr) : base(ptr) { }

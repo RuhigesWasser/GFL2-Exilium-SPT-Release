@@ -169,7 +169,7 @@ namespace Gfl2.Destroyer
                 {
                     var joint=proxy[primary.AllHandFingers[i]];
                     state.SavedRight[i]=joint.localRotation;
-                    joint.localRotation=Quaternion.Slerp(joint.localRotation,state.Guide.Fingers[i],mainWeight);
+                    joint.localRotation=Quaternion.Slerp(state.SavedRight[i],state.Guide.Fingers[i],mainWeight);
                 }
             }
             state.LeftSaved=false;
@@ -196,8 +196,7 @@ namespace Gfl2.Destroyer
             {
                 if (hand.CupBone>=0)
                 {
-                    state.Cup=proxy[hand.CupBone].localRotation;
-                    state.CupPosition=proxy[hand.CupBone].localPosition;
+                    proxy[hand.CupBone].GetLocalPositionAndRotation(out state.CupPosition, out state.Cup);
                 }
                 // The free arm needs the same clearance if the remote host
                 // temporarily exposes only an anchor. It has no item contact.
@@ -205,6 +204,8 @@ namespace Gfl2.Destroyer
             }
             else
             {
+                // Preserve the original hand shape through temporary releases.
+                // A new costume or host allocates a new frame and samples again.
                 var native=drv.rotation*source[hand.End].Correction;
                 if (state.PistolPair && hand.GripFirst?.Length>=3)
                 {
@@ -392,7 +393,8 @@ namespace Gfl2.Destroyer
             // Keep both authored EFT hand animations for a matching compact host.
             // The cosmetic follows the palm, with no second pose solve.
             // A PMC can wear any actor. Never import that actor's unrelated weapon pose.
-            if (!nativeCompact && !portraitCommander) costume.SampleHands(armFrame,defaultModel);
+            if (!nativeCompact && !portraitCommander && !string.IsNullOrEmpty(defaultModel))
+                costume.SampleHands(armFrame,defaultModel);
             float h=top ? Mathf.Clamp(sight.y-.105f,-.09f,-.035f) : -.07f;
             if (Type==1)
             {
@@ -514,8 +516,9 @@ namespace Gfl2.Destroyer
             poseReference=primaryWeight>.001f ? costume.DollWrist :
                 motionFrame && !nativeCompact ? motionFrame : anchor;
             var inverse=Quaternion.Inverse(poseReference.rotation);
-            referenceOffset=inverse*(Root.transform.position-poseReference.position);
-            referenceRotation=inverse*Root.transform.rotation;
+            Root.transform.GetPositionAndRotation(out var rootPosition, out var rootRotation);
+            referenceOffset=inverse*(rootPosition-poseReference.position);
+            referenceRotation=inverse*rootRotation;
             framePose=true;
         }
 

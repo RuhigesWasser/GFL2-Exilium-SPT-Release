@@ -302,33 +302,31 @@ namespace Gfl2.Destroyer
             return null;
         }
 
-        private static void CaptureStartColor(ParticleSystem ps, ColEntry entry)
+        // Use the authored value passed to the setter. On SPT 5.0 the interop getter
+        // wraps native gradient pointers as IL2CPP objects. Evaluating those wrappers
+        // can crash UnityPlayer before a managed exception can be raised.
+        private static void CaptureStartColor(ParticleSystem.MinMaxGradient startColor, ColEntry entry)
         {
             entry.BaseMin = entry.BaseMax = Color.white;
             entry.TwoColors = false;
             entry.BaseGradLut = null;
-            try
+            if (startColor == null) return;
+            switch (startColor.mode)
             {
-                var sc = ps.main.startColor;
-                if (sc == null) return;
-                switch (sc.mode)
-                {
-                    case ParticleSystemGradientMode.Color:
-                        entry.BaseMin = entry.BaseMax = sc.color;
-                        break;
-                    case ParticleSystemGradientMode.TwoColors:
-                        entry.BaseMin = sc.colorMin;
-                        entry.BaseMax = sc.colorMax;
-                        entry.TwoColors = true;
-                        break;
-                    case ParticleSystemGradientMode.Gradient:
-                    case ParticleSystemGradientMode.RandomColor:
-                    case ParticleSystemGradientMode.TwoGradients:
-                        entry.BaseGradLut = BakeLut(sc, out _);
-                        break;
-                }
+                case ParticleSystemGradientMode.Color:
+                    entry.BaseMin = entry.BaseMax = startColor.color;
+                    break;
+                case ParticleSystemGradientMode.TwoColors:
+                    entry.BaseMin = startColor.colorMin;
+                    entry.BaseMax = startColor.colorMax;
+                    entry.TwoColors = true;
+                    break;
+                case ParticleSystemGradientMode.Gradient:
+                case ParticleSystemGradientMode.RandomColor:
+                case ParticleSystemGradientMode.TwoGradients:
+                    entry.BaseGradLut = BakeLut(startColor, out _);
+                    break;
             }
-            catch { }
         }
 
         private static float SeedHash01(uint seed)
@@ -496,12 +494,13 @@ namespace Gfl2.Destroyer
             }
         }
 
-        internal static void ConfigureColorOverLifetime(ParticleSystem ps, bool enabled, ParticleSystem.MinMaxGradient gradient)
+        internal static void ConfigureColorOverLifetime(ParticleSystem ps,
+            ParticleSystem.MinMaxGradient startColor, ParticleSystem.MinMaxGradient gradient)
         {
             if (!ps) return;
             EnsureProbed();
             IntPtr p = ps.Pointer;
-            if (!enabled || gradient == null)
+            if (gradient == null)
             {
                 _colEnabled?.Invoke(ref p, false);
                 return;
@@ -527,7 +526,7 @@ namespace Gfl2.Destroyer
             entry.Lut = lut;
             entry.LutMax = lutMax;
             entry.ColMode = gradient.mode;
-            CaptureStartColor(ps, entry);
+            CaptureStartColor(startColor, entry);
             if (_preCullCb == null)
             {
                 _preCullCb = (Camera.CameraCallback)OnPreCull;

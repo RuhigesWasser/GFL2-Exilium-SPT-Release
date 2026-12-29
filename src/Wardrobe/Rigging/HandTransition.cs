@@ -167,8 +167,21 @@ namespace Gfl2.Destroyer
                 float travel=free?.36f:.110f+speed*.18f;
                 if(drawing && settling)
                 {
-                    rate=Mathf.Max(rate,330f+approach*390f);
-                    travel=Mathf.Max(travel,.34f+approach*.45f);
+                    // A rising wrist already contributes the full native swing.
+                    // A free cradle must not add that swing once more to the
+                    // thumb in wrist space as a measured wall becomes ready.
+                    var surface=targets[side];
+                    if(first==Digits && activeArt==null && !surface.Column && !surface.Overhand &&
+                       !surface.OffsetLoop && !surface.Paired && foreEnds.Contains(SelectedSurface(0)))
+                    {
+                        rate=210f;
+                        travel=.125f;
+                    }
+                    else
+                    {
+                        rate=Mathf.Max(rate,330f+approach*390f);
+                        travel=Mathf.Max(travel,.34f+approach*.45f);
+                    }
                 }
                 if(visualTurn>.001f)part=Mathf.Min(part,(sourceTurn+dt*rate)/visualTurn);
                 if(visualTravel>.00000001f)

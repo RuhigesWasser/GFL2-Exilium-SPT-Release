@@ -39,7 +39,8 @@ namespace Gfl2.Destroyer
                 int n = motion.ShapeCount;
                 neutral = new float[n]; target = new float[n]; smoothed = new float[n];
                 final = new float[n]; native = new float[n];
-
+                // Time zero excludes the legacy periodic blink. Do not carry barracks
+                // presentation weights from an inspection camera into a live raid.
                 motion.SampleBaseFaceWeights(false, 0f, 0f, 0f, neutral);
                 protectedEyes = !bank.Blink &&
                     Math.Min(Read(neutral, FacialSlot.EyeCloseDownL), Read(neutral, FacialSlot.EyeCloseDownR)) > 68f;

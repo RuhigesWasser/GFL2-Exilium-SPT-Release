@@ -557,6 +557,14 @@ namespace Gfl2.Destroyer
             float rx = count >= 13 ? 302f : count >= 11 ? 278f : count >= 9 ? 250f : 220f;
             float halfWidth = ExiliumLanguage.Active ? 79f : 68f;
             float ry = count >= 13 ? 198f : count >= 11 ? 182f : count >= 9 ? 162f : 135f;
+            if (ExiliumLanguage.Active && count >= 11)
+            {
+                // The top button and its neighbours need a full label width between centres.
+                float step = Mathf.Sin(2f * Mathf.PI / count);
+                float margin = Mathf.Max(0f, Screen.width * 0.5f - 4f);
+                halfWidth = Mathf.Min(halfWidth, Mathf.Max(0f, (margin * step - 4f) / (2f + step)));
+                rx = Mathf.Min(margin - halfWidth, (2f * halfWidth + 4f) / step);
+            }
             for (int i = 0; i < count; i++)
             {
                 float angle = i * 2f * Mathf.PI / count;
@@ -590,7 +598,19 @@ namespace Gfl2.Destroyer
             if (mainPlayer == null) return;
             if (gesture != EInteraction.None)
             {
-                try { mainPlayer.HandsController?.ShowGesture(gesture); } catch { }
+                // Player routes through MovementContext and the first-person gesture
+                // observer. Driving the item animator alone can leave the left hand
+                // raised. A busy hand should suppress only the visual acknowledgement.
+                try
+                {
+                    var hands = mainPlayer.HandsController;
+                    var movement = mainPlayer.MovementContext;
+                    if (hands != null && movement != null && hands.FirearmsAnimator != null &&
+                        !hands.IsAiming && !hands.IsAimingButtonPressing && !hands.IsInInteraction() &&
+                        movement.PlayerAnimator?.AnimatedInteractions?.IsInteractionPlaying == false)
+                        mainPlayer.ShowGesture(gesture);
+                }
+                catch { }
             }
             if (silent)
             {
@@ -946,6 +966,7 @@ namespace Gfl2.Destroyer
             kind == EchelonWheelActionKind.SweepAtPoint || kind == EchelonWheelActionKind.SniperOverwatch ||
             kind == EchelonWheelActionKind.SniperPriorityZone || kind == EchelonWheelActionKind.FocusOrSuppress ||
             kind == EchelonWheelActionKind.BreachOrGrenade || kind == EchelonWheelActionKind.SmokeCover;
+
 
         private static bool TryOrderPoint(Player player, EchelonWheelActionKind kind, out Vector3 point, out float distance)
         {

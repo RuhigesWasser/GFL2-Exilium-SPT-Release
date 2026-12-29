@@ -158,6 +158,12 @@ namespace Gfl2.Destroyer
             if (scratch == null) scratch = new Mesh { name = "Wardrobe overview framing" };
             renderer.BakeMesh(scratch);
             var vertices = scratch.vertices;
+            // Parked accessories can be far outside the visible model (Helen 03).
+            // Cache the world-space limits once per mesh, outside the IL2CPP loop.
+            var bounds = renderer.bounds;
+            bounds.Expand(.2f);
+            var min = bounds.min;
+            var max = bounds.max;
             Matrix4x4 l2w = renderer.transform.localToWorldMatrix;
             var mx = cam.projectionMatrix * cam.worldToCameraMatrix * l2w;
             int step = vertices.Length > 12000 ? 2 : 1;
@@ -168,7 +174,10 @@ namespace Gfl2.Destroyer
                 // Ignore any dangling sub-floor prop ribbons (< -6cm below stage floor) when gating lower soles
                 bool useLower = gateLower && wy >= floorBaseY - 0.06f && wy <= floorBaseY + 0.35f;
                 bool useUpper = gateUpper && wy >= floorBaseY + 1.15f;
-                if (!useUpper && !useLower) continue;
+                if ((!useUpper && !useLower) || wy < min.y || wy > max.y) continue;
+                float wx = l2w.m00 * lv.x + l2w.m01 * lv.y + l2w.m02 * lv.z + l2w.m03;
+                float wz = l2w.m20 * lv.x + l2w.m21 * lv.y + l2w.m22 * lv.z + l2w.m23;
+                if (!(wx >= min.x && wx <= max.x && wz >= min.z && wz <= max.z)) continue;
 
                 Vector4 v = lv;
                 v.w = 1f;
@@ -197,6 +206,7 @@ namespace Gfl2.Destroyer
             if (!extent.Cut) return;
 
             float back = Mathf.Max(0f, (extent.Upper - extent.Lower) / (SpanNdc * extent.Tan));
+            if (!(extent.Nearest + back < cam.farClipPlane)) return;
             float minimum = extent.Upper - TopSafeNdc * back * extent.Tan;
             float maximum = extent.Lower + BottomSafeAbsNdc * back * extent.Tan;
             float up = minimum > maximum ? (minimum + maximum) * .5f : Mathf.Clamp(0f, minimum, maximum);

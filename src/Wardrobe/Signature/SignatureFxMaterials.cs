@@ -61,6 +61,7 @@ namespace Gfl2.Destroyer
             var shader=RefitShader(familyPass+(lightning ? "Arc" : (additive ? "Add" : "Alpha")+(wave ? "Wave" : "")));
             if (shader == null || !shader.isSupported)
             {
+                // Keep old package installs usable while the optional shader bundle is absent.
                 var fallback = Shader.Find(additive ? "Legacy Shaders/Particles/Additive" :
                     "Legacy Shaders/Particles/Alpha Blended") ?? Shader.Find("Sprites/Default");
                 if (!fallback) throw new InvalidOperationException("Missing preview FX shader");
@@ -157,7 +158,8 @@ namespace Gfl2.Destroyer
             else if (fresnel) c = ColorKey("_Fresnel_color1",c);
             else c = ColorKey("_MainColor",c);
             c.a *= Read("_AdditionalAlpha",1);
-
+            // UVAll_Fresnel_Fast uses AdditionalAlpha only. Its legacy Alpha
+            // value is also present on several source materials but never read.
             if (!softFresnel && family.Contains("uvall")) c.a *= Read("_Alpha",1);
             if (legacy && !albedo) c.a = 0;
             float intensity = basic || vertex || scan || simple ? 1 : Read("_Brightness",1);
@@ -248,6 +250,11 @@ namespace Gfl2.Destroyer
             animated.Add(material);
         }
         private void OnEnable() { start = Time.unscaledTime; }
+        internal void ResetClock501()
+        {
+            for (int i=0;i<animated.Count;i++)
+                if (animated[i]) animated[i].SetFloat(ClockId,0);
+        }
         private void LateUpdate()
         {
             float now = Time.unscaledTime - start;

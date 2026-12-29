@@ -28,6 +28,9 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Host caster bias can exceed the gap between an accessory and a sleeve.
+        // Merge unbiased depth into the character tile, never into the scene camera.
+        // The same nearest-surface test handles overlapping world and item depth.
         internal void RecordWorldCosmeticDepth(CommandBuffer commands, Camera camera, int mask)
         {
             var pass=ActiveAppearance;

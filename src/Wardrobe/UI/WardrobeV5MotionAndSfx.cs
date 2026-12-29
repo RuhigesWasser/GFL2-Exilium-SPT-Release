@@ -266,6 +266,7 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // ===================== V5 EXACT @2X TEXTURE & 9-SLICE HELPERS =====================
         private Texture2D V5Texture(string v5Stem)
         {
             if (string.IsNullOrEmpty(v5Stem)) return null;
@@ -474,11 +475,11 @@ namespace Gfl2.Destroyer
         private Text V5Label(Transform parent, string name, string value, float x, float y, float w, float h,
             int size, Color tint, TextAnchor align = TextAnchor.MiddleLeft, bool bold = false, bool tech = false, int minFitDelta = 3)
         {
-            string str = ExiliumLanguage.Display(value) ?? "";
+            string str = ExiliumTypography.Display(value) ?? "";
             float safeH = Mathf.Max(h, size + 8f);
             float safeY = y - (safeH - h) * 0.5f;
             var txt = Box(parent, name, x, safeY, Mathf.Max(4f, w), safeH).gameObject.AddComponent<Text>();
-            txt.font = tech && techFont != null ? techFont : font;
+            txt.font = tech ? WardrobeTypeface.ForLabel(str, techFont, font) : font;
             txt.fontSize = size;
             txt.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
             txt.text = str;
@@ -511,7 +512,7 @@ namespace Gfl2.Destroyer
             txt.font = font;
             txt.fontSize = size;
             txt.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
-            txt.text = ExiliumLanguage.Display(value) ?? "";
+            txt.text = ExiliumTypography.Display(value) ?? "";
             txt.color = tint;
             txt.alignment = TextAnchor.UpperLeft;
             txt.lineSpacing = lineSpacing;

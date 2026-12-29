@@ -62,6 +62,7 @@ namespace Gfl2.Destroyer
         private readonly List<Arm> arms = new List<Arm>(2);
         private readonly List<LegTwist> legs = new List<LegTwist>(2);
         private readonly CorrectiveBinding[] correctives;
+        private readonly bool shareLocalSamples;
         private readonly bool[] drivenCorrectiveMask;
         private readonly float[] distances = new float[MaxNeighbors];
         private readonly int[] nearest = new int[MaxNeighbors];
@@ -241,6 +242,13 @@ namespace Gfl2.Destroyer
                 return cmp != 0 ? cmp : a.Bone.CompareTo(b.Bone);
             });
             correctives = corrList.ToArray();
+            int indirect = 0;
+            for (int i = 0; i < correctives.Length; i++)
+                if (!correctives[i].DirectChild && ++indirect == 2)
+                {
+                    shareLocalSamples = true;
+                    break;
+                }
         }
 
         private int ComputeDepth(int idx)
@@ -297,15 +305,83 @@ namespace Gfl2.Destroyer
             return p < 0 ? source[i].Rest : source[p].Bind * source[i].Rest;
         }
 
-        private Matrix4x4 PoseInRig(int i)
+        // This scratch table lives only inside one corrective sweep. A miss or slot
+        // collision always samples the live local transform. Never retain a native handle.
+        private const int LocalSlots = 32;
+        private struct SampledLocal
         {
-            var result = Matrix4x4.identity;
-            for (; i >= 0; i = source[i].Parent)
+            internal IntPtr Owner;
+            internal Matrix4x4 Value;
+        }
+
+        private static int Slot(IntPtr owner)
+        {
+            long key = owner.ToInt64();
+            return (int)(((key >> 4) ^ (key >> 10)) & (LocalSlots - 1));
+        }
+
+        private static Matrix4x4 ReadCurrent(Transform t)
+        {
+            t.GetLocalPositionAndRotation(out var position, out var rotation);
+            return Matrix4x4.TRS(position, rotation, t.localScale);
+        }
+
+        private Matrix4x4 ReadLocalMatrix(int index, Span<SampledLocal> locals)
+        {
+            var t = bones[index];
+            if (locals.IsEmpty) return ReadCurrent(t);
+            IntPtr owner = t.Pointer;
+            ref var slot = ref locals[Slot(owner)];
+            if (slot.Owner == owner && owner != IntPtr.Zero) return slot.Value;
+            slot.Value = ReadCurrent(t);
+            slot.Owner = owner;
+            return slot.Value;
+        }
+
+        private static void InvalidateLocal(Transform fix, Span<SampledLocal> locals)
+        {
+            if (locals.IsEmpty) return;
+            IntPtr owner = fix.Pointer;
+            ref var slot = ref locals[Slot(owner)];
+            if (slot.Owner == owner) slot.Owner = IntPtr.Zero;
+        }
+
+        private Matrix4x4 RelativeInRig(int a, int b, Span<SampledLocal> locals)
+        {
+            // The two paths overlap above their first common source bone. Read each shared
+            // TRS once for this one correction only. A previous correction may have moved it.
+            int delta = 0;
+            for (int i = a; i >= 0; i = source[i].Parent) delta++;
+            for (int i = b; i >= 0; i = source[i].Parent) delta--;
+            var left = Matrix4x4.identity;
+            var right = Matrix4x4.identity;
+            while (delta > 0)
             {
-                var t = bones[i];
-                result = Matrix4x4.TRS(t.localPosition, t.localRotation, t.localScale) * result;
+                left = ReadLocalMatrix(a, locals) * left;
+                a = source[a].Parent;
+                delta--;
             }
-            return result;
+            while (delta < 0)
+            {
+                right = ReadLocalMatrix(b, locals) * right;
+                b = source[b].Parent;
+                delta++;
+            }
+            while (a >= 0 && a != b)
+            {
+                left = ReadLocalMatrix(a, locals) * left;
+                right = ReadLocalMatrix(b, locals) * right;
+                a = source[a].Parent;
+                b = source[b].Parent;
+            }
+            // Keep both products in leaf-to-root order, even for mirrored/non-uniform scale.
+            for (; a >= 0; a = source[a].Parent)
+            {
+                var common = ReadLocalMatrix(a, locals);
+                left = common * left;
+                right = common * right;
+            }
+            return left.inverse * right;
         }
 
         private static Vector3 Position(Matrix4x4 m) { return m.GetColumn(3); }
@@ -478,6 +554,8 @@ namespace Gfl2.Destroyer
             }
 
             // 3. Topological pose-space corrective, garment & gear volume solver
+            Span<SampledLocal> locals = shareLocalSamples ? stackalloc SampledLocal[LocalSlots] : default;
+            locals.Clear();
             for (int ci = 0; ci < correctives.Length; ci++)
             {
                 ref var c = ref correctives[ci];
@@ -517,11 +595,14 @@ namespace Gfl2.Destroyer
                 }
                 else
                 {
-                    var relative = PoseInRig(source[c.Bone].Parent).inverse * PoseInRig(c.Driver);
+                    var relative = RelativeInRig(source[c.Bone].Parent, c.Driver, locals);
                     fix.SetLocalPositionAndRotation(relative.MultiplyPoint3x4(position), relative.rotation * rotation);
                     if (c.Response?.sampledScale == true)
                         fix.localScale = (relative * Matrix4x4.TRS(position, rotation, stretch)).lossyScale;
                 }
+                // Only this bone's local TRS changed. Ancestor and descendant local
+                // values remain valid. Native identity also covers duplicate wrappers.
+                InvalidateLocal(fix, locals);
             }
         }
     }

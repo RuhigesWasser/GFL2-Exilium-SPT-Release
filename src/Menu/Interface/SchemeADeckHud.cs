@@ -47,8 +47,7 @@ namespace Gfl2.MainMenu
         private MenuScreen _menuScreen;
         private BridgeSceneStage _stage;
         private CommunityModCompatManager _compat;
-        private TMP_FontAsset _eftFont;
-        private TMP_FontAsset _modernFont;
+        private TMP_FontAsset _menuFont;
 
         private RectTransform _hudRoot;
         private RawImage _stageViewportRawImage;
@@ -64,6 +63,7 @@ namespace Gfl2.MainMenu
         private TextMeshProUGUI _usdTmp;
         private TextMeshProUGUI _eurTmp;
         private TextMeshProUGUI _adjutantBtnTmp;
+
 
         // Blade 2 (Wardrobe) pre-baked 0..4 escort readiness state swapper
         // The wardrobe count is a live label in the projection.
@@ -108,10 +108,8 @@ namespace Gfl2.MainMenu
             _menuScreen = menuScreen;
             _stage = stage;
             _compat = compat;
-            _eftFont = font;
-
             V4SpriteBank.EnsureInitialized(Plugin.PluginDir);
-            _modernFont = V4SpriteBank.GetModernBoldFont(font);
+            _menuFont = ExiliumTypography.UiFont(font);
 
             _hudRoot = GetComponent<RectTransform>() ?? gameObject.AddComponent<RectTransform>();
             StretchFull(_hudRoot);
@@ -140,6 +138,9 @@ namespace Gfl2.MainMenu
                 switch(b.name)
                 {
                     case "Blade_01_Stash":
+                    case "Stash_Gear":
+                    case "Stash_Tasks":
+                    case "Stash_Skills":
                     case "Blade_02_Wardrobe": _hostButtons[b]=EMenuType.Player;break;
                     case "Blade_03_Hideout": _hostButtons[b]=EMenuType.Hideout;break;
                     case "Blade_04_Traders": _hostButtons[b]=EMenuType.Trade;break;
@@ -192,6 +193,7 @@ namespace Gfl2.MainMenu
             ElmoMainMenuApi.OnRegistryChanged -= MarkRegistryDirty;
             if(_stage)_stage.ResetSelection();
             ReleaseMusic();
+            ReleaseMusicArtwork();
             ReleaseDutyTextures();
         }
 
@@ -241,6 +243,7 @@ namespace Gfl2.MainMenu
             BuildBottomRightDeployTerminal1To1(l1Go.transform);
             FitInstruments();
 
+            // 2. Stage 2: L1.5 3D Holographic Sandtable Group
             var holoGo = CreatePanel("HoloSandtableGroup", _hudRoot, Color.clear);
             holoGo.GetComponent<Image>().raycastTarget = false;
             StretchFull(holoGo.GetComponent<RectTransform>());
@@ -354,6 +357,8 @@ namespace Gfl2.MainMenu
                 "v4_1to1_deploy_idle.png", "v4_1to1_deploy_mask.png",
                 raycastTarget: true, out var plateImg, out var blurRaw, out var baseUv);
 
+            // The old subtitle advertised the sandtable shortcut. Keep the
+            // original header and render a live caption on its clean lower plate.
             var plain=V4SpriteBank.Get("v4_1to1_deploy_blank.png");
             if(plain && plateImg.sprite){
                 // The upper image has a baked Chinese heading. Keep only its
@@ -381,7 +386,7 @@ namespace Gfl2.MainMenu
                     heading.fontSizeMin=28f;
                     heading.fontSizeMax=48f;
                     heading.characterSpacing=1.5f;
-                    heading.fontStyle=FontStyles.Bold;
+                    heading.fontStyle=ExiliumTypography.Style(heading.font,true);
                     ExiliumLanguage.MenuFace(heading,true);
                 }
             }
@@ -398,9 +403,9 @@ namespace Gfl2.MainMenu
             _deployReconnectOverlay.transform.SetParent(termGo.transform, false);
             StretchFull(recRt);
 
-            var rTag = CreateModernTmp("RTag", _deployReconnectOverlay.transform, "<color=#DC8842><b>◆ RAID IN PROGRESS</b></color>", 13f, TextAlignmentOptions.MidlineLeft);
+            var rTag = CreateModernTmp("RTag", _deployReconnectOverlay.transform, "<color=#DC8842>"+ExiliumTypography.Emphasis("◆ RAID IN PROGRESS")+"</color>", 13f, TextAlignmentOptions.MidlineLeft);
             SetPxBoxLocal(rTag.rectTransform, 72f, 14f, 210f, 24f, 684f, 224f);
-            var rTit = CreateModernTmp("RTit", _deployReconnectOverlay.transform, "<b>重连战局</b>", 42f, TextAlignmentOptions.MidlineLeft);
+            var rTit = CreateModernTmp("RTit", _deployReconnectOverlay.transform, ExiliumTypography.Emphasis(ExiliumLanguage.Choice("重连战局", "Reconnect")), 42f, TextAlignmentOptions.MidlineLeft);
             SetPxBoxLocal(rTit.rectTransform, 64f, 60f, 270f, 72f, 684f, 224f);
             var rSub = CreateModernTmp("RSub", _deployReconnectOverlay.transform, "检测到进行中行动 · 立即切回", 15.5f, TextAlignmentOptions.MidlineLeft);
             rSub.color = new Color(0.68f, 0.74f, 0.79f, 1f);
@@ -423,19 +428,23 @@ namespace Gfl2.MainMenu
                 baseUv);
         }
 
+        // =====================================================================
+        // Stage 2: L1.5 3D Holographic Sandtable Overlay
+        // =====================================================================
+
         private static string LocalizeLocationTitle(string mongoId, string codeId)
         {
             if (!string.IsNullOrEmpty(mongoId))
             {
                 string key1 = mongoId + " Name";
-                string val1 = key1.Localized();
+                string val1 = ExiliumTypography.Clean(key1.Localized());
                 if (!string.IsNullOrWhiteSpace(val1) && !string.Equals(val1, key1, StringComparison.OrdinalIgnoreCase))
                     return val1.Trim();
             }
             if (!string.IsNullOrEmpty(codeId))
             {
                 string key2 = codeId + " Name";
-                string val2 = key2.Localized();
+                string val2 = ExiliumTypography.Clean(key2.Localized());
                 if (!string.IsNullOrWhiteSpace(val2) && !string.Equals(val2, key2, StringComparison.OrdinalIgnoreCase))
                     return val2.Trim();
             }
@@ -447,20 +456,23 @@ namespace Gfl2.MainMenu
             if (!string.IsNullOrEmpty(mongoId))
             {
                 string key1 = mongoId + " Description";
-                string val1 = key1.Localized();
+                string val1 = ExiliumTypography.Clean(key1.Localized());
                 if (!string.IsNullOrWhiteSpace(val1) && !string.Equals(val1, key1, StringComparison.OrdinalIgnoreCase))
                     return val1.Trim();
             }
             if (!string.IsNullOrEmpty(codeId))
             {
                 string key2 = codeId + " Description";
-                string val2 = key2.Localized();
+                string val2 = ExiliumTypography.Clean(key2.Localized());
                 if (!string.IsNullOrWhiteSpace(val2) && !string.Equals(val2, key2, StringComparison.OrdinalIgnoreCase))
                     return val2.Trim();
             }
             return "";
         }
 
+        // Icebreaker's own plugin refreshes its location on native Show.
+        // Query the same profile predicate for the table without changing
+        // quest state or the shared location object.
         private static MethodInfo _iceUnlock;
         private static bool _iceChecked;
         private static bool HasIcebreakerMod()
@@ -480,6 +492,8 @@ namespace Gfl2.MainMenu
             catch(Exception ex){Plugin.Log?.LogWarning("[Bridge] Icebreaker status: "+ex.Message);return false;}
         }
 
+        // Retain only the host for this HUD. Resolve the session and profile afresh
+        // after every return from the raid or profile switch.
         private TarkovApplication _telemetryApp;
         private TarkovApplication CurrentApplication()
         {
@@ -699,7 +713,7 @@ namespace Gfl2.MainMenu
             try {sub=badge?.Invoke()??fallback;}
             catch(Exception ex){Plugin.Log?.LogWarning("[Bridge] Badge "+id+" failed: "+ex.Message);}
             var label=CreateModernTmp("Lbl",item.transform,
-                $"<b>{title}</b>\n<size=78%><color=#92DBEB>{sub}</color></size>",16.2f,TextAlignmentOptions.MidlineLeft);
+                $"{ExiliumTypography.Emphasis(title)}\n<size=78%><color=#92DBEB>{sub}</color></size>",16.2f,TextAlignmentOptions.MidlineLeft);
             StretchFull(label.rectTransform);
             label.rectTransform.offsetMin=new Vector2(19f,4f);label.rectTransform.offsetMax=new Vector2(-42f,-4f);
             label.overflowMode=TextOverflowModes.Ellipsis;
@@ -737,7 +751,7 @@ namespace Gfl2.MainMenu
                 ConfigureScrollListButton(item, item.GetComponent<Image>(), entry.IsPanelToggle, onCapturedClick);
 
                 var t = CreateModernTmp("Lbl", item.transform,
-                    $"<b>{entry.Label}</b>\n<size=78%><color=#B3CCD8>{ExiliumLanguage.Display(entry.SourceHint)}</color></size>",
+                    $"{ExiliumTypography.Emphasis(entry.Label)}\n<size=78%><color=#B3CCD8>{ExiliumLanguage.Display(entry.SourceHint)}</color></size>",
                     16.2f, TextAlignmentOptions.MidlineLeft);
                 var trt = t.rectTransform;
                 trt.anchorMin = Vector2.zero; trt.anchorMax = Vector2.one;
@@ -843,6 +857,7 @@ namespace Gfl2.MainMenu
 
             if (Input.GetKeyDown(KeyCode.Escape))
             {
+                if (EditingDutySearch) { BlurDutySearch();return; }
                 if (HasScreenLease) { BackFromModal();return; }
                 if (_pureViewActive) { SetPureView(false); return; }
                 if (_modDockModal != null && _modDockModal.activeSelf) { _modDockModal.SetActive(false); return; }
@@ -918,7 +933,7 @@ namespace Gfl2.MainMenu
                 if (profile != null)
                 {
                     int lvl = profile.Info?.Level ?? 1;
-                    string nick = profile.Info?.Nickname ?? "Commander";
+                    string nick = ExiliumTypography.Clean(profile.Info?.Nickname ?? "Commander");
                     CountStashCurrencies(profile, out long rub, out long usd, out long eur);
                     if (_commanderRankTmp != null)
                         _commanderRankTmp.text = $"<noparse>{nick}</noparse>";
@@ -1085,18 +1100,9 @@ namespace Gfl2.MainMenu
 
         private TextMeshProUGUI CreateModernTmp(string name, Transform parent, string text, float size, TextAlignmentOptions align)
         {
-            var go = new GameObject(name);
-            go.AddComponent<RectTransform>();
-            var tmp = go.AddComponent<TextMeshProUGUI>();
-            go.transform.SetParent(parent, false);
-            if (_modernFont != null) tmp.font = _modernFont;
-            else if (_eftFont != null) tmp.font = _eftFont;
-            tmp.text = ExiliumLanguage.Display(text);
-            tmp.fontSize = size;
+            var tmp = CreateTmp(name, parent, text, size, align);
             tmp.color = new Color(0.95f, 0.98f, 1.0f, 1.0f);
-            tmp.alignment = align;
             tmp.enableWordWrapping = false;
-            tmp.raycastTarget = false;
             return tmp;
         }
 
@@ -1106,8 +1112,8 @@ namespace Gfl2.MainMenu
             go.AddComponent<RectTransform>();
             var tmp = go.AddComponent<TextMeshProUGUI>();
             go.transform.SetParent(parent, false);
-            if (_eftFont != null) tmp.font = _eftFont;
-            tmp.text = ExiliumLanguage.Display(text);
+            if (_menuFont) tmp.font = _menuFont;
+            tmp.text = ExiliumTypography.Display(text);
             tmp.fontSize = size;
             tmp.color = Color.white;
             tmp.alignment = align;

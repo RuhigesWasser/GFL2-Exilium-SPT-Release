@@ -26,6 +26,7 @@ namespace Gfl2.Destroyer
             public ColliderDef[] Colliders;
         }
 
+#pragma warning disable 0649
         [Serializable]
         private sealed class RawDoc
         {
@@ -60,6 +61,7 @@ namespace Gfl2.Destroyer
             public string b;
             public float[] o;
         }
+#pragma warning restore 0649
 
         private static Dictionary<string, ModelPhysics> byModel =
             new Dictionary<string, ModelPhysics>(StringComparer.OrdinalIgnoreCase);

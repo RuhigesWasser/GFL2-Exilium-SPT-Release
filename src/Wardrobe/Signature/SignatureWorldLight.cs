@@ -109,7 +109,8 @@ namespace Gfl2.Destroyer
                 localSet.ReceiverVisibility=receiver.Responsive ? (Func<Light,float>)VisibleFraction : null;
                 Array.Clear(sources,0,sources.Length);
             }
-
+            // A small glossy surface can sit on the other side of a doorway
+            // from its owner. Test its own span, with the same blocker rules.
             surfaceVisibility.Clear();
             if (responsive)
             {
@@ -177,6 +178,12 @@ namespace Gfl2.Destroyer
         private static bool ValidTexture(Texture cube) => cube && cube.dimension==TextureDimension.Cube &&
             cube.width>=16 && (!Gfl2Cast.Is<RenderTexture>(cube, out var rt) || rt.IsCreated());
 
+        private static readonly Predicate<ReflectionProbe> GlossyProbe = probe =>
+        {
+            var cube = probe.texture;
+            return ValidTexture(cube) && cube.width > 16 && probe.intensity > 0;
+        };
+
         internal void RefreshWorldLight(Rendering.SubjectEnvironment actor, Rendering.RaidVision vision)
         {
             // A scope and the main camera can share the same cosmetic surface.
@@ -227,12 +234,13 @@ namespace Gfl2.Destroyer
             if ((!cube || cube.width<=16) && probeAnchor)
             {
                 probes.Clear();
-                WardrobeIl2CppCompat.GetClosestReflectionProbes(probeAnchor,probes);
+                WardrobeIl2CppCompat.GetClosestReflectionProbes(probeAnchor,probes,GlossyProbe);
                 float best=0f;
-                foreach (var match in probes)
+                // GlossyProbe filters the list before ranking by map importance.
+                // Weight controls strength at the boundary, not which single cubemap wins.
+                if (probes.Count>0)
                 {
-                    if (match.weight<=best || !match.probe || !ValidTexture(match.probe.texture) ||
-                        match.probe.texture.width<=16 || match.probe.intensity<=0) continue;
+                    var match=probes[0];
                     best=match.weight;
                     cube=match.probe.texture;
                     decode=match.probe.textureHDRDecodeValues;

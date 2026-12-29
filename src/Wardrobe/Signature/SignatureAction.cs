@@ -64,7 +64,8 @@ namespace Gfl2.Destroyer
             if (Gfl2Cast.Is<NativeAction>(hands, out var controller))
             {
                 var operation=controller.CurrentOperation;
-
+                // In SPT 4.1.6 both IsInSpawnOperation and IsInRemoveOperation
+                // also return true for a null operation during initialization.
                 if (Gfl2Cast.Is<NativeAction.SpawnOperation>(operation) || Gfl2Cast.Is<NativeAction.Remove>(operation))
                     return SignatureAction.Switch;
                 if (controller.IsInReloadOperation() || Gfl2Cast.Is<NativeAction.LauncherReload>(operation))

@@ -19,7 +19,8 @@ namespace Gfl2.ElmoAudio
         internal const int Cd=9100;
         internal const string Key="Img_MusicAlbum_Tarkov";
         static string AlbumName=>ExiliumLanguage.Choice("塔科夫原声","Tarkov Soundtrack");
-
+        // EFT 0.16.9.5 local menu bank, EBU R128 measured at 48 kHz.
+        // Same -28.5 LUFS target and 0.38 gain ceiling as Tools/pack.py.
         static readonly float[] Gains={.199526f,.154882f,.130317f,.113501f,.103514f,
             .144544f,.100000f,.134896f,.160325f,.124451f,.142889f};
         static bool SameObj(object a, object b)
@@ -86,7 +87,9 @@ namespace Gfl2.ElmoAudio
         }
         internal AlbumInfo[] WithMenuDisc(AlbumInfo[] existing)
         {
-            if(!Frontend||existing.Length==0||!Art())return existing;
+            // The 5.0 bridge requests artwork separately. An unavailable sprite
+            // must never remove native music or the Off entry from the catalog.
+            if(existing.Length==0)return existing;
             if(bound==null&&owner.Mix.Menu){retry=0;Sync(owner.Mix.Menu);}
             var tracks=new List<RecordInfo>(Gains.Length+1);
             for(int n=1;n<=Gains.Length;n++){

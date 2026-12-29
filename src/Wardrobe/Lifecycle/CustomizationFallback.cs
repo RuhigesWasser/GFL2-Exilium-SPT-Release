@@ -11,6 +11,12 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    // Profiles and companion hires saved with uninstalled clothing/head/voice mods
+    // carry MongoIDs missing from CustomizationSolver or referencing unshipped bundles. In EFT:
+    // - Profile.GetAllPrefabPaths yields null/missing ResourceKeys -> ObjectsFactory.Pools / EasyAssets throws
+    // - Player.Init dereferences GetVoice(id).Name -> throws NRE
+    // - PlayerBody.Init throws ArgumentException when EasyAssets cannot load an unshipped bundle (e.g. bear_head.bundle)
+    // Substitute missing or unshipped entries with verified shipped stock templates for that side.
     internal static class CustomizationFallback
     {
         private static readonly EBodyModelPart[] VisualParts =
@@ -64,17 +70,14 @@ namespace Gfl2.Destroyer
             if (solver?._voices == null)
                 return;
 
-            var app = DestroyerAppearance.Instance;
-            string eqId = profile.Inventory?.Equipment?.Id.ToString();
-            if (app != null && (app.IsSelfProfile(profile.Id) || app.IsEscortActor(profile.Id, eqId) || app.IsFriendlyActor(profile.Id, eqId, null)))
-                return;
-
             WildSpawnType role = profile.Info.Settings.Role;
             bool needUsec = role == WildSpawnType.pmcUSEC || role == WildSpawnType.exUsec;
             bool needBear = role == WildSpawnType.pmcBEAR;
             bool needRaider = role == WildSpawnType.pmcBot;
             if (!needUsec && !needBear && !needRaider)
                 return;
+            // Non-military roles never use this override. Avoid a world roster scan for them.
+            if (ProtectedMilitaryVoice(profile)) return;
 
             if (profile.Customization.TryGetValue(EBodyModelPart.Voice, out var curId) &&
                 solver._voices.TryGetValue(curId, out var curVoice) &&
@@ -107,9 +110,17 @@ namespace Gfl2.Destroyer
                 return;
             candidates.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
             uint h = 2166136261u;
-            for (int i = 0; i < profile.Id.Length; i++)
-                h = (h ^ profile.Id[i]) * 16777619u;
+            var id = profile.Id;
+            for (int i = 0; i < id.Length; i++)
+                h = (h ^ id[i]) * 16777619u;
             profile.Customization[EBodyModelPart.Voice] = candidates[(int)(h % (uint)candidates.Count)];
+        }
+
+        private static bool ProtectedMilitaryVoice(Profile profile)
+        {
+            var app = DestroyerAppearance.Instance;
+            string eqId = profile.Inventory?.Equipment?.Id.ToString();
+            return app != null && (app.IsSelfProfile(profile.Id) || app.IsEscortActor(profile.Id, eqId) || app.IsFriendlyActor(profile.Id, eqId, null));
         }
 
         internal static void SanitizeVoiceOnly(Il2CppSystem.Collections.Generic.Dictionary<EBodyModelPart, MongoID> customization, EPlayerSide side)
@@ -183,6 +194,30 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Only for our private, fully enumerated seat snapshot. Keep the same validation
+        // order and second pass on an invalid key, including late manifest/disk fallback.
+        internal static void FilterEscortResources(List<ResourceKey> keys)
+        {
+            for (int i = 0; i < keys.Count; i++)
+            {
+                var r = keys[i];
+                string path = r == null ? null : r.path;
+                if (!string.IsNullOrEmpty(path) && IsBundleAvailable(path)) continue;
+                keys.RemoveAll(ShouldDropResource);
+                break;
+            }
+        }
+
+        private static bool ShouldDropResource(ResourceKey r)
+        {
+            string path = r == null ? null : r.path;
+            if (string.IsNullOrEmpty(path)) return true;
+            if (IsBundleAvailable(path)) return false;
+            if (logged.Add("drop-res:" + path) && Rendering.Plugin.Log != null)
+                Rendering.Plugin.Log.LogWarning("Skipped unshipped resource bundle during pool load: " + path);
+            return true;
+        }
+
         internal static void FilterValidResources(ref Il2CppSystem.Collections.Generic.ICollection<ResourceKey> resources)
         {
             if (resources == null || resources.Count == 0) return;
@@ -192,7 +227,9 @@ namespace Gfl2.Destroyer
             while (e1.MoveNext())
             {
                 var r = e1.Current;
-                if (r == null || string.IsNullOrEmpty(r.path) || !IsBundleAvailable(r.path))
+                // Each IL2CPP path getter can marshal a string. Keep it only for this iteration.
+                string path = r == null ? null : r.path;
+                if (string.IsNullOrEmpty(path) || !IsBundleAvailable(path))
                 {
                     hasInvalid = true;
                     break;
@@ -204,10 +241,7 @@ namespace Gfl2.Destroyer
             while (e2.MoveNext())
             {
                 var r = e2.Current;
-                if (r != null && !string.IsNullOrEmpty(r.path) && IsBundleAvailable(r.path))
-                    filtered.Add(r);
-                else if (r != null && !string.IsNullOrEmpty(r.path) && logged.Add("drop-res:" + r.path) && Rendering.Plugin.Log != null)
-                    Rendering.Plugin.Log.LogWarning("Skipped unshipped resource bundle during pool load: " + r.path);
+                if (!ShouldDropResource(r)) filtered.Add(r);
             }
             resources = filtered.Cast<Il2CppSystem.Collections.Generic.ICollection<ResourceKey>>();
         }
@@ -295,7 +329,7 @@ namespace Gfl2.Destroyer
             return null;
         }
 
-        private static bool IsBundleAvailable(string path)
+        internal static bool IsBundleAvailable(string path)
         {
             if (string.IsNullOrEmpty(path)) return false;
             string normalized = NormalizeBundleKey(path);
@@ -308,7 +342,9 @@ namespace Gfl2.Destroyer
         private static bool HasValidBundle(CustomizationSolver solver, MongoID id)
         {
             var bundle = solver.GetBundle(id);
-            return bundle != null && !string.IsNullOrEmpty(bundle.path) && IsBundleAvailable(bundle.path);
+            if (bundle == null) return false;
+            var path = bundle.path;
+            return !string.IsNullOrEmpty(path) && IsBundleAvailable(path);
         }
 
         private static bool HasValidVoice(CustomizationSolver solver, MongoID id)

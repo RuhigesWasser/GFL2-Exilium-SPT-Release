@@ -158,7 +158,8 @@ namespace Gfl2.Destroyer
             return m;
         }
 
-        private static void PlayEffects(Transform parent, Effect[] effects, HashSet<int> hidden, SignatureVisualLease lease)
+        private static void PlayEffects(Transform parent, Effect[] effects, HashSet<int> hidden, SignatureVisualLease lease,
+            List<ParticleSystem> timeline = null)
         {
             if (effects == null || effects.Length == 0) return;
             var created = new Dictionary<Effect,ParticleSystem>();
@@ -277,6 +278,9 @@ namespace Gfl2.Destroyer
                 // Play on activation as well as on initial construction.
                 main.playOnAwake = !children.Contains(ps);
                 ps.gameObject.SetActive(true);
+                // Destroy runs at frame end. A hierarchy scan can still pick up
+                // emitters that failed configuration and are pending destruction.
+                timeline?.Add(ps);
             }
             foreach (var ps in created.Values)
                 if (ps.gameObject.activeInHierarchy && !children.Contains(ps) && !ps.isPlaying)
@@ -301,7 +305,8 @@ namespace Gfl2.Destroyer
             main.startLifetime = Range(e.lifetime);
             main.startSpeed = Range(e.speed);
             main.simulationSpeed = e.simulationSpeed;
-            main.startColor = Tint(e.color);
+            ParticleSystem.MinMaxGradient startColor = Tint(e.color);
+            main.startColor = startColor;
             main.startSize3D = !e.uniform;
             main.startSizeX = Range(e.size[0]);
             if (!e.uniform)
@@ -339,7 +344,7 @@ namespace Gfl2.Destroyer
                 var gradient = new Gradient();
                 gradient.SetKeys(Array.ConvertAll(e.rgbKeys,b => new GradientColorKey(new Color(b[1],b[2],b[3]),b[0])),
                                  Array.ConvertAll(e.alphaKeys,b => new GradientAlphaKey(b[1],b[0])));
-                WardrobeParticleCompat.ConfigureColorOverLifetime(ps, true, new ParticleSystem.MinMaxGradient(gradient));
+                WardrobeParticleCompat.ConfigureColorOverLifetime(ps, startColor, new ParticleSystem.MinMaxGradient(gradient));
             }
         }
     }

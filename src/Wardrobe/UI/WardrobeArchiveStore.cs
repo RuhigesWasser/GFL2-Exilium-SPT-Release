@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json;
 
+#pragma warning disable 0649
 namespace Gfl2.Destroyer
 {
     [Serializable]

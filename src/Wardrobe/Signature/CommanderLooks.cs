@@ -37,6 +37,7 @@ namespace Gfl2.Destroyer
                 return copy;
             }
 
+            // Navigating between categories does not make the cosmetic plan dirty.
             internal bool Same(Plan other) => other != null && enabled == other.enabled &&
                 entries.Count == other.entries.Count && entries.All(p => p.Value.Same(other.For(p.Key)));
         }

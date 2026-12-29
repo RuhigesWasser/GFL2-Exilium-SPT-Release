@@ -11,6 +11,24 @@ namespace Gfl2.Destroyer.Rendering
     /// using a matte receiver, then restores the visible material albedo for area and tube lights.
     internal sealed class CameraIllumination : IDisposable
     {
+        // Native render owners are constructed on the Unity thread. Keep the IDs local to that lifetime.
+        private readonly int p501_CorneaParallax = Shader.PropertyToID("_CorneaParallax");
+        private readonly int p501_DstActorDepth = Shader.PropertyToID("_DstActorDepth");
+        private readonly int p501_DstEdgeMotion = Shader.PropertyToID("_DstEdgeMotion");
+        private readonly int p501_DstLayeredAlbedo = Shader.PropertyToID("_DstLayeredAlbedo");
+        private readonly int p501_DstLayeredDepth = Shader.PropertyToID("_DstLayeredDepth");
+        private readonly int p501_DstPriorRaw = Shader.PropertyToID("_DstPriorRaw");
+        private readonly int p501_DstReceiverSun = Shader.PropertyToID("_DstReceiverSun");
+        private readonly int p501_DstSceneBase = Shader.PropertyToID("_DstSceneBase");
+        private readonly int p501_DstSubjectColour = Shader.PropertyToID("_DstSubjectColour");
+        private readonly int p501_DstSubjectDepth = Shader.PropertyToID("_DstSubjectDepth");
+        private readonly int p501_DstVisibleNormal = Shader.PropertyToID("_DstVisibleNormal");
+        private readonly int p501_FinalTint = Shader.PropertyToID("_FinalTint");
+        private readonly int p501_MainTex = Shader.PropertyToID("_MainTex");
+        private readonly int p501_ShadowIntensity = Shader.PropertyToID("_ShadowIntensity");
+        private readonly int p501_SpecularIntensity = Shader.PropertyToID("_SpecularIntensity");
+        private readonly int p501_SpecularParallax = Shader.PropertyToID("_SpecularParallax");
+        private readonly int p501_Specularmap = Shader.PropertyToID("_Specularmap");
         private readonly Camera camera;
         private readonly Material stableSolar,incident,layeredL1;
         private bool layeredRequired;
@@ -136,7 +154,7 @@ namespace Gfl2.Destroyer.Rendering
             Vector4 proj=Gfl2Bool.UsesReversedZBuffer()
                 ?new Vector4(0,0,1f/far,1f/near-1f/far)
                 :new Vector4(0,0,1f/near,1f/far-1f/near);
-            geometry.SetVector("_FinalTint",proj);
+            geometry.SetVector(p501_FinalTint,proj);
             if(shader==mark)cb.SetRenderTarget(markedTargets,BuiltinRenderTextureType.CameraTarget);
             else cb.SetRenderTarget(BuiltinRenderTextureType.GBuffer0);
             cb.SetViewport(camera.pixelRect);
@@ -144,7 +162,7 @@ namespace Gfl2.Destroyer.Rendering
             cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);cb.SetViewport(camera.pixelRect);
         }
         internal void ResetStencil(CommandBuffer commands){
-            stencilProps.SetVector("_FinalTint",new Vector4(0,0,0,Gfl2Bool.UsesReversedZBuffer()?1:-1));
+            stencilProps.SetVector(p501_FinalTint,new Vector4(0,0,0,Gfl2Bool.UsesReversedZBuffer()?1:-1));
             DrawProceduralScissored(commands,resetStencil,stencilProps);
         }
         internal void EndReceiver(bool needLayeredSun){
@@ -163,8 +181,8 @@ namespace Gfl2.Destroyer.Rendering
             Target(ref actorSurface,width,height,"Character visible surface",32);
             Target(ref ambient,width,height,"Character receiver scratch");
             Target(ref surfaceNormals,width,height,"Character visible normals",0,RenderTextureFormat.ARGB32);
-            geometry.SetTexture("_MainTex",actorSurface);geometry.SetTexture("_DstActorDepth",actorSurface,RenderTextureSubElement.Depth);
-            stencilProps.SetTexture("_MainTex",actorSurface);stencilProps.SetTexture("_DstActorDepth",actorSurface,RenderTextureSubElement.Depth);
+            geometry.SetTexture(p501_MainTex,actorSurface);geometry.SetTexture(p501_DstActorDepth,actorSurface,RenderTextureSubElement.Depth);
+            stencilProps.SetTexture(p501_MainTex,actorSurface);stencilProps.SetTexture(p501_DstActorDepth,actorSurface,RenderTextureSubElement.Depth);
             receiverTargets[0]=actorSurface;receiverTargets[1]=ambient;receiverTargets[2]=surfaceNormals;
             start.SetRenderTarget(receiverTargets,actorSurface);start.SetViewport(camera.pixelRect);
             start.ClearRenderTarget(true,true,Color.clear);start.SetViewProjectionMatrices(camera.worldToCameraMatrix,camera.projectionMatrix);
@@ -194,29 +212,30 @@ namespace Gfl2.Destroyer.Rendering
             if(singleFrame){
                 sunIndex=0;
                 // Bind black dummy textures when _SpecularParallax==0 to avoid D3D11 simultaneous SRV+RTV hazards on sunFrames[0].
-                solarInputs.SetTexture("_MainTex",source);solarInputs.SetTexture("_Specularmap",Texture2D.blackTexture);solarInputs.SetTexture("_DstPriorRaw",Texture2D.blackTexture);
+                solarInputs.SetTexture(p501_MainTex,source);solarInputs.SetTexture(p501_Specularmap,Texture2D.blackTexture);solarInputs.SetTexture(p501_DstPriorRaw,Texture2D.blackTexture);
             }else{
                 if(sunFrame!=Time.frameCount)sunIndex=(sunIndex+1)%3;
                 var last=sunFrames[(sunIndex+2)%3];var prior=sunFrames[(sunIndex+1)%3];
                 if(reset){finish.SetRenderTarget(last);finish.ClearRenderTarget(false,true,InvalidSunSentinel);finish.SetRenderTarget(prior);finish.ClearRenderTarget(false,true,InvalidSunSentinel);}
-                solarInputs.SetTexture("_MainTex",source);solarInputs.SetTexture("_Specularmap",last);solarInputs.SetTexture("_DstPriorRaw",prior);
+                solarInputs.SetTexture(p501_MainTex,source);solarInputs.SetTexture(p501_Specularmap,last);solarInputs.SetTexture(p501_DstPriorRaw,prior);
             }
-            solarInputs.SetTexture("_DstSubjectColour",actorSurface);solarInputs.SetTexture("_DstSubjectDepth",actorSurface,RenderTextureSubElement.Depth);
+            solarInputs.SetTexture(p501_DstSubjectColour,actorSurface);solarInputs.SetTexture(p501_DstSubjectDepth,actorSurface,RenderTextureSubElement.Depth);
             var dh=head-lastHead;var db=body-lastBody;
             // Projection of the object is checked per pixel. Large motion or new light positions get no history.
-            solarInputs.SetFloat("_SpecularIntensity",db.x);solarInputs.SetFloat("_CorneaParallax",db.y);float span=(float)(now-olderTime);
+            solarInputs.SetFloat(p501_SpecularIntensity,db.x);solarInputs.SetFloat(p501_CorneaParallax,db.y);float span=(float)(now-olderTime);
             float temporalWeight=reset?0:1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.12f,.24f,span));
-            solarInputs.SetFloat("_SpecularParallax",temporalWeight);
+            solarInputs.SetFloat(p501_SpecularParallax,temporalWeight);
             if(stable){
-
-                solarInputs.SetFloat("_SpecularParallax",reset?0:receiverFrame.Weight);
-                solarInputs.SetTexture("_DstEdgeMotion",receiverFrame.Data);
-                solarInputs.SetFloat("_ShadowIntensity",BattleLighting.Definition);
+                // The global motion texture available here belongs to the preceding frame.
+                // Real camera poses are stored for both historical samples independently.
+                solarInputs.SetFloat(p501_SpecularParallax,reset?0:receiverFrame.Weight);
+                solarInputs.SetTexture(p501_DstEdgeMotion,receiverFrame.Data);
+                solarInputs.SetFloat(p501_ShadowIntensity,BattleLighting.Definition);
             }else{
                 var motion=(camera.depthTextureMode&DepthTextureMode.MotionVectors)!=0?Shader.GetGlobalTexture("_CameraMotionVectorsTexture")?.TryCast<RenderTexture>():null;
                 bool valid=motion!=null&&motion.IsCreated()&&motion.width==w&&motion.height==h;
-                solarInputs.SetFloat("_ShadowIntensity",valid?1:0);
-                if(valid)solarInputs.SetTexture("_DstEdgeMotion",motion);
+                solarInputs.SetFloat(p501_ShadowIntensity,valid?1:0);
+                if(valid)solarInputs.SetTexture(p501_DstEdgeMotion,motion);
             }
             finish.SetGlobalTexture("_DstCameraDepth",BuiltinRenderTextureType.ResolvedDepth);
             float near=camera.nearClipPlane,far=camera.farClipPlane;
@@ -224,7 +243,7 @@ namespace Gfl2.Destroyer.Rendering
                 ?new Vector4(0,0,1/near-1/far,1/far)
                 :new Vector4(0,0,1/far-1/near,1/near);
             var velocity=(dh+db)*.5f;
-            solarInputs.SetVector("_FinalTint",new Vector4(velocity.x,velocity.y,projection.w,projection.z));
+            solarInputs.SetVector(p501_FinalTint,new Vector4(velocity.x,velocity.y,projection.w,projection.z));
             finish.SetRenderTarget(sunFrames[sunIndex]);finish.SetViewport(camera.pixelRect);
             if(HasScissor)finish.ClearRenderTarget(false,true,InvalidSunSentinel);
             DrawProceduralScissored(finish,stable?stableSolar:solarPass,solarInputs);
@@ -233,10 +252,10 @@ namespace Gfl2.Destroyer.Rendering
             if(layeredRequired){
                 layeredIdle=0;
                 Target(ref layeredSun,w,h,"Self-depth character sunlight");
-                layeredInputs.SetTexture("_MainTex",sunFrames[sunIndex]);
-                layeredInputs.SetTexture("_DstLayeredAlbedo",actorSurface);
-                layeredInputs.SetTexture("_DstLayeredDepth",actorSurface,RenderTextureSubElement.Depth);
-                layeredInputs.SetVector("_FinalTint",new Vector4(0,0,projection.w,projection.z));
+                layeredInputs.SetTexture(p501_MainTex,sunFrames[sunIndex]);
+                layeredInputs.SetTexture(p501_DstLayeredAlbedo,actorSurface);
+                layeredInputs.SetTexture(p501_DstLayeredDepth,actorSurface,RenderTextureSubElement.Depth);
+                layeredInputs.SetVector(p501_FinalTint,new Vector4(0,0,projection.w,projection.z));
                 finish.SetRenderTarget(layeredSun);finish.SetViewport(camera.pixelRect);
                 if(HasScissor)finish.ClearRenderTarget(false,true,InvalidSunSentinel);
                 DrawProceduralScissored(finish,Enhanced?layeredL1:layeredPass,layeredInputs);
@@ -256,7 +275,16 @@ namespace Gfl2.Destroyer.Rendering
             inputs.Clear();solarInputs.Clear();
             if(active){Release(ref initial);Release(ref complete);}
         }
-        internal void Record(int width,int height,SubjectEnvironment state,RenderTexture sunMask,bool needFlattenFace,IReadOnlyList<Rect> actorScissors,bool useL1,Light sun,RenderTexture lit,bool useLowLight){
+        // RenderStack only. The private receiver's MRT1 is write-only in source
+        // lighting. Reuse this camera's Lit until its AfterForwardOpaque clear.
+        // Never put a borrowed texture into an owning field or a history slot.
+        private bool CanBorrowReceiverScratch(RenderTexture lit){
+            try{
+                return lit.IsCreated() && lit.format==RenderTextureFormat.ARGBHalf &&
+                    camera.GetComponent<HBAO_Core>()==null;
+            }catch(Exception){return false;}
+        }
+        internal void Record(int width,int height,SubjectEnvironment state,RenderTexture sunMask,bool needFlattenFace,IReadOnlyList<Rect> actorScissors,bool useL1,Light sun,RenderTexture lit,bool useLowLight,bool allowReceiverReuse=false){
             // Depth, solar visibility and layer tags are independent of screen diffuse.
             measureDiffuse=!BattleLighting.UseSourceLighting;
             needFlattenFace&=measureDiffuse;
@@ -269,16 +297,25 @@ namespace Gfl2.Destroyer.Rendering
             if(measureDiffuse && !Enhanced){
                 Target(ref initial,width,height,"Scene before native lights");Target(ref complete,width,height,"Scene after native lights");
             }
-            Target(ref ambient,width,height,"Native directional ambient");
+            RenderTexture receiverScratch;
+            // Enhanced has already checked Lit's dimensions and sample count.
+            // A camera owning an ambient target keeps its original lifecycle.
+            if(allowReceiverReuse && !measureDiffuse && Enhanced && ambient==null && CanBorrowReceiverScratch(lit))
+                receiverScratch=lit;
+            else
+            {
+                Target(ref ambient,width,height,"Native directional ambient");
+                receiverScratch=ambient;
+            }
             if(measureDiffuse)Target(ref result,width,height,"Measured diffuse irradiance");
             if(needFlattenFace){flatResultIdleFrames=0;Target(ref flatResult,width,height,"Character flattened indirect light");}
             else if(flatResult!=null && ++flatResultIdleFrames>180){Release(ref flatResult);flatResultIdleFrames=0;}
             Target(ref actorSurface,width,height,"Visible character albedo and depth",32);
             Target(ref surfaceNormals,width,height,"Visible character normals",0,RenderTextureFormat.ARGB32);
-            geometry.SetTexture("_MainTex",actorSurface);geometry.SetTexture("_DstActorDepth",actorSurface,RenderTextureSubElement.Depth);
-            geometry.SetTexture("_DstVisibleNormal",surfaceNormals);
-            stencilProps.SetTexture("_MainTex",actorSurface);stencilProps.SetTexture("_DstActorDepth",actorSurface,RenderTextureSubElement.Depth);
-            receiverTargets[0]=actorSurface;receiverTargets[1]=ambient;receiverTargets[2]=surfaceNormals;
+            geometry.SetTexture(p501_MainTex,actorSurface);geometry.SetTexture(p501_DstActorDepth,actorSurface,RenderTextureSubElement.Depth);
+            geometry.SetTexture(p501_DstVisibleNormal,surfaceNormals);
+            stencilProps.SetTexture(p501_MainTex,actorSurface);stencilProps.SetTexture(p501_DstActorDepth,actorSurface,RenderTextureSubElement.Depth);
+            receiverTargets[0]=actorSurface;receiverTargets[1]=receiverScratch;receiverTargets[2]=surfaceNormals;
             start.SetRenderTarget(receiverTargets,actorSurface);start.SetViewport(camera.pixelRect);
             start.ClearRenderTarget(true,true,Color.clear);start.SetViewProjectionMatrices(camera.worldToCameraMatrix,camera.projectionMatrix);
         }
@@ -300,16 +337,16 @@ namespace Gfl2.Destroyer.Rendering
             return EftAmbientBridge.RecordScreenAmbient(finish,camera,ref ambientMaterial,clearSpec,surfaceNormals,face,scissorRects);
         }
         private void IncidentPass(SubjectEnvironment state,RenderTexture field,RenderTexture neutral,RenderTexture dest,bool valid,float definition){
-            inputs.SetTexture("_MainTex",neutral!=null?(Texture)neutral:Texture2D.blackTexture);
-            inputs.SetTexture("_Specularmap",field);
-            inputs.SetTexture("_DstSceneBase",receiverFrame.Data);
-            inputs.SetTexture("_DstReceiverSun",ResolvedSun!=null?(Texture)ResolvedSun:Texture2D.blackTexture);
-            inputs.SetTexture("_DstSubjectColour",actorSurface);
-            inputs.SetTexture("_DstSubjectDepth",actorSurface,RenderTextureSubElement.Depth);
-            inputs.SetFloat("_ShadowIntensity",definition);
+            inputs.SetTexture(p501_MainTex,neutral!=null?(Texture)neutral:Texture2D.blackTexture);
+            inputs.SetTexture(p501_Specularmap,field);
+            inputs.SetTexture(p501_DstSceneBase,receiverFrame.Data);
+            inputs.SetTexture(p501_DstReceiverSun,ResolvedSun!=null?(Texture)ResolvedSun:Texture2D.blackTexture);
+            inputs.SetTexture(p501_DstSubjectColour,actorSurface);
+            inputs.SetTexture(p501_DstSubjectDepth,actorSurface,RenderTextureSubElement.Depth);
+            inputs.SetFloat(p501_ShadowIntensity,definition);
             // Bit 0 requests the neutral field, bit 1 extends only measured dark irradiance.
             int flags=(neutral!=null?1:0)|(receiverFrame.UseLowLight?2:0);
-            inputs.SetVector("_FinalTint",new Vector4(QualitySettings.activeColorSpace==ColorSpace.Gamma?1:0,flags,
+            inputs.SetVector(p501_FinalTint,new Vector4(QualitySettings.activeColorSpace==ColorSpace.Gamma?1:0,flags,
                 valid?Mathf.Max(.01f,state.EffectiveReferenceWhite):-1f,state.EyeIlluminance));
             if(recordFlattenFace && dest==result){
                 incidentTargets[0]=result;
@@ -337,14 +374,14 @@ namespace Gfl2.Destroyer.Rendering
             int width=recordWidth,height=recordHeight;var sunMask=recordSun;
             bool hasAmbient=ReadAmbient(ambient,false);
             HasAmbient=hasAmbient;
-            inputs.SetTexture("_DstSubjectColour",actorSurface);inputs.SetTexture("_DstSubjectDepth",actorSurface,RenderTextureSubElement.Depth);
-            inputs.SetTexture("_MainTex",complete);inputs.SetTexture("_Specularmap",ambient);inputs.SetTexture("_DstSceneBase",initial);
-            if(ResolvedSun!=null)inputs.SetTexture("_DstReceiverSun",ResolvedSun);
-            inputs.SetFloat("_ShadowIntensity",sunMask!=null?state.MainColor.grayscale:-1);
+            inputs.SetTexture(p501_DstSubjectColour,actorSurface);inputs.SetTexture(p501_DstSubjectDepth,actorSurface,RenderTextureSubElement.Depth);
+            inputs.SetTexture(p501_MainTex,complete);inputs.SetTexture(p501_Specularmap,ambient);inputs.SetTexture(p501_DstSceneBase,initial);
+            if(ResolvedSun!=null)inputs.SetTexture(p501_DstReceiverSun,ResolvedSun);
+            inputs.SetFloat(p501_ShadowIntensity,sunMask!=null?state.MainColor.grayscale:-1);
             float whiteOrDisabled=hasAmbient?Mathf.Max(.01f,state.EffectiveReferenceWhite):-1f;
-            inputs.SetVector("_FinalTint",new Vector4(QualitySettings.activeColorSpace==ColorSpace.Gamma?1:0,sunMask!=null?state.LocalBudget:state.DirectBudget,whiteOrDisabled,state.EyeIlluminance));
+            inputs.SetVector(p501_FinalTint,new Vector4(QualitySettings.activeColorSpace==ColorSpace.Gamma?1:0,sunMask!=null?state.LocalBudget:state.DirectBudget,whiteOrDisabled,state.EyeIlluminance));
             Color extraFill=hasAmbient?state.MeasuredBounceFill:state.BakedSky;
-            inputs.SetFloat("_SpecularIntensity",extraFill.r);inputs.SetFloat("_CorneaParallax",extraFill.g);inputs.SetFloat("_SpecularParallax",extraFill.b);
+            inputs.SetFloat(p501_SpecularIntensity,extraFill.r);inputs.SetFloat(p501_CorneaParallax,extraFill.g);inputs.SetFloat(p501_SpecularParallax,extraFill.b);
             finish.SetRenderTarget(result);finish.SetViewport(camera.pixelRect);
             if(HasScissor)finish.ClearRenderTarget(false,true,InvalidDiffuseSentinel);
             DrawProceduralScissored(finish,scoped?scopedResolve:resolve,inputs);

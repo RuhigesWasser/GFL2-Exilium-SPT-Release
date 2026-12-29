@@ -79,6 +79,53 @@ namespace Gfl2.Destroyer
             return true;
         }
 
+        // The dispatcher has confirmed a hostile at the commander's crosshair.
+        // A renewed mark is a fresh bearing, not a fresh aim or movement action.
+        internal static bool ApplyFocusMark(EchelonMemberState m, Player target, Vector3 point, float now)
+        {
+            var bot = m?.BotOwner;
+            if (bot == null || !m.IsAlive || m.IsDowned || m.HasUrgentRescueTask || m.IsBagOpenByCommander ||
+                ShouldEnforceHoldFireLayer(m) || target?.HealthController?.IsAlive != true ||
+                IsPlayerDowned(target) || IsForbiddenNeutralTarget(target) || bot.BotsGroup?.IsAlly(target) == true ||
+                AlliedBotsGroup?.IsAlly(target) == true) return false;
+
+            bool renew = m.CombatOrder == EchelonCombatOrderType.FocusFire && now < m.CombatOrderUntil &&
+                         Gfl2Ref.Same(m.FocusTargetPlayer, target);
+            bool moved = (point - m.CombatOrderPoint).sqrMagnitude >= 1f;
+            m.CombatOrder = EchelonCombatOrderType.FocusFire;
+            m.FocusTargetPlayer = target;
+            m.CombatOrderPoint = point;
+            m.CombatOrderUntil = now + 12f;
+            if (!renew)
+            {
+                m.CommandIssuedTime = now;
+                m.NextResponseMoveAt = now + 0.25f;
+                m.ResponseCover = default;
+                m.NextContactAt = 0f;
+            }
+            else if (!moved || now - m.LastFocusSyncAt < 0.35f) return true;
+
+            m.LastFocusSyncAt = -99f;
+            try
+            {
+                if (bot.Medecine?.Using == true || IsMemberBusyWithGrenade(m) || m.MedicRequestedUntil > now ||
+                    m.TacticalAction != EchelonTacticalActionType.None) return true;
+                // Do not drag a weapon off a live target between the order event and the
+                // next selection tick. The latter arbitrates the mark and close threats.
+                var current = bot.Memory?.GoalEnemy;
+                if (current == null || !HasDirectLane(m, current))
+                    bot.Steering?.LookToPoint(point + Vector3.up * 1.25f);
+                SyncFocusFireTarget(m, target);
+            }
+            catch (Exception)
+            {
+                // A stale controller can retry the stored bearing on the next tick.
+                // Keep dispatching the command to the remaining seats.
+                EchelonContactStats.Note(m, "error");
+            }
+            return true;
+        }
+
         public static bool HasActiveCombatOrder(EchelonMemberState m)
         {
             if (m == null || !m.IsAlive || m.IsDowned || m.HasUrgentRescueTask || m.IsBagOpenByCommander || ShouldEnforceHoldFireLayer(m))
@@ -95,7 +142,10 @@ namespace Gfl2.Destroyer
             if (m.CombatOrder == EchelonCombatOrderType.FocusFire)
             {
                 var t = m.FocusTargetPlayer;
-                if (t == null || t.HealthController == null || !t.HealthController.IsAlive)
+                if (t == null || t.HealthController == null || !t.HealthController.IsAlive
+                    || IsForbiddenNeutralTarget(t)
+                    || IsPlayerDowned(t) || m.BotOwner?.BotsGroup?.IsAlly(t) == true
+                    )
                 {
                     try { m.BotOwner?.ShootData?.EndShoot(); } catch { }
                     m.CombatOrder = EchelonCombatOrderType.None;
@@ -106,30 +156,65 @@ namespace Gfl2.Destroyer
             return true;
         }
 
+        // Read only. The generic CQB query can change GoalEnemy before checking the
+        // weapon ray, then the focus order would have to undo that change every tick.
+        private static EnemyInfo FindDirectAlternative(EchelonMemberState m, float radius)
+        {
+            var bot = m.BotOwner;
+            var contacts = bot.EnemiesController?.EnemyInfos;
+            if (contacts == null || contacts.Count == 0) return null;
+            EnemyInfo nearest = null;
+            foreach (var pair in contacts)
+            {
+                var candidate = pair.Value;
+                if (candidate == null || !candidate.IsVisible || !candidate.CanShoot ||
+                    !(candidate.Distance <= radius) || (nearest != null && candidate.Distance >= nearest.Distance) ||
+                    candidate.Person?.HealthController?.IsAlive != true || !Gfl2Ref.Same(candidate.Person, pair.Key) ||
+                    IsForbiddenNeutralTarget(candidate.Person) || IsPlayerDowned(candidate.Person) ||
+                    bot.BotsGroup?.IsAlly(candidate.Person) == true || !HasDirectLane(m, candidate)) continue;
+                nearest = candidate;
+            }
+            return nearest;
+        }
+
         private static void SyncFocusFireTarget(EchelonMemberState m, Player targetPlayer)
         {
             if (m?.BotOwner == null || targetPlayer == null) return;
-            float now = Time.time;
-            if (now - m.LastFocusSyncAt < 0.35f) return;
-            m.LastFocusSyncAt = now;
+            // Share each new bearing once. Repeating a sense report at 0.35 s
+            // intervals competes with native sightings, including another seat's.
+            if (m.LastFocusSyncAt >= 0f || AlliedBotsGroup == null) return;
             try
             {
-                if (AlliedBotsGroup != null)
+                if (AlliedBotsGroup.IsAlly(targetPlayer) || !AlliedBotsGroup.IsEnemy(targetPlayer) ||
+                    IsForbiddenNeutralTarget(targetPlayer) || IsPlayerDowned(targetPlayer)) return;
+                m.LastFocusSyncAt = Time.time;
+                var contacts = m.BotOwner.EnemiesController?.EnemyInfos;
+                if (contacts != null && contacts.TryGetValue(targetPlayer, out var live) && live != null &&
+                    Gfl2Ref.Same(live.Person, targetPlayer) && live.IsVisible) return;
+                foreach (var other in activeList)
                 {
-                    AlliedBotsGroup.AddEnemy(targetPlayer, EBotEnemyCause.addCauseGroup);
-                    AlliedBotsGroup.ReportAboutEnemy(targetPlayer, EEnemyPartVisibleType.Visible, m.BotOwner);
-                    AlliedBotsGroup.SetEnemyPos(targetPlayer, targetPlayer.Position, EEnemyPartVisibleType.Visible);
+                    if (other == null || other == m || !other.IsAlive || other.IsDowned) continue;
+                    var seen = other.BotOwner?.EnemiesController?.EnemyInfos;
+                    if (seen != null && seen.TryGetValue(targetPlayer, out var sight) && sight != null &&
+                        Gfl2Ref.Same(sight.Person, targetPlayer) && sight.IsVisible) return;
+                    if (other.CombatOrder == EchelonCombatOrderType.FocusFire &&
+                        Gfl2Ref.Same(other.FocusTargetPlayer, targetPlayer) && other.LastFocusSyncAt >= 0f &&
+                        Time.time - other.LastFocusSyncAt < 0.35f &&
+                        (m.CombatOrderPoint - other.CombatOrderPoint).sqrMagnitude < 1f) return;
                 }
-                if (m.BotOwner.EnemiesController?.EnemyInfos != null &&
-                    m.BotOwner.EnemiesController.EnemyInfos.TryGetValue(targetPlayer, out var ei) && ei != null &&
-                    m.BotOwner.Memory != null)
-                {
-                    m.BotOwner.Memory.GoalEnemy = ei;
-                }
+                AlliedBotsGroup.ReportAboutEnemy(targetPlayer, EEnemyPartVisibleType.Sence, m.BotOwner);
+                AlliedBotsGroup.SetEnemyPos(targetPlayer, m.CombatOrderPoint, EEnemyPartVisibleType.Sence);
+                // Only TickSelectedTarget may change the goal after checking sight.
             }
             catch { }
         }
 
+        /// <summary>
+        /// Decides whether Priority 125 (`EchelonCombatOrderLayer`) should take direct aim/fire control:
+        ///   - SuppressPoint: always owns firing until duration expires.
+        ///   - FocusFire: the Demo tracks the marked angle and only elects a verified
+        ///     target in the execution tick. Other builds can yield lost sight to SAIN.
+        /// </summary>
         public static bool ShouldRunCombatOrderLayer(EchelonMemberState m)
         {
             if (!HasActiveCombatOrder(m)) return false;
@@ -151,29 +236,30 @@ namespace Gfl2.Destroyer
                 var targetPlayer = m.FocusTargetPlayer;
                 if (targetPlayer == null) return false;
 
-                // Never tunnel-vision a distant FocusFire mark while an unengaged flanker rushes within <=10m
-                if (HasCloseCqbContact(m, 10f, 5f, out var cqbThreat) &&
-                    cqbThreat?.Person != null && !Gfl2Ref.Same(cqbThreat.Person, targetPlayer))
-                {
-                    return false;
-                }
 
                 SyncFocusFireTarget(m, targetPlayer);
 
                 var bot = m.BotOwner;
                 if (bot == null) return false;
+                // A sniper can reacquire a mark that came back into range. Do not
+                // read a hidden player's live position to make a range decision.
+                bool hasSight = false;
+                var contacts = bot.EnemiesController?.EnemyInfos;
+                if (contacts != null && contacts.TryGetValue(targetPlayer, out var sighting) &&
+                    sighting != null && sighting.IsVisible && Gfl2Ref.Same(sighting.Person, targetPlayer))
+                {
+                    hasSight = true;
+                    m.CombatOrderPoint = sighting.CurrPosition;
+                }
                 bool sniperRangeBlocked = RoleOf(m) == EchelonRole.Sniper &&
                                           (m.Lock != EchelonLock.SniperOverwatch || !m.WaypointAnchorReached) &&
-                                          (targetPlayer.Position - m.Player.Position).sqrMagnitude > 100f * 100f;
+                                          (m.CombatOrderPoint - m.Player.Position).sqrMagnitude > 100f * 100f;
                 if (sniperRangeBlocked) return false;
 
-                if (bot.EnemiesController?.EnemyInfos != null &&
-                    bot.EnemiesController.EnemyInfos.TryGetValue(targetPlayer, out var ei) && ei != null)
-                {
-                    if (ei.IsVisible && ei.CanShoot)
-                        return true;
-                }
+                if (hasSight) return true;
 
+                // A mobile escort needs a facing and a path even without an external combat layer.
+                if (m.Order == EchelonOrder.Follow) return true;
                 // Anchored Dolls (HoldPosition / MoveToPoint / SniperOverwatch) stay focused on the marked angle;
                 // mobile Dolls yield to SAIN so they can flank, peek, or take cover when LOS breaks!
                 return m.Order == EchelonOrder.HoldPosition || m.Order == EchelonOrder.MoveToPoint;
@@ -299,21 +385,36 @@ namespace Gfl2.Destroyer
             if (RoleOf(rescuer) != EchelonRole.Medic) return false;
             float now = Time.time;
             if (now - rescuer.LastRescueSmokeAt < 15.0f) return false;
+            if (now < rescuer.NextRescueSmokeAttempt) return false;
 
             var bot = rescuer.BotOwner;
             if (bot == null) return false;
             float distToPatient = Vector3.Distance(rescuer.Player.Position, patient.Position);
             if (distToPatient < 3.5f || distToPatient > 24.0f) return false;
 
-            // Only pop smoke when there is genuine hostile threat near the downed ally
+            rescuer.NextRescueSmokeAttempt = now + 0.5f;
+            // Use a teammate's visible contact near the patient if the medic has no direct view.
             var ge = bot.Memory?.GoalEnemy;
+            if (ge == null || !ge.IsVisible)
+            {
+                for (int i = 0; i < activeList.Count; i++)
+                {
+                    var ally = activeList[i];
+                    if (ally == null || !ally.IsAlive || ally.IsDowned) continue;
+                    var seen = ally.BotOwner?.Memory?.GoalEnemy;
+                    if (seen == null || !seen.IsVisible || seen.Person?.HealthController?.IsAlive != true ||
+                        IsForbiddenNeutralTarget(seen.Person) || (seen.CurrPosition - patient.Position).sqrMagnitude > 9.5f * 9.5f) continue;
+                    ge = seen;
+                    break;
+                }
+            }
             bool underThreat = bot.Memory?.IsUnderFire == true ||
                                (ge != null && (ge.IsVisible || ge.Distance < 38f)) ||
                                (now - LastSquadHitTime) <= 6.0f;
             if (!underThreat) return false;
 
             Vector3 smokeTarget = patient.Position;
-            if (ge != null && ge.CurrPosition.sqrMagnitude > 0.01f)
+            if (ge != null && ge.IsVisible && ge.CurrPosition.sqrMagnitude > 0.01f)
             {
                 Vector3 toThreat = ge.CurrPosition - patient.Position;
                 float threatDist = toThreat.magnitude;
@@ -694,56 +795,39 @@ namespace Gfl2.Destroyer
 
                 try
                 {
+                    var immediate = FindDirectAlternative(m, 10f);
+                    if (immediate != null &&
+                        immediate.IsVisible && immediate.CanShoot && !Gfl2Ref.Same(immediate.Person, targetPlayer) &&
+                        !IsPlayerDowned(immediate.Person) && bot.BotsGroup?.IsAlly(immediate.Person) != true &&
+                        HasDirectLane(m, immediate))
+                    {
+                        TickSelectedTarget(m, immediate);
+                        return;
+                    }
                     SyncFocusFireTarget(m, targetPlayer);
                     if (bot.EnemiesController?.EnemyInfos != null &&
                         bot.EnemiesController.EnemyInfos.TryGetValue(targetPlayer, out var ei) && ei != null)
                     {
-                        if (bot.Memory != null) bot.Memory.GoalEnemy = ei;
-                        if (ei.IsVisible && ei.CanShoot)
+                        if (ei.IsVisible && Gfl2Ref.Same(ei.Person, targetPlayer))
                         {
+                            m.CombatOrderPoint = ei.CurrPosition;
                             EnsureEchelonMovementAuthority(bot);
                             if (bot.BotLay != null && bot.BotLay.IsLay) bot.BotLay.IsLay = false;
-                            bot.Sprint(false, false);
-                            bot.Mover?.Stop();
-                            Vector3 aimPos = ResolveAimPointWithHeadPriority(m, ei);
-                            var aiming = bot.AimingManager?.CurrentAiming;
-                            var wm = bot.WeaponManager;
-                            if (wm != null && !wm.HaveBullets)
-                            {
-                                bot.ShootData?.EndShoot();
-                                wm.Reload?.TryReload();
-                                return;
-                            }
-                            if (aiming != null)
-                            {
-                                aiming.SetTarget(BotAimTarget.Enemy(aimPos, ELookObstacleType.None));
-                                bot.AimingManager.NodeUpdate();
-                                if (aiming.IsReady && wm != null && wm.HaveBullets && bot.ShootData != null)
-                                {
-                                    Vector3 weaponRoot = m.Player?.PlayerBones?.WeaponRoot != null
-                                        ? m.Player.PlayerBones.WeaponRoot.position
-                                        : (bot.Position + Vector3.up * 1.35f);
-                                    if (bot.ShootData.CheckFriendlyFire(weaponRoot, aiming.RealTargetPoint))
-                                        bot.ShootData.EndShoot();
-                                    else
-                                        bot.ShootData.Shoot();
-                                }
-                                else
-                                {
-                                    bot.ShootData?.EndShoot();
-                                }
-                            }
-                            m.LastCombatEngageTime = now;
+                            if (ei.CanShoot && HasDirectLane(m, ei)) bot.Mover?.Stop();
+                            var state = TickSelectedTarget(m, ei);
+                            if (state == EchelonEngageState.WatchingThreat && (!ei.CanShoot || !HasDirectLane(m, ei)))
+                                RepositionForMark(m, now);
                             return;
                         }
                     }
-                    bot.ShootData?.EndShoot();
+                    if (m.TrackingEnemy != null || bot.ShootData?.Shooting == true) StopEngagementBurst(m, bot);
                     if (m.Order == EchelonOrder.HoldPosition || m.Order == EchelonOrder.MoveToPoint)
                     {
                         bot.Sprint(false, false);
                         bot.Mover?.Stop();
                     }
-                    bot.Steering?.LookToPoint(targetPlayer.Position + Vector3.up * 1.25f);
+                    RepositionForMark(m, now);
+                    bot.Steering?.LookToPoint(m.CombatOrderPoint + Vector3.up * 1.25f);
                 }
                 catch { }
                 return;
@@ -796,6 +880,12 @@ namespace Gfl2.Destroyer
                     {
                         aiming.SetTarget(BotAimTarget.Enemy(aimPt, ELookObstacleType.None));
                         bot.AimingManager.NodeUpdate();
+                        if (!HasActiveCombatOrder(m) || m.CombatOrder != EchelonCombatOrderType.SuppressPoint ||
+                            !Gfl2Ref.Same(aiming, bot.AimingManager?.CurrentAiming) || wm?.Reload?.Reloading == true)
+                        {
+                            if (bot.ShootData?.Shooting == true) bot.ShootData.EndShoot();
+                            return;
+                        }
                         if (burstOn && aiming.IsReady && wm != null && wm.HaveBullets && bot.ShootData != null)
                         {
                             Vector3 weaponRoot = m.Player?.PlayerBones?.WeaponRoot != null
@@ -803,20 +893,23 @@ namespace Gfl2.Destroyer
                                 : (bot.Position + Vector3.up * 1.35f);
                             if (!EchelonTacticalSight.Clear(weaponRoot, aiming.RealTargetPoint) ||
                                 bot.ShootData.CheckFriendlyFire(weaponRoot, aiming.RealTargetPoint))
-                                bot.ShootData.EndShoot();
-                            else
-                                bot.ShootData.Shoot();
+                            {
+                                if (bot.ShootData.Shooting) bot.ShootData.EndShoot();
+                                return;
+                            }
+                            if (!bot.ShootData.Shooting && !bot.ShootData.Shoot()) return;
+                            if (bot.ShootData.Shooting) m.LastCombatEngageTime = now;
                         }
                         else
                         {
-                            bot.ShootData?.EndShoot();
+                            if (bot.ShootData?.Shooting == true) bot.ShootData.EndShoot();
                         }
                     }
                     else
                     {
                         bot.Steering?.LookToPoint(aimPt);
+                        if (bot.ShootData?.Shooting == true) bot.ShootData.EndShoot();
                     }
-                    m.LastCombatEngageTime = now;
                 }
                 catch { }
             }
@@ -825,8 +918,13 @@ namespace Gfl2.Destroyer
 
     internal sealed partial class EchelonRaidManager
     {
-        private static Player FindCrosshairHostile(Player mainPlayer, Ray ray, float maxDist, out Vector3 lockPoint)
+        private static Player FindCrosshairHostile(Player mainPlayer, Ray ray, float maxDist, out Vector3 lockPoint) =>
+            FindCrosshairTarget(mainPlayer, ray, maxDist, out lockPoint, out _);
+
+        private static Player FindCrosshairTarget(Player mainPlayer, Ray ray, float maxDist,
+            out Vector3 lockPoint, out bool protectedPoint)
         {
+            protectedPoint = false;
             lockPoint = default;
             var world = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
             var players = world?.AllAlivePlayersList;
@@ -836,14 +934,25 @@ namespace Gfl2.Destroyer
             for (int i = 0; i < players.Count; i++)
             {
                 var p = players[i];
-                if (p == null || Gfl2Ref.Same(p, mainPlayer) || !p.IsAI ||
-                    p.HealthController?.IsAlive != true || EchelonRuntime.IsEchelonProfile(p.ProfileId) ||
-                    EchelonRuntime.IsForbiddenNeutralTarget(p)) continue;
+                if (p == null || Gfl2Ref.Same(p, mainPlayer) || p.HealthController?.IsAlive != true) continue;
                 if ((p.Position - mainPlayer.Position).sqrMagnitude > maxDist * maxDist) continue;
                 EchelonTacticalSight.BodyPoints(p, out var chest, out var head);
                 bool torso = EchelonTacticalSight.TryAimPart(ray, chest, ref bestAngle);
                 bool face = head != chest && EchelonTacticalSight.TryAimPart(ray, head, ref bestAngle);
                 if (!torso && !face) continue;
+                // Evaluate the nearest angular hit before allowing automatic point
+                // suppression. A protected actor under the crosshair is not empty ground.
+                var enemyGroup = p.AIData?.BotOwner?.BotsGroup;
+                protectedPoint = !p.IsAI || EchelonRuntime.IsEchelonProfile(p.ProfileId) ||
+                    EchelonRuntime.IsPlayerDowned(p) || EchelonRuntime.IsForbiddenNeutralTarget(p) ||
+                    EchelonRuntime.AlliedBotsGroup?.IsAlly(p) == true || enemyGroup == null ||
+                    enemyGroup.IsAlly(mainPlayer) || !IsWildHostileToCommander(p, enemyGroup, mainPlayer);
+                if (protectedPoint)
+                {
+                    best = null;
+                    lockPoint = default;
+                    continue;
+                }
                 lockPoint = face ? head : chest;
                 best = p;
             }
@@ -864,8 +973,14 @@ namespace Gfl2.Destroyer
             int mask = EchelonRuntime.SelectSeats(target);
             if (overrideSeatMask != 0) mask &= overrideSeatMask;
 
-            Player focusEnemy = !forceSuppress ? FindCrosshairHostile(mainPlayer,
-                EchelonTacticalSight.AimRay(mainPlayer), EchelonTacticalSight.FocusRange, out _) : null;
+            bool protectedPoint = false;
+            Player focusEnemy = !forceSuppress ? FindCrosshairTarget(mainPlayer,
+                EchelonTacticalSight.AimRay(mainPlayer), EchelonTacticalSight.FocusRange, out _, out protectedPoint) : null;
+            if (protectedPoint)
+            {
+                NotificationManagerClass_Notify(ExiliumLanguage.Choice("准星处为非敌对目标，已取消指令", "Non-hostile target. Order cancelled."));
+                return;
+            }
             if (forceFocus && focusEnemy == null)
             {
                 NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"No visible target within {EchelonTacticalSight.FocusRange:F0} m." : $"准星 {EchelonTacticalSight.FocusRange:F0} 米内未发现可见的敌方目标"));
@@ -879,16 +994,13 @@ namespace Gfl2.Destroyer
 
             if (focusEnemy != null)
             {
+                var known = focusEnemy.Position;
                 foreach (var m in EchelonRuntime.ActiveMembers)
                 {
                     int bit = 1 << (m.Seat - 1);
                     if ((mask & bit) == 0 || !m.IsAlive || m.IsDowned || EchelonRuntime.ShouldEnforceHoldFireLayer(m)) continue;
                     if (EchelonRuntime.RoleOf(m) == EchelonRole.Melee) continue;
-                    m.CombatOrder = EchelonCombatOrderType.FocusFire;
-                    m.FocusTargetPlayer = focusEnemy;
-                    m.LastFocusSyncAt = -99f;
-                    m.CombatOrderUntil = now + 12.0f;
-                    m.CommandIssuedTime = now;
+                    if (!EchelonRuntime.ApplyFocusMark(m, focusEnemy, known, now)) continue;
                     applied++;
                     appliedMask |= bit;
                     if (firstResponder == null) firstResponder = m;

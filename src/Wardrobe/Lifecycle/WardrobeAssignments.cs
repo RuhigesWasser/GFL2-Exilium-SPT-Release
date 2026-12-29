@@ -41,13 +41,27 @@ namespace Gfl2.Destroyer
         }
     }
 
+#pragma warning disable 0649
     internal sealed class EnemyDefaultManifest
     {
         public int version;
         public Dictionary<string, string[]> roles;
         public Dictionary<string, string[]> groupFallbacks;
     }
+#pragma warning restore 0649
 
+    // Modular per-slot & per-enemy assignment store with immediate cold-start persistence.
+    // - Self Scav (self.scav): integrated under Self with 3 explicit modes:
+    //     * SyncWithPmc ($sync_pmc / unset) -> mirrors Player PMC (including Male Commander, 69 dolls, or Original)
+    //     * Custom -> Male Commander OR any of the 69 playable dolls
+    //     * Original ($original) -> vanilla Tarkov Scav
+    // - Escorts (escort.1..4): 2 explicit states (69 Playable Doll / Original). Never Male Commander.
+    // - Remote Player: 3 explicit states (Follow Sync / 69 Playable Doll / Original). Never Male Commander.
+    // - Enemies (68 WildSpawnType roles organized into 6 nested categories):
+    //     * Default ($default / unset) -> curated GFL2 enemy overhaul model/pool from enemy-defaults.json
+    //     * Custom (single 69-doll ID for unique bosses/characters; single OR $pool:id1|id2|... for group-spawned roles)
+    //     * Original ($original) -> vanilla Tarkov appearance & audio
+    // - Enemy models (gfl2.enemy.*) are NEVER cross-assignable in Custom mode.
     internal sealed class WardrobeAssignments
     {
         internal const string Original = "$original";

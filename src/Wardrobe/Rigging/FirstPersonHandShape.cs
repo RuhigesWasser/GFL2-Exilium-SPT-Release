@@ -6,6 +6,9 @@ using Object=UnityEngine.Object;
 
 namespace Gfl2.Destroyer
 {
+    // Source-space data shared by users of an outfit. Keep the original view
+    // mesh as a fail-safe. Its vertex positions were already retargeted by the
+    // old baker and cannot be used as a rest pose for the new hand.
     internal sealed partial class FirstPersonHandShape
     {
         internal const int SideCount=23,Total=46;

@@ -1,15 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using TMPro;
 using UnityEngine;
 
 namespace Gfl2.MainMenu
 {
     /// <summary>
-    /// Loads and caches 2x Retina 1:1 RGBA UI module plates, frosted-glass stencil masks, icons,
-    /// and a dynamic OS bold sans-serif TMP_FontAsset (Microsoft YaHei Bold / Segoe UI Semibold)
-    /// so runtime telemetry numbers match baked commercial typography without EFT Bender distortion.
+    /// Loads and caches UI module plates, frosted-glass stencil masks and icons.
     /// </summary>
     internal static class V4SpriteBank
     {
@@ -17,8 +14,6 @@ namespace Gfl2.MainMenu
         private static readonly Dictionary<string, Texture2D> TextureCache = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
         private static readonly List<Texture2D> OwnedTextures = new List<Texture2D>();
         private static string _uiDir;
-        private static TMP_FontAsset _modernBoldFont;
-        private static bool _fontAttempted;
 
         public static void EnsureInitialized(string pluginDir)
         {
@@ -26,113 +21,6 @@ namespace Gfl2.MainMenu
             string candidate = Path.Combine(pluginDir, "Assets", "ui_v4");
             if (!string.Equals(_uiDir, candidate, StringComparison.OrdinalIgnoreCase))
                 _uiDir = candidate;
-        }
-
-        public static TMP_FontAsset GetModernBoldFont(TMP_FontAsset eftFallback)
-        {
-            if (_modernBoldFont != null)
-                return _modernBoldFont;
-            if (_fontAttempted)
-                return eftFallback;
-            _fontAttempted = true;
-
-            try
-            {
-                // BSG strips TMP Resources/Shaders into bundles, leaving ShaderUtilities.k_ShaderRef_MobileSDF null
-                // so TMP_FontAsset.CreateFontAsset throws ArgumentNullException(shader) unless seeded from eftFallback!
-                Shader sdfShader = eftFallback != null && eftFallback.material != null
-                    ? eftFallback.material.shader
-                    : Shader.Find("TextMeshPro/Mobile/Distance Field");
-                if (sdfShader != null)
-                {
-                    ShaderUtilities.k_ShaderRef_MobileSDF = sdfShader;
-                    ShaderUtilities.k_ShaderRef_MobileBitmap = sdfShader;
-                }
-
-                string fontsDir = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
-                if (string.IsNullOrEmpty(fontsDir))
-                    fontsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
-
-                var candidateFactories = new List<(Func<Font> create, string label)>
-                {
-                    (() => Font.CreateDynamicFontFromOSFont(
-                        new[] { "Microsoft YaHei Bold", "Microsoft YaHei UI Bold", "Microsoft YaHei", "SimHei" }, 36),
-                        "OS:MicrosoftYaHeiBold")
-                };
-
-                foreach (string fn in new[] { "msyhbd.ttc", "NotoSansSC-VF.ttf", "segoeuib.ttf", "msyh.ttc" })
-                {
-                    string fp = Path.Combine(fontsDir, fn);
-                    if (File.Exists(fp))
-                        candidateFactories.Add((() => new Font(fp), "File:" + fn));
-                }
-
-                TMP_FontAsset primaryTmp = null;
-                string loadedPrimaryName = null;
-                foreach (var item in candidateFactories)
-                {
-                    Font font = item.create();
-                    if (font == null) continue;
-                    var candidate = TMP_FontAsset.CreateFontAsset(font);
-                    if (candidate != null && candidate.TryAddCharacters("0123456789,Lv.pxfield()[]", out _))
-                    {
-                        primaryTmp = candidate;
-                        loadedPrimaryName = item.label;
-                        break;
-                    }
-                    DestroyFailedFontAsset(candidate, font);
-                }
-
-                if (primaryTmp != null)
-                {
-                    primaryTmp.name = "ElmoV4_ModernBoldDynamicTMP";
-                    if (primaryTmp.fallbackFontAssetTable == null)
-                        primaryTmp.fallbackFontAssetTable = new Il2CppSystem.Collections.Generic.List<TMP_FontAsset>();
-
-                    if (!primaryTmp.TryAddCharacters("看板闪电模组邮件纯享设置退出手册", out _))
-                    {
-                        var dynCjk = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei Bold", "Microsoft YaHei", "SimHei" }, 36);
-                        if (dynCjk != null)
-                        {
-                            var cjkTmp = TMP_FontAsset.CreateFontAsset(dynCjk);
-                            if (cjkTmp != null && cjkTmp.TryAddCharacters("看板闪电模组邮件手册", out _))
-                                primaryTmp.fallbackFontAssetTable.Add(cjkTmp);
-                            else
-                                DestroyFailedFontAsset(cjkTmp, dynCjk);
-                        }
-                    }
-
-                    if (eftFallback != null)
-                        primaryTmp.fallbackFontAssetTable.Add(eftFallback);
-
-                    _modernBoldFont = primaryTmp;
-                    Plugin.Log?.LogInfo("[ElmoMainMenu] Initialized OS Bold TMP font: " + loadedPrimaryName);
-                    return _modernBoldFont;
-                }
-            }
-            catch (Exception ex)
-            {
-                Plugin.Log?.LogWarning("[ElmoMainMenu] OS Bold TMP creation fallback: " + ex);
-            }
-
-            return eftFallback;
-        }
-
-        private static void DestroyFailedFontAsset(TMP_FontAsset asset, Font sourceFont)
-        {
-            if (asset != null)
-            {
-                if (asset.atlasTextures != null)
-                {
-                    for (int i = 0; i < asset.atlasTextures.Length; i++)
-                        if (asset.atlasTextures[i] != null) UnityEngine.Object.Destroy(asset.atlasTextures[i]);
-                }
-                if (asset.material != null)
-                    UnityEngine.Object.Destroy(asset.material);
-                UnityEngine.Object.Destroy(asset);
-            }
-            if (sourceFont != null)
-                UnityEngine.Object.Destroy(sourceFont);
         }
 
         public static Sprite Get(string fileName, Vector4 nineSliceBorder = default, float pixelsPerUnit = 100f)

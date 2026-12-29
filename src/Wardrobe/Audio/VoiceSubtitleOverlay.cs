@@ -15,6 +15,16 @@ using Object = UnityEngine.Object;
 
 namespace Gfl2.Destroyer
 {
+    // Displays accurate Chinese subtitles synchronized to real voice playback:
+    // - Always shows for Friendlies (Local Player, Co-op Allies, Escorts).
+    // - Shows for Enemies ONLY when:
+    //     1) The enemy is a unique named anime-girl Boss / Special Named Follower, OR iconic unique Boss (Kaban / Reshala)
+    //        (explicitly excluding generic Scavs, PMCs, and Kaban/Reshala's generic guards/minions!).
+    //     2) The enemy's voice is genuinely audible to the player (3D distance + BetterSource occlusion + wall linecast gate — zero wallhack!).
+    // - Uses 3 distinct speaker name colors to clearly distinguish:
+    //     * 友军 (Local / Allies / Escorts):  #7CE8FF (清澈天青蓝)
+    //     * 敌军 (Enemy Bosses / Kaban / Reshala): #FF6B6B (警示绯红)
+    //     * 跟班 (Special Named Enemy Followers):  #FFB36B (警示琥珀橙)
     internal sealed class VoiceSubtitleOverlay : IDisposable
     {
         [Serializable]
@@ -29,10 +39,16 @@ namespace Gfl2.Destroyer
         private sealed class ActiveEntry
         {
             public BaseSpeaker Speaker;
+            public GameWorld World;
             public string SpeakerName;
             public string ColorHex;
             public string Text;
+            public string VoicePath, EnglishLine, EnglishName;
             public string FormattedText;
+            public AudioSource PlaybackSource;
+            public AudioClip PlaybackClip;
+            public bool WaitingForPlayback;
+            public int PendingReads;
             public float StartTime;
             public float EndTime;
             public bool PersistOnDeath;
@@ -185,10 +201,34 @@ namespace Gfl2.Destroyer
         private readonly Dictionary<string, string> subtitleLines = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> gruntFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly List<ActiveEntry> activeEntries = new List<ActiveEntry>(4);
+        private int captionRevision = -1;
 
         private GameObject canvasGo;
         private readonly RowWidgets[] rows = new RowWidgets[2];
         private TMP_FontAsset resolvedFont;
+        private TMP_FontAsset indexedFace;
+        private SubtitlePairs subtitlePairs;
+
+        private void UpdateLocalPairs(TMP_FontAsset face)
+        {
+            try
+            {
+                if (!face) return;
+                if (indexedFace != face)
+                {
+                    subtitlePairs = null;
+                    indexedFace = face;
+                    var path = ExiliumTypography.LocalUiSource(face);
+                    if (path != null) subtitlePairs = SubtitlePairs.TryOpen(face, path);
+                }
+                subtitlePairs?.Apply(face);
+            }
+            catch
+            {
+                // Leave the normal TextMeshPro queue intact on unsupported runtimes.
+                subtitlePairs = null;
+            }
+        }
         private readonly string catalogPath;
         private bool catalogLoaded;
 
@@ -204,15 +244,17 @@ namespace Gfl2.Destroyer
                 true,
                 "战局内同步显示友军、人形Boss及特殊跟班（及Kaban/Reshala）的中文语音字幕（敌方仅在真实可听范围内显示，三色区分友军/敌军/跟班）。");
 
-            if (enabledConfig.Value)
-                LoadCatalog(catalogPath);
-            enabledConfig.SettingChanged += (_, __) =>
-            {
-                if (enabledConfig.Value && !catalogLoaded)
-                    LoadCatalog(catalogPath);
-            };
+            // SquadVoiceFilter50 needs the source lines even with the subtitle HUD off.
+            LoadCatalog(catalogPath);
+            enabledConfig.SettingChanged += OnEnabledChanged;
             instance = this;
             InstallMiyakoBridge(harmony);
+        }
+
+        private void OnEnabledChanged(object sender, EventArgs args)
+        {
+            if (enabledConfig.Value && !catalogLoaded)
+                LoadCatalog(catalogPath);
         }
 
         private void LoadCatalog(string path)
@@ -578,10 +620,15 @@ namespace Gfl2.Destroyer
                 return "No:Grunt";
 
             string speakerName = ResolveSurfaceSkinName(choice);
+            string englishName = null;
             if (string.IsNullOrEmpty(speakerName))
-                speakerName = bossRole == WildSpawnType.bossBoar ? ExiliumLanguage.Choice("纵火者", "Arsonist") : ExiliumLanguage.Choice("袭击者", "Raider");
+            {
+                speakerName = bossRole == WildSpawnType.bossBoar ? "纵火者" : "袭击者";
+                englishName = bossRole == WildSpawnType.bossBoar ? "Arsonist" : "Raider";
+            }
             var caption = pool[Math.Abs(Environment.TickCount) % pool.Length];
-            EnqueueEntry(speaker, speakerName, ColorEnemyBoss, ExiliumLanguage.Choice(caption.Source, caption.English), clipDuration, persistDeath: false);
+            EnqueueEntry(speaker, speakerName, ColorEnemyBoss, caption.Source, clipDuration, false,
+                englishLine: caption.English, englishName: englishName);
             return "Yes";
         }
 
@@ -608,7 +655,7 @@ namespace Gfl2.Destroyer
             bool friendlySide = isLocalPlayer || isEscort || isFriendly;
             bool isSpecialFollower = false;
 
-            string normKey = relativeWavPath.Replace('\\', '/');
+            string normKey = ExiliumLanguage.VoiceKey(relativeWavPath);
             if (!friendlySide)
             {
                 bool isScriptedInteraction = normKey.StartsWith("interactions/", StringComparison.OrdinalIgnoreCase);
@@ -637,7 +684,7 @@ namespace Gfl2.Destroyer
                 return "No:Grunt";
 
             // Keep the source catalog intact for address and battlefield keyword checks.
-            if (!subtitleLines.TryGetValue(ExiliumLanguage.VoiceKey(normKey), out string sourceLine) || string.IsNullOrEmpty(sourceLine))
+            if (!subtitleLines.TryGetValue(normKey, out string sourceLine) || string.IsNullOrEmpty(sourceLine))
                 return "No:NoText";
 
             // Do not relabel the local Scav or a friendly escort as a hostile unit.
@@ -646,81 +693,148 @@ namespace Gfl2.Destroyer
             string colorHex = friendlySide ? ColorFriendly : (isSpecialFollower ? ColorEnemyFollower : ColorEnemyBoss);
             bool persistDeath = isLocalPlayer && (trigger == EPhraseTrigger.OnDeath || trigger == EPhraseTrigger.OnAgony);
 
-            EnqueueEntry(speaker, charName, colorHex, ExiliumLanguage.Subtitle(normKey, sourceLine), clipDuration, persistDeath);
+            EnqueueEntry(speaker, charName, colorHex, sourceLine, clipDuration, persistDeath, normKey);
             return "Yes";
         }
 
         private static string FormatEntryText(string colorHex, string speakerName, string text)
         {
+            speakerName = ExiliumTypography.Clean(speakerName);
+            text = ExiliumTypography.Clean(text);
             if (ExiliumLanguage.Active)
                 return "<color=" + colorHex + ">[" + ExiliumLanguage.Display(speakerName) + "]</color>  " + text;
             return "<color=" + colorHex + ">【" + speakerName + "】</color>  「" + text + "」";
         }
 
-        private void EnqueueEntry(BaseSpeaker speaker, string charName, string colorHex, string line, float clipDuration, bool persistDeath)
+        private static void FormatEntry(ActiveEntry entry)
+        {
+            string name = entry.EnglishName == null ? entry.SpeakerName : ExiliumLanguage.Choice(entry.SpeakerName, entry.EnglishName);
+            string original = entry.Text == "（喘息）" ? ExiliumLanguage.Display(entry.Text) : entry.Text;
+            string text = entry.EnglishLine == null ? ExiliumLanguage.Subtitle(entry.VoicePath, original) :
+                ExiliumLanguage.Choice(entry.Text, entry.EnglishLine);
+            entry.FormattedText = FormatEntryText(entry.ColorHex, name, text);
+        }
+
+        private void EnqueueEntry(BaseSpeaker speaker, string charName, string colorHex, string line, float clipDuration,
+            bool persistDeath, string voicePath = null, string englishLine = null, string englishName = null)
         {
             float now = Time.unscaledTime;
             float hold = Mathf.Clamp(clipDuration + 0.38f, 1.75f, 18.0f);
-            string formatted = FormatEntryText(colorHex, charName, line);
-
-            for (int i = 0; i < activeEntries.Count; i++)
+            // Replace the speaker's previous line at the newest end of the two-row queue.
+            for (int i = activeEntries.Count - 1; i >= 0; i--)
             {
-                if (Gfl2Ref.Same(activeEntries[i].Speaker, speaker))
-                {
-                    activeEntries[i].SpeakerName = charName;
-                    activeEntries[i].ColorHex = colorHex;
-                    activeEntries[i].Text = line;
-                    activeEntries[i].FormattedText = formatted;
-                    activeEntries[i].StartTime = now;
-                    activeEntries[i].EndTime = now + hold;
-                    activeEntries[i].PersistOnDeath = persistDeath;
-                    return;
-                }
+                var old = activeEntries[i];
+                if (now >= old.EndTime || (!old.IsMenuAudition && speaker != null && Gfl2Ref.Same(old.Speaker, speaker)))
+                    activeEntries.RemoveAt(i);
             }
 
             if (activeEntries.Count >= 2)
                 activeEntries.RemoveAt(0);
 
-            activeEntries.Add(new ActiveEntry
+            var entry = new ActiveEntry
             {
                 Speaker = speaker,
+                World = Singleton<GameWorld>.Instance,
                 SpeakerName = charName,
                 ColorHex = colorHex,
                 Text = line,
-                FormattedText = formatted,
+                VoicePath = voicePath,
+                EnglishLine = englishLine,
+                EnglishName = englishName,
                 StartTime = now,
                 EndTime = now + hold,
                 PersistOnDeath = persistDeath
-            });
+            };
+            FormatEntry(entry);
+            activeEntries.Add(entry);
         }
 
-        private TMP_FontAsset ResolveCjkFont()
+        internal static void ClearSpeaker(BaseSpeaker speaker)
         {
-            if (resolvedFont != null) return resolvedFont;
-            var existingTmp = Object.FindObjectsByType<TextMeshProUGUI>(FindObjectsSortMode.None);
-            for (int i = 0; i < existingTmp.Length; i++)
+            var entries = instance?.activeEntries;
+            if (speaker == null || entries == null) return;
+            for (int i = entries.Count - 1; i >= 0; --i)
+                if (!entries[i].IsMenuAudition && !entries[i].PersistOnDeath && Gfl2Ref.Same(entries[i].Speaker, speaker))
+                    entries.RemoveAt(i);
+        }
+
+        internal static void TrackLocalPlayback(BaseSpeaker speaker, AudioClip clip, AudioSource source)
+        {
+            var entries = instance?.activeEntries;
+            if (speaker == null || entries == null) return;
+            for (int i = entries.Count - 1; i >= 0; --i)
             {
-                var t = existingTmp[i];
-                if (t != null && t.font != null && t.gameObject.activeInHierarchy)
+                var entry = entries[i];
+                if (entry.IsMenuAudition || entry.PersistOnDeath || !Gfl2Ref.Same(entry.Speaker, speaker) ||
+                    entry.StartTime != Time.unscaledTime) continue;
+                if (!source || !clip || source.clip != clip)
+                    entries.RemoveAt(i);
+                else
                 {
-                    resolvedFont = t.font;
-                    return resolvedFont;
+                    entry.WaitingForPlayback = !source.isPlaying;
+                    entry.PlaybackSource = source;
+                    entry.PlaybackClip = clip;
                 }
+                return;
             }
-            for (int i = 0; i < existingTmp.Length; i++)
+        }
+
+        private void UpdateEntries(float now, GameWorld world)
+        {
+            int revision = ExiliumLanguage.Revision;
+            bool relabel = captionRevision != revision;
+            captionRevision = revision;
+            if (relabel) resolvedFont = null;
+            for (int i = activeEntries.Count - 1; i >= 0; --i)
             {
-                var t = existingTmp[i];
-                if (t != null && t.font != null)
+                var entry = activeEntries[i];
+                if (!entry.IsMenuAudition && !Gfl2Ref.Same(entry.World, world) && !(entry.PersistOnDeath && world == null))
                 {
-                    resolvedFont = t.font;
-                    return resolvedFont;
+                    activeEntries.RemoveAt(i);
+                    continue;
                 }
+                if (!ReferenceEquals(entry.PlaybackClip, null))
+                {
+                    // A direct source can be rebound to a line with no caption.
+                    // Keep the reading tail on natural completion, but never carry
+                    // the old text over to a replacement clip or stop that clip.
+                    var source = entry.PlaybackSource;
+                    if (!source || !entry.PlaybackClip || source.clip != entry.PlaybackClip)
+                    {
+                        activeEntries.RemoveAt(i);
+                        continue;
+                    }
+                    if (entry.WaitingForPlayback)
+                    {
+                        if (!source.isPlaying)
+                        {
+                            if (Time.timeScale <= .001f || Gfl2Bool.AudioListenerPause())
+                                entry.PendingReads = 0;
+                            else if (++entry.PendingReads >= 2 && now - entry.StartTime > .24f)
+                                activeEntries.RemoveAt(i);
+                            continue;
+                        }
+                        entry.EndTime += now - entry.StartTime;
+                        entry.StartTime = now;
+                        entry.WaitingForPlayback = false;
+                        FormatEntry(entry);
+                        continue;
+                    }
+                }
+                if (now >= entry.EndTime) activeEntries.RemoveAt(i);
+                else if (relabel) FormatEntry(entry);
             }
-            resolvedFont = TMP_Settings.defaultFontAsset;
+        }
+
+        private TMP_FontAsset ResolveCjkFont(TMP_FontAsset original)
+        {
+            // Menu audition and in-raid dialogue share an overlay across scenes.
+            // A random active label can be a Latin-only timer or an icon font.
+            if (!resolvedFont) resolvedFont = ExiliumTypography.UiFont(original ? original : TMP_Settings.defaultFontAsset);
             return resolvedFont;
         }
 
-        internal static void ShowMenuAuditionSubtitle(string speakerName, string text, bool isEnemy, float holdSeconds)
+        internal static void ShowMenuAuditionSubtitle(string speakerName, string text, bool isEnemy, float holdSeconds, string voicePath = null)
         {
             var inst = instance;
             if (inst == null || string.IsNullOrEmpty(text)) return;
@@ -737,18 +851,20 @@ namespace Gfl2.Destroyer
 
             string spkName = string.IsNullOrEmpty(speakerName) ? "战术人形" : speakerName;
             string colHex = isEnemy ? ColorEnemyBoss : ColorFriendly;
-            inst.activeEntries.Add(new ActiveEntry
+            var entry = new ActiveEntry
             {
                 Speaker = null,
                 SpeakerName = spkName,
                 ColorHex = colHex,
                 Text = text,
-                FormattedText = FormatEntryText(colHex, spkName, text),
+                VoicePath = voicePath,
                 StartTime = now,
                 EndTime = now + hold,
                 PersistOnDeath = true,
                 IsMenuAudition = true
-            });
+            };
+            FormatEntry(entry);
+            inst.activeEntries.Add(entry);
         }
 
         internal static void ClearMenuAuditionSubtitles()
@@ -768,11 +884,11 @@ namespace Gfl2.Destroyer
             {
                 if (resolvedFont == null)
                 {
-                    var f = ResolveCjkFont();
+                    var f = ResolveCjkFont(rows[0]?.Label?.font);
                     if (f != null)
                     {
                         for (int i = 0; i < rows.Length; i++)
-                            if (rows[i]?.Label != null) rows[i].Label.font = f;
+                            if (rows[i]?.Label != null) ExiliumTypography.SetCaption(rows[i].Label, f);
                     }
                 }
                 return;
@@ -807,8 +923,6 @@ namespace Gfl2.Destroyer
             vlg.childForceExpandWidth = false;
             vlg.childForceExpandHeight = false;
 
-            TMP_FontAsset font = ResolveCjkFont();
-
             for (int i = 0; i < rows.Length; i++)
             {
                 var rowGo = new GameObject("SubtitleRow_" + i, Il2CppInterop.Runtime.Il2CppType.Of<RectTransform>());
@@ -842,9 +956,8 @@ namespace Gfl2.Destroyer
                 var txtGo = new GameObject("Label", Il2CppInterop.Runtime.Il2CppType.Of<RectTransform>());
                 txtGo.transform.SetParent(rowGo.transform, false);
                 var label = txtGo.AddComponent<TextMeshProUGUI>();
-                if (font != null) label.font = font;
+                ExiliumTypography.SetCaption(label, ResolveCjkFont(label.font));
                 label.fontSize = 24f;
-                label.fontStyle = FontStyles.Bold;
                 label.color = new Color(0.98f, 0.99f, 1.00f, 1f);
                 label.alignment = TextAlignmentOptions.Center;
                 label.enableWordWrapping = true;
@@ -869,6 +982,173 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Budget only optional preparation work, never defer the visible caption itself.
+        private int captionCodeStep;
+        private int captionCodeFrame = -1;
+        internal static void PrepareLoadingCaptionCode(DestroyerAppearance plugin)
+        {
+            var overlay = instance;
+            if (overlay == null || !ReferenceEquals(overlay.owner, plugin) || overlay.captionCodeStep >= 6) return;
+            try
+            {
+                if (!overlay.enabledConfig.Value) return;
+                int frame = Time.frameCount;
+                if (overlay.captionCodeFrame == frame) return;
+                if (Singleton<AbstractGame>.Instantiated)
+                {
+                    var game = Singleton<AbstractGame>.Instance;
+                    if (!EchelonRaidManager.IsLiveObject(game) || game.Status == GameStatus.Started) return;
+                }
+                overlay.captionCodeFrame = frame;
+                int step = overlay.captionCodeStep++;
+                PrepareCaptionCode(step);
+            }
+            catch (Exception)
+            {
+                // Failure of optional runtime preparation must not affect regular caption rendering.
+                overlay.captionCodeStep = 6;
+            }
+        }
+        // Loading phase only. Resolve existing interop metadata and our own method bodies.
+        // No TMP instance, text, font engine, texture, feature queue or audio source is touched.
+        private static void PrepareCaptionCode(int step)
+        {
+            switch (step)
+            {
+                case 0:
+                    System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(
+                        typeof(Il2CppSystem.Collections.Generic.List<uint>).TypeHandle);
+                    break;
+                case 1:
+                    System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(
+                        typeof(Il2CppSystem.Collections.Generic.List<UnityEngine.TextCore.GlyphRect>).TypeHandle);
+                    break;
+                case 2:
+                    System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(
+                        ((Action<TextMeshProUGUI, string>)StageCaptionGlyphs).Method.MethodHandle);
+                    break;
+                case 3:
+                    System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(
+                        typeof(SubtitlePairs).GetMethod(nameof(SubtitlePairs.Apply),
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).MethodHandle);
+                    break;
+                case 4:
+                    System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(
+                        ((Func<TMP_FontAsset, string, SubtitlePairs>)SubtitlePairs.TryOpen).Method.MethodHandle);
+                    break;
+                case 5:
+                {
+                    // First wrapped list return resolves the generic argument as well.
+                    // Only an empty private list. No shared objects or static lists.
+                    var empty = new Il2CppSystem.Collections.Generic.List<UnityEngine.TextCore.GlyphRect>();
+                    try { System.GC.KeepAlive(empty.GetRange(0, 0)); }
+                    finally { System.GC.KeepAlive(empty); }
+                    break;
+                }
+            }
+        }
+        // Keep unsupported labels, fallback glyphs and nearly full atlases on TMP's normal path.
+        // This method runs only while measuring a changed, visible caption owned by this overlay.
+        private static void StageCaptionGlyphs(TextMeshProUGUI label, string formatted)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(formatted) || formatted.Length > 192 || !label ||
+                    !label.richText || label.isRightToLeftText || label.fontStyle != FontStyles.Normal ||
+                    label.fontWeight != FontWeight.Regular || label.m_TextPreprocessor != null ||
+                    label.text != formatted) return;
+                var style = label.m_TextStyle;
+                if (style != null && (!string.IsNullOrEmpty(style.styleOpeningDefinition) ||
+                    !string.IsNullOrEmpty(style.styleClosingDefinition))) return;
+                if (!formatted.StartsWith("<color=#7CE8FF>", StringComparison.Ordinal) &&
+                    !formatted.StartsWith("<color=#FF6B6B>", StringComparison.Ordinal) &&
+                    !formatted.StartsWith("<color=#FFB36B>", StringComparison.Ordinal)) return;
+                const int offset = 15;
+                int end = formatted.IndexOf("</color>  ", offset, StringComparison.Ordinal);
+                if (end <= offset + 1 || end + 10 >= formatted.Length ||
+                    !((formatted[offset] == '【' && formatted[end-1] == '】' && formatted[end+10] == '「' && formatted[formatted.Length-1] == '」') ||
+                      (formatted[offset] == '[' && formatted[end-1] == ']'))) return;
+
+                var font = label.font;
+                var path = ExiliumTypography.LocalUiSource(font);
+                if (path == null || Path.GetFileName(path) != "msyhbd.ttc" || !font || !font.sourceFontFile ||
+                    font.atlasPopulationMode != AtlasPopulationMode.Dynamic || !font.getFontFeatures ||
+                    !TMP_Settings.getFontFeaturesAtRuntime || font.atlasTextureCount != 1 ||
+                    font.atlasWidth != 2048 || font.atlasHeight != 2048 || font.atlasPadding != 7 ||
+                    font.atlasRenderMode != UnityEngine.TextCore.LowLevel.GlyphRenderMode.SDFAA) return;
+                var info = font.faceInfo;
+                if (info.faceIndex != 0 || info.pointSize != 72 || info.unitsPerEM != 2048) return;
+
+                // Only the simple color wrapper emitted by FormatEntryText. No tags, escapes,
+                // combining marks, directional controls, emoji or alternate font runs.
+                Span<char> needed = stackalloc char[40];
+                int count = 0;
+                for (int i = offset; i < formatted.Length; i++)
+                {
+                    if (i == end) i += 8;
+                    char c = formatted[i];
+                    if (!((c >= ' ' && c <= '~' && c != '<' && c != '>' && c != '\\') ||
+                          (c >= '\u4e00' && c <= '\u9fff') || (c >= '\u3041' && c <= '\u3096') ||
+                          (c >= '\u30a1' && c <= '\u30fa') || "，「」。！？、：；【】（）…—“”·ー～《》".IndexOf(c) >= 0)) return;
+                    if (font.HasCharacter((int)c) || needed.Slice(0, count).IndexOf(c) >= 0) continue;
+                    if (count == needed.Length) return;
+                    needed[count++] = c;
+                }
+                if (count < 2) return;
+                var queue = TMP_FontAsset.k_FontAssets_FontFeaturesUpdateQueue;
+                if (queue.Count != 0 && (queue.Count != 1 || !queue.Contains(font))) return;
+
+                // A conservative unused rectangle on this 72 px face. Reserve non-overlapping
+                // 128px padded cells with 128px gaps. The final cell needs no trailing gap. Do not expand or switch atlas pages.
+                var rects = font.m_FreeGlyphRects;
+                bool room = false;
+                for (int i = 0; i < rects.Count; i++)
+                {
+                    var rect = rects[i];
+                    if ((rect.width + 128) / 256 * ((rect.height + 128) / 256) >= count) { room = true; break; }
+                }
+                if (!room) return;
+                Span<uint> seen = stackalloc uint[40];
+                for (int i = 0; i < count; i++)
+                {
+                    uint id = font.GetGlyphIndex(needed[i]);
+                    if (id == 0 || id >= 29956 || seen.Slice(0, i).IndexOf(id) >= 0) return;
+                    seen[i] = id;
+                }
+
+                // Preserve first occurrence order, don't import features out of sequence,
+                // and keep UpdateLocalPairs after both rows. Never clear the global queue.
+                var pending = font.m_GlyphIndexListNewlyAdded;
+                int before = pending.Count;
+                try { font.TryAddCharacters(new string(needed.Slice(0, count)), out _, false); }
+                finally
+                {
+                    if (pending.Count > before) TMP_FontAsset.RegisterFontAssetForFontFeatureUpdate(font);
+                }
+            }
+            catch (Exception) { } // Always use the real preferredWidth below, including on fallback.
+        }
+
+        private bool HasReadyEntry()
+        {
+            for (int i = 0; i < activeEntries.Count; i++)
+                if (!activeEntries[i].WaitingForPlayback) return true;
+            return false;
+        }
+
+        private bool OnLeaveConfirmation()
+        {
+            // The native confirmation button occupies the subtitle row. The cursor
+            // alone is insufficient: the inventory and command wheel use it too.
+            if (!Cursor.visible || Cursor.lockState == CursorLockMode.Locked) return false;
+            var ui = EFT.UI.CommonUI.Instantiated ? EFT.UI.CommonUI.Instance : null;
+            var leave = ui ? ui.ReconnectionScreen : null;
+            if (!leave || !leave.isActiveAndEnabled) return false;
+            for (int i = 0; i < activeEntries.Count; ++i)
+                if (activeEntries[i].IsMenuAudition) return false;
+            return true;
+        }
+
         internal void Tick()
         {
             if (activeEntries.Count == 0)
@@ -883,34 +1163,17 @@ namespace Gfl2.Destroyer
                 if (canvasGo != null && canvasGo.activeSelf) canvasGo.SetActive(false);
                 return;
             }
-            if (!Singleton<GameWorld>.Instantiated)
-            {
-                for (int i = activeEntries.Count - 1; i >= 0; i--)
-                {
-                    if (!activeEntries[i].PersistOnDeath && !activeEntries[i].IsMenuAudition)
-                        activeEntries.RemoveAt(i);
-                }
-                if (activeEntries.Count == 0)
-                {
-                    if (canvasGo != null && canvasGo.activeSelf) canvasGo.SetActive(false);
-                    return;
-                }
-            }
-
             float now = Time.unscaledTime;
-            for (int i = activeEntries.Count - 1; i >= 0; i--)
-            {
-                if (now >= activeEntries[i].EndTime)
-                    activeEntries.RemoveAt(i);
-            }
+            UpdateEntries(now, Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null);
 
-            if (activeEntries.Count == 0)
+            // Poll playback first. A failed start needs neither a canvas nor a font.
+            if (!HasReadyEntry())
             {
                 if (canvasGo != null && canvasGo.activeSelf) canvasGo.SetActive(false);
                 return;
             }
 
-            if (ExternalCameraBridge.IsAnyUiHidden && Singleton<GameWorld>.Instantiated)
+            if ((ExternalCameraBridge.IsAnyUiHidden || OnLeaveConfirmation()) && Singleton<GameWorld>.Instantiated)
             {
                 if (canvasGo != null && canvasGo.activeSelf) canvasGo.SetActive(false);
                 return;
@@ -919,11 +1182,12 @@ namespace Gfl2.Destroyer
             EnsureCanvas();
             if (!canvasGo.activeSelf) canvasGo.SetActive(true);
 
+            TMP_FontAsset measuredFace = null;
             for (int r = 0; r < rows.Length; r++)
             {
                 var widget = rows[r];
                 if (widget == null) continue;
-                if (r >= activeEntries.Count)
+                if (r >= activeEntries.Count || activeEntries[r].WaitingForPlayback)
                 {
                     if (widget.Root.activeSelf) widget.Root.SetActive(false);
                     continue;
@@ -933,28 +1197,35 @@ namespace Gfl2.Destroyer
                 if (!widget.Root.activeSelf) widget.Root.SetActive(true);
 
                 string formatted = entry.FormattedText ?? FormatEntryText(entry.ColorHex, entry.SpeakerName, entry.Text);
-                if (!Gfl2Ref.Same(widget.Label.text, formatted) && widget.Label.text != formatted)
+                // TMP returns a new managed string. Compare the current label once so external edits stay visible.
+                if (widget.Label.text != formatted)
                 {
                     widget.Label.text = formatted;
                     var le = widget.Label.GetComponent<LayoutElement>();
                     if (le != null)
+                    {
+                        StageCaptionGlyphs(widget.Label, formatted);
                         le.preferredWidth = widget.Label.preferredWidth > 1160f ? 1160f : -1f;
+                        measuredFace = widget.Label.font;
+                    }
                 }
 
                 float fadeIn = Mathf.Clamp01((now - entry.StartTime) / 0.08f);
                 float fadeOut = Mathf.Clamp01((entry.EndTime - now) / 0.28f);
                 widget.Group.alpha = Mathf.Min(fadeIn, fadeOut);
             }
+            // Preserve the order of all glyphs added by this frame's rows.
+            if (measuredFace) UpdateLocalPairs(measuredFace);
         }
 
         public void Dispose()
         {
+            enabledConfig.SettingChanged -= OnEnabledChanged;
             activeEntries.Clear();
-            if (canvasGo != null)
-            {
-                Object.Destroy(canvasGo);
-                canvasGo = null;
-            }
+            if (canvasGo != null) Object.Destroy(canvasGo);
+            canvasGo = null;
+            Array.Clear(rows, 0, rows.Length);
+            resolvedFont = null;
             if (Gfl2Ref.Same(instance, this)) instance = null;
         }
     }

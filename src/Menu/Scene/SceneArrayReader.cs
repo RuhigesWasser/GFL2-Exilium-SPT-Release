@@ -40,6 +40,7 @@ namespace Gfl2.MainMenu
             return result;
         }
 
+
         // The Mono player pays per fragment for NativeArray.Copy. Let Unity
         // take one upload from a reusable, length-delimited source. Keep only
         // a weak reference between loads so a dormant scene cannot retain it.

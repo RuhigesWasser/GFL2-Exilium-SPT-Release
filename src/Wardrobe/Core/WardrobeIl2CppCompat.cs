@@ -85,7 +85,8 @@ namespace Gfl2.Destroyer
         private static ReflectionProbe[] _cachedProbes = Array.Empty<ReflectionProbe>();
         private static float _nextProbeScanAt = -99f;
 
-        internal static void GetClosestReflectionProbes(Renderer renderer, List<ReflectionProbeBlendCompat> results)
+        internal static void GetClosestReflectionProbes(Renderer renderer, List<ReflectionProbeBlendCompat> results,
+            Predicate<ReflectionProbe> eligible = null)
         {
             results.Clear();
             if (!renderer) return;
@@ -114,7 +115,7 @@ namespace Gfl2.Destroyer
             for (int i = 0; i < _cachedProbes.Length; i++)
             {
                 var p = _cachedProbes[i];
-                if (!p || !p.isActiveAndEnabled || p.texture == null) continue;
+                if (!p || !p.isActiveAndEnabled) continue;
                 Bounds b = p.bounds;
                 if (!b.Contains(pos)) continue;
                 Vector3 ext = b.extents;
@@ -124,12 +125,20 @@ namespace Gfl2.Destroyer
                 float edge = Math.Max(dx, Math.Max(dy, dz));
                 float w = Mathf.Clamp01(1f - edge * 0.85f);
                 int imp = p.importance;
-                if (imp > imp1 || (imp == imp1 && w > score1))
+                bool first = imp > imp1 || (imp == imp1 && w > score1);
+                bool second = imp > imp2 || (imp == imp2 && w > score2);
+                // Single-cube consumers need a stable winner across unordered scene scans.
+                if (eligible != null && imp == imp1 && w == score1 && best1 != null)
+                    first = p.GetInstanceID() < best1.GetInstanceID();
+                if (!first && !second) continue;
+                // Reject unsuitable textures before they can displace a usable local probe.
+                if (eligible != null ? !eligible(p) : p.texture == null) continue;
+                if (first)
                 {
                     best2 = best1; score2 = score1; imp2 = imp1;
                     best1 = p; score1 = w; imp1 = imp;
                 }
-                else if (imp > imp2 || (imp == imp2 && w > score2))
+                else
                 {
                     best2 = p; score2 = w; imp2 = imp;
                 }
@@ -494,7 +503,14 @@ namespace Gfl2.Destroyer
         internal static bool AddEnemy(this BotsGroup group, EFT.IPlayer person, EBotEnemyCause cause)
         {
             var h = group?.BotGroupHostility;
-            if (h == null || person == null) return false;
+            if (h == null || person == null || group.IsAlly(person)) return false;
+            // This direct entry bypasses EvaluateHostility. Apply the same protection
+            // before calling EFT and never report a protected transition as an enemy add.
+            if (EchelonRaidManager.TryGetHostilityOverride(group.Cast<IBotsGroup>(), person, out var status, out var rule))
+            {
+                h.UpdatePlayerHostilityCollection(person, new HostilityEvaluationResult(status, rule));
+                return false;
+            }
             return h.UpdatePlayerHostilityCollection(person, new HostilityEvaluationResult(BotHostilityStatus.Enemy, cause.ToString()));
         }
 
@@ -802,6 +818,9 @@ internal static class Gfl2Ref
     }
 }
 
+// Trap #26: Unity 6000.5 Il2CppInterop generates rebuilt bool-returning ICall delegates without
+// [return: MarshalAs(UnmanagedType.I1)], so CoreCLR P/Invoke reads 4-byte Win32 BOOL (EAX) instead
+// of 1-byte C++ bool (AL). Non-zero upper garbage bytes in EAX turn false into true!
 internal static class Gfl2Bool
 {
     [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]
@@ -1010,7 +1029,10 @@ internal static class Gfl2Bool
     }
     internal static bool UsesReversedZBuffer() => _usesReversedZ != null ? _usesReversedZ() != 0 : true;
     internal static bool GraphicsUVStartsAtTop() => _uvStartsAtTop != null ? _uvStartsAtTop() != 0 : true;
-
+    // Trap #33: Unity 6000.5 strips ALL AsyncGPUReadback.Request* and CommandBuffer.RequestAsyncReadback*
+    // overloads from EFT 1.3.5.1 even though SystemInfo::SupportsAsyncGPUReadback returns true.
+    // Callers with sync Texture2D.ReadPixels fallbacks (e.g. RaidCameraColor) handle SPT50 directly;
+    // returning false here prevents any caller from hitting stripped NotSupportedException stubs.
     internal static bool SupportsAsyncGPUReadback() => false;
     internal static bool SupportsRandomWriteOnRenderTextureFormat(UnityEngine.RenderTextureFormat fmt) => _supportsRandomWrite != null && _supportsRandomWrite((int)fmt) != 0;
 

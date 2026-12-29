@@ -57,14 +57,19 @@ namespace Gfl2.Destroyer
 
     public sealed partial class DestroyerAppearance
     {
-        private bool IsEquippedDollPortrait(BodyOwner owner)
+        private bool IsEquippedDollPortrait(BodyOwner owner,out bool escort)
         {
+            escort=false;
             if (!owner.Portrait || !owner.Body || owner.IsCorpse || owner.WasDead ||
                 string.IsNullOrEmpty(owner.BoundCharacterId) || sync==null) return false;
             string id=PreviewOwner(owner);
             string equipment=owner.Body.Equipment?.Id;
             if (!string.IsNullOrEmpty(id) && vanillaPreviewProfileIds.Contains(id)) return false;
-            if (sync.FindEscort(id,equipment)!=null) return true;
+            if (sync.FindEscort(id,equipment)!=null)
+            {
+                escort=true;
+                return true;
+            }
             // Personal PMC/Scav previews and anonymous AI stand-ins keep their native gear.
             // Only accept a registered remote character that actually owns this binding.
             if (string.IsNullOrEmpty(id) || IsSelfProfile(id) || actors?.KnownAI(id)==true ||
@@ -75,6 +80,8 @@ namespace Gfl2.Destroyer
             return catalog.FindNonSelfPlayable(assigned)?.Character.id==owner.BoundCharacterId;
         }
 
+        // A single editable PMC panel. Reuse its validated snapshot until a successful
+        // commit or a host category change. Browsing other finishes never changes it.
         private int commanderPortraitType, commanderPortraitRevision=-1;
         private SignatureBook.Look commanderPortraitLook;
 
@@ -97,7 +104,8 @@ namespace Gfl2.Destroyer
                 // Scope the exception for real equipment to the open wardrobe's
                 // own left-hand model. Other inventory and squad views stay independent.
                 bool commander=false;
-                if (!commander && (rig.WearsTarkovGear || !IsEquippedDollPortrait(owner)))
+                bool escort=false;
+                if (!commander && (rig.WearsTarkovGear || !IsEquippedDollPortrait(owner,out escort)))
                 {
                     rig.EndSquadPreview();
                     return;
@@ -122,7 +130,7 @@ namespace Gfl2.Destroyer
                     bodyPacks.TryGetValue(owner.Body.GetInstanceID(),out var pack) &&
                     pack.OriginalLibrary?.Layer?.Active==true;
                 var display=rig.SquadView;
-                if (display==null || !display.MatchesPortrait(owner.Body,tree,item,doll,plan,book,layer,native))
+                if (display==null || !display.MatchesPortrait(owner.Body,tree,item,doll,plan,book,layer,native,escort))
                 {
                     rig.EndSquadPreview();
                     var view=owner.Body.GetComponentInParent<PlayerModelView>(true);
@@ -132,7 +140,7 @@ namespace Gfl2.Destroyer
                     if (!book.Installed(book.Skin(look.skin))) return;
                     display=new CommanderView(null,tree,tree,item,commander ? category : doll.type,look,false,owner.Body,rig);
                     rig.SquadView=display;
-                    display.InitPortrait(view,camera,doll,book,layer,native && camera.targetTexture);
+                    display.InitPortrait(view,camera,doll,book,layer,native && camera.targetTexture,escort);
                 }
                 display.PosePortrait();
             }
@@ -151,15 +159,15 @@ namespace Gfl2.Destroyer
         private PlayerModelView portraitOwner;
         private string portraitCharacter;
         private int portraitRevision,portraitLayer;
-        private bool portraitNative,portraitCommander;
+        private bool portraitNative,portraitCommander,portraitEscort;
 
         internal bool MatchesPortrait(PlayerBody body,Transform host,Item current,SignatureBook.Doll doll,
-            SignatureBook.Look plan,SignatureBook book,int expectedLayer,bool native)
+            SignatureBook.Look plan,SignatureBook book,int expectedLayer,bool native,bool escort)
         {
             if (!portraitOwner || portraitOwner.PlayerBody!=body || !portraitCamera ||
                 !portraitCamera.transform.IsChildOf(portraitOwner.transform) ||
                 OwnerBody!=body || tree!=host || !Gfl2Ref.Same(item,current) ||
-                portraitCommander!=(plan!=null) || portraitLayer!=expectedLayer ||
+                portraitCommander!=(plan!=null) || portraitEscort!=escort || portraitLayer!=expectedLayer ||
                 portraitNative!=(native && portraitCamera.targetTexture) || (!failed && !Root)) return false;
             if (portraitCommander) return ReferenceEquals(look,plan) || look.Same(plan);
             if (portraitCharacter!=doll.id || Type!=doll.type) return false;
@@ -171,11 +179,12 @@ namespace Gfl2.Destroyer
             return true;
         }
 
-        internal void InitPortrait(PlayerModelView view,Camera camera,SignatureBook.Doll doll,SignatureBook book,int targetLayer,bool native)
+        internal void InitPortrait(PlayerModelView view,Camera camera,SignatureBook.Doll doll,SignatureBook book,int targetLayer,bool native,bool escort)
         {
             portraitOwner=view;
             portraitCamera=camera;
             portraitCommander=doll==null;
+            portraitEscort=escort;
             portraitCharacter=doll?.id;
             portraitRevision=book.Revision;
             portraitLayer=targetLayer;
@@ -204,14 +213,15 @@ namespace Gfl2.Destroyer
                 {
                     armFrame=new OriginalRig.DollArmFrame();
                     compact=true;
-                    costume.SampleHands(armFrame,defaultModel);
+                    if (!string.IsNullOrEmpty(defaultModel)) costume.SampleHands(armFrame,defaultModel);
                 }
                 if (SignatureVisual.DollSlot(bookModel,"Grip",out var grip))
                     dominant=new Vector3(0,grip.y,grip.z);
             }
             else
             {
-                ConfigureDollPose(bookModel,defaultModel);
+                // Remote co-op previews can use the same skin but keep their own grip.
+                ConfigureDollPose(bookModel,defaultModel,portraitEscort);
                 FitDollContact(subject.GetComponent<SignatureVisualLease>());
             }
             Root.transform.SetParent(costume.Holder.parent,false);

@@ -250,13 +250,31 @@ namespace Gfl2.Destroyer
 
         internal bool Show(SignatureBook book, SignatureBook.Look look, bool reset)
         {
-            target.color = Color.clear;
+            // Keep only the last rendered image until LateTick commits the next one.
+            bool ready = false;
+            try
+            {
+                ready = PrepareSubject(book, look, reset);
+                return ready;
+            }
+            finally
+            {
+                if (!ready)
+                {
+                    renderPending = false;
+                    modelName = null;
+                    if (subject != null) { subject.SetActive(false); Object.Destroy(subject); subject = null; }
+                }
+            }
+        }
+
+        private bool PrepareSubject(SignatureBook book, SignatureBook.Look look, bool reset)
+        {
             bool replacing = subject != null;
             modelName=book.Skin(look.skin)?.model;
             var next = SignatureAttachment.Create(stage.Root.transform, book, look, SignatureStage.Layer,stage.LinearTarget);
             if (subject != null) { subject.SetActive(false); Object.Destroy(subject); }
             subject = next;
-            target.texture = null;
             if (subject == null) return false;
             var bounds = new Bounds();
             bool found = false;

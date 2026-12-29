@@ -10,11 +10,13 @@ using EFT.NextObservedPlayer;
 using EFT.UI.Gestures;
 using HarmonyLib;
 using UnityEngine;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class CharacterAudio : IDisposable
     {
+
         private static void BeginObservedSteps(ObservedPlayerAudioController __instance, out ObservedPlayerAudioController __state) { __state = observedSteps; observedSteps = __instance; }
         private static void EndObservedSteps(ObservedPlayerAudioController __state) { observedSteps = __state; }
         private static void BeginLocalSteps(Player __instance, out Player __state) { __state = localSteps; localSteps = __instance; }
@@ -229,6 +231,10 @@ namespace Gfl2.Destroyer
                         (!string.IsNullOrEmpty(s3) ? FindStepBucket("$landing", s3, "land") : null);
                 if (found != null) return found;
             }
+            // Missing outdoor takes must keep native material cues. A hard tile
+            // is an especially misleading substitute for grass or snow.
+            if (s1 == "Grass" || s1 == "Dirt" || s1 == "Snow" || s1 == "Water" || s1 == "StoneSmall")
+                return null;
             return FindStepBucket(footwear, "Tiles", gait) ??
                    (!string.IsNullOrEmpty(gaitFallback) ? FindStepBucket(footwear, "Tiles", gaitFallback) : null);
         }
@@ -249,38 +255,39 @@ namespace Gfl2.Destroyer
             return false;
         }
 
-        private static void BeginStep(SoundBank __instance, BetterSource source, out StepContext __state)
+        private static void BeginStep(SoundBank __instance, BetterSource source, ref float __3, float __4, out StepContext __state)
         {
             __state = step;
             step = default;
             var self = active;
             if (self == null || __instance == null || source == null || self.stepLookup.Count == 0) return;
-
-            EnsureStepFieldRefs();
             try
             {
                 WardrobeChoice choice;
                 SurfaceSet ss;
                 string ground;
-                object obsSrc = observedSteps != null ? (refObsStepSource != null ? refObsStepSource(observedSteps) : ObservedStepSource?.GetValue(observedSteps)) : null;
+                bool personal = false;
+                Player stepOwner = null;
+                object obsSrc = observedSteps?._nestedStepSoundSource;
                 if (observedSteps != null && WardrobeIl2CppCompat.SameNative(obsSrc, source))
                 {
-                    var v = Gfl2Cast.As<ObservedPlayerView>(refObsView != null ? refObsView(observedSteps) : ObservedView?.GetValue(observedSteps));
+                    var v = observedSteps._observer;
                     if (v == null) return;
                     var body = v.PlayerBody;
                     string equipment = body == null || body.Equipment == null ? null : body.Equipment.Id.ToString();
                     choice = self.owner.AudioChoice(v.ProfileId, equipment, false, v.Side);
-                    ss = Gfl2Cast.As<SurfaceSet>(refObsSurface != null ? refObsSurface(observedSteps) : ObservedSurface?.GetValue(observedSteps));
-                    ground = refObsGround != null ? GetSurfaceName(refObsGround(observedSteps)) : ObservedGround?.GetValue(observedSteps)?.ToString();
+                    ss = observedSteps._currentSet;
+                    ground = GetSurfaceName(observedSteps._currentSurface);
                 }
                 else
                 {
+                    bool usedFallback = localSteps == null;
                     Player player = localSteps;
                     if (player == null)
                     {
                         if (knownStepSources.TryGetValue(source, out var cachedPlayer))
                         {
-                            if (cachedPlayer != null && WardrobeIl2CppCompat.SameNative(StepSource?.GetValue(cachedPlayer), source))
+                            if (cachedPlayer != null && WardrobeIl2CppCompat.SameNative(cachedPlayer.NestedStepSoundSource, source))
                                 player = cachedPlayer;
                             else
                                 knownStepSources.Remove(source);
@@ -288,21 +295,29 @@ namespace Gfl2.Destroyer
                         if (player == null)
                             player = source.GetComponentInParent<Player>();
                     }
-                    bool validStep = player != null && WardrobeIl2CppCompat.SameNative(StepSource?.GetValue(player), source);
-
+                    bool validStep = player != null && WardrobeIl2CppCompat.SameNative(player.NestedStepSoundSource, source);
                     if (!validStep) return;
                     if (knownStepSources.Count > 128) knownStepSources.Clear();
                     knownStepSources[source] = player;
                     choice = self.owner.AudioChoice(player);
-                    ss = Gfl2Cast.As<SurfaceSet>(refSurface != null ? refSurface(player) : Surface?.GetValue(player));
+                    personal = IsFirstPersonStep(player);
+                    stepOwner = player;
+                    ss = player._currentSet;
                     ground = GetSurfaceName(player.CurrentSurface);
                 }
                 string footwear = choice?.Skin?.footwear;
                 if (string.IsNullOrEmpty(footwear) || ss == null || string.IsNullOrEmpty(ground)) return;
+                if (footwear == "Heels" && (stepOwner != null
+                        ? SnowFooting(stepOwner._specificStepAudioController, ground, stepOwner.Environment)
+                        : SnowFooting(observedSteps._specificStepAudioController, ground, observedSteps.Environment)))
+                    ground = "Snow";
 
                 // Optional native metal-climb foot impact on metal surfaces (leaves Grab/Slide/Gear & Prone/Vault untouched)
                 bool isMetalGround = ground == "Metal" || ground == "MetalThin" || ground == "GarbageMetal";
-                if (isMetalGround && MatchesClimbFootImpact(ss, __instance))
+                // These slots may share a metal bank with the climb action.
+                bool ordinaryStep = personal && localSteps != null &&
+                                    (__instance == ss.RunSoundBank || __instance == ss.JumpSoundBank);
+                if (isMetalGround && !ordinaryStep && MatchesClimbFootImpact(ss, __instance))
                 {
                     var climbBank = self.FindStepBucket(footwear, "MetalLadder", "climb") ??
                                     self.FindStepBucket(footwear, "Metal", "walk");
@@ -317,7 +332,6 @@ namespace Gfl2.Destroyer
                             Gait = climbBank.gait,
                             Files = climbBank.files
                         };
-
                         return;
                     }
                 }
@@ -346,6 +360,7 @@ namespace Gfl2.Destroyer
                 }
                 else if (__instance == ss.JumpSoundBank)
                 {
+                    if (personal) return;
                     gait = "run";
                     gaitFallback = "walk";
                 }
@@ -400,18 +415,36 @@ namespace Gfl2.Destroyer
                         s1 = "Tiles"; break;
                 }
 
-                var matched = self.ResolveStepBucketWithFallback(footwear, s1, s2, s3, gait, gaitFallback, isLanding);
+                // SoundBank.Play's arguments 3 and 4 are the per-play volume
+                // and movement blend. Do not change any shared source or bank.
+                bool brisk = false;
+                float cut = personal ? PersonalStepCut(ground, footwear, ss, __instance, __4, out brisk) : 0f;
+                if (cut < 0f) return;
+                if (brisk) gait = "run";
+                var matched = personal && isLanding
+                    ? self.FindStepBucket("$landing", LandingMaterial(ground), "land")
+                    : self.ResolveStepBucketWithFallback(footwear, s1, s2, s3, gait, gaitFallback, isLanding);
                 if (matched?.files != null && matched.files.Length > 0)
                 {
+                    AudioClip personalClip = null;
+                    if (personal)
+                    {
+                        int index = self.NextTakeIndex(GetBucketKey(matched), matched.files.Length);
+                        personalClip = self.LoadCalibratedStepClip(matched.files[index], matched.footwear, matched.surface, matched.gait);
+                        if (personalClip == null || personalClip.samples <= 0 || personalClip.length <= .005f) return;
+                    }
                     step = new StepContext
                     {
                         Bank = __instance,
+                        PersonalClip = personalClip,
                         BucketKey = GetBucketKey(matched),
                         Footwear = matched.footwear,
                         Surface = matched.surface,
                         Gait = matched.gait,
                         Files = matched.files
                     };
+                    // A failed or absent take must not reduce the native sound.
+                    if (cut > 0f) __3 = Mathf.Clamp01(__3) * Mathf.Pow(10f, -cut / 2000f);
                 }
             }
             catch (Exception e) { self.Failure("footsteps", e); }
@@ -419,15 +452,27 @@ namespace Gfl2.Destroyer
 
         private static void EndStep(StepContext __state) { step = __state; }
 
-        private static void StepSamples(SoundBank __instance, ref AudioClip clip1, ref AudioClip clip2)
+        private static void StepSamples(SoundBank __instance, ref AudioClip clip1, ref AudioClip clip2, ref float __2)
         {
             var self = active;
             if (self == null || step.Bank == null || step.Bank != __instance || step.Files == null || step.Files.Length == 0 || (clip1 == null && clip2 == null)) return;
             try
             {
-                int idx = self.NextTakeIndex(step.BucketKey ?? "step:default", step.Files.Length);
-                var clip = self.LoadCalibratedStepClip(step.Files[idx], step.Footwear, step.Surface, step.Gait);
-                if (clip == null || clip.samples <= 0 || clip.length <= 0.005f) return;
+                var clip = step.PersonalClip;
+                if (clip == null)
+                {
+                    int idx = self.NextTakeIndex(step.BucketKey ?? "step:default", step.Files.Length);
+                    clip = self.LoadCalibratedStepClip(step.Files[idx], step.Footwear, step.Surface, step.Gait);
+                    if (clip == null || clip.samples <= 0 || clip.length <= 0.005f) return;
+                }
+                // Only one replacement take exists. Avoid submitting it twice
+                // to a two-layer source. Keep volume and distance attenuation.
+                if (clip1 != null && clip2 != null
+                    )
+                {
+                    clip2 = null;
+                    __2 = 1f;
+                }
                 if (clip1 != null) clip1 = clip;
                 if (clip2 != null) clip2 = clip;
             }

@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class SecondaryPhysics
     {
+
         private ChestSpring[] BuildChestSprings()
         {
             var list = new List<ChestSpring>(2);
@@ -271,6 +273,7 @@ namespace Gfl2.Destroyer
 
                 for (int step = 0; step < substeps; step++)
                 {
+                    // Stage 1: Primary breast mass
                     Vector3 acc1 = drive - sp.Disp * k - sp.Vel * c;
                     sp.Vel += acc1 * h;
                     sp.Disp += sp.Vel * h;
@@ -284,6 +287,7 @@ namespace Gfl2.Destroyer
                     if (sp.Disp.z > capF) { sp.Disp.z = capF; if (sp.Vel.z > 0f) sp.Vel.z *= 0.25f; }
                     else if (sp.Disp.z < capB) { sp.Disp.z = capB; if (sp.Vel.z < 0f) sp.Vel.z *= 0.25f; }
 
+                    // Stage 2: Independent gelatin sub-tissue chasing Stage 1 with genuine momentum & overshoot!
                     Vector3 acc2 = (sp.Disp - sp.SubDisp) * kSub - sp.SubVel * cSub;
                     sp.SubVel += acc2 * h;
                     sp.SubDisp += sp.SubVel * h;
@@ -347,6 +351,7 @@ namespace Gfl2.Destroyer
                 proxy[sp.BoneIndex].localPosition = sp.RestLocalPos + localOffset;
                 proxy[sp.BoneIndex].localRotation = (sp.RestLocalRot * rotDelta).normalized;
 
+                // Stage 2: 4-bone soft-tissue gelatin ripple + subtle volume-preserving squash & stretch!
                 if (sp.SubBones.Length > 0)
                 {
                     float pitch2 = normY2 < 0f ? (-normY2 * maxPitchDown) : (-normY2 * maxPitchUp);

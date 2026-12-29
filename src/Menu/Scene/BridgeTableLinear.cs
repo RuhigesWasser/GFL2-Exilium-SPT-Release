@@ -5,6 +5,8 @@ namespace Gfl2.MainMenu
 {
     internal sealed partial class BridgeSceneStage
     {
+        // Local, depth-tested composite. The rest of the bridge already outputs
+        // display colours, so blending linear emission into that RT is incorrect.
         private Material _tableLinear;
         private MeshRenderer[] _tableDraws;
         private MaterialPropertyBlock[] _tableEdges;

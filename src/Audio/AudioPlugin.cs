@@ -25,7 +25,7 @@ namespace Gfl2.ElmoAudio
         void OnDestroy() => Owner?.OnHostDestroy();
     }
 
-    [BepInPlugin(Id,"Exilium • Elmo audio","1.0.8")]
+    [BepInPlugin(Id,PluginName,PluginVersion)]
     [BepInProcess("EscapeFromTarkov.exe")]
     [BepInDependency("com.gfl2.mainmenuoverhaul",BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.gfl2.hideoutexpansion",BepInDependency.DependencyFlags.SoftDependency)]
@@ -34,6 +34,8 @@ namespace Gfl2.ElmoAudio
     public sealed class AudioPlugin : BasePlugin
     {
         public const string Id="com.gfl2.elmoaudio";
+        private const string PluginVersion="1.0.10-rc1";
+        private const string PluginName="Exilium • Elmo audio";
         internal ManualLogSource Logger => base.Log;
         AudioPluginHost hostRunner;
         ConfigEntry<int> home,room;
@@ -89,8 +91,8 @@ namespace Gfl2.ElmoAudio
                 Tarkov=new TarkovDisc(this);
                 enabledSetting=Config.Bind("Audio","Enabled",true,"Use Elmo music and bridge feedback. Volume stays under the game sound controls.");
                 HoverSoundEnabled=Config.Bind("Audio","HoverSoundEnabled",true,"Play UI hover highlight cue (1020292) when moving the cursor over bridge controls.");
-                MusicLoudnessScale=Config.Bind("Audio","MusicLoudnessScale",4.5f,new ConfigDescription("Loudness alignment multiplier for Elmo records on SPT 5.0 (4.5x = +13.1 dB, aligns -30.6 dBFS catalog to native EFT ~-17.5 dBFS; still controlled by EFT Overall + Music sliders).",new AcceptableValueRange<float>(0.5f,6.0f)));
-                CabinAmbienceScale=Config.Bind("Audio","CabinAmbienceScale",2.0f,new ConfigDescription("Loudness alignment multiplier for Elmo bridge cabin ambience on SPT 5.0 MenuAmbient mixer (controlled by EFT Overall + Menu Ambient sliders).",new AcceptableValueRange<float>(0.5f,5.0f)));
+                MusicLoudnessScale=Config.Bind("Audio","MusicLoudnessScale",4.5f,new ConfigDescription("Elmo records on top of EFT Overall and Music. 0 = mute, 1 = original level, 4.5 = SPT 5.0 default. Applies immediately.",new AcceptableValueRange<float>(0f,6.0f)));
+                CabinAmbienceScale=Config.Bind("Audio","CabinAmbienceScale",2.0f,new ConfigDescription("Bridge cabin ambience on top of EFT Overall and Menu Ambient. 0 = mute, 1 = original level, 2 = SPT 5.0 default.",new AcceptableValueRange<float>(0f,5.0f)));
                 home=Config.Bind("Records","Bridge",30027,"Main menu record AudioId.");
                 room=Config.Bind("Records","Lounge",30155,"One record for the entire Elmo lounge, including the arcade selector.");
                 homeGood=Pick(Bridge);roomGood=Pick(Lounge);
@@ -160,7 +162,8 @@ namespace Gfl2.ElmoAudio
             if(id!=0&&id!=30156&&id!=30088&&id!=30094)return false;
             if(id==0){game=0;Changed();return false;}
             if(!Links.InLounge||!Library.Available(id==30156?Pick(Lounge):id))return false;
-
+            // 30156 is Ruby's legacy selector theme. Return control to the
+            // current lounge record instead, including when entering the UI.
             game=id==30156?0:id;
             if(game!=0&&previewScope==Lounge)ClearPreview();
             Changed();return true;
@@ -251,7 +254,9 @@ namespace Gfl2.ElmoAudio
                 if(screen==EEftScreenType.Inventory)inventoryAt=Time.unscaledTime;
                 lastScreen=screen;
             }
-
+            // Foreground loading wins even if the previous menu is still
+            // visible or a saved lounge zone has already been restored.
+            // Hideout sets InRaid before its GameWorld can be identified.
             if(!departing&&(!leaving||!Singleton<GameWorld>.Instantiated)&&!End(screen)){
                 if(Links.LoadingHideout||(gap&&(mode=="hideout-load"||mode=="hideout"||mode=="drydock"))){
                     HoldForLoad("hideout-load");return;
@@ -260,7 +265,8 @@ namespace Gfl2.ElmoAudio
                     known=false;HoldForLoad("startup");return;
                 }
             }
-
+            // The results screen may already be playing its score while the
+            // previous GameWorld is still shutting down.
             Speech.Tick(Mix,Time.unscaledDeltaTime,End(screen)||(!leaving&&zone!=1));
             if(End(screen)){
                 game=0;wasRaid=false;
@@ -309,7 +315,8 @@ namespace Gfl2.ElmoAudio
                 SetMode(map?"map":"home",Bridge);Mix.Bed(true,map);
                 PlaySelection(map?30014:0,map?"prepare":Bridge);return;
             }
-
+            // A modal can hide the bridge for longer than the short controller
+            // handoff window. Keep the chosen record for the whole menu session.
             if(known && screen==EEftScreenType.MainMenu){
                 SetMode("home",Bridge);Mix.Bed(false);PlaySelection(0,Bridge);return;
             }
@@ -380,6 +387,8 @@ namespace Gfl2.ElmoAudio
                     Tarkov.Invalidate();
                     Changed();
                 }
+                // Lounge sources exist even with the jukebox option turned off.
+                if(!Active&&Mix.HasRoutes)Mix.Resolve();
                 ResolveScene();
                 if(dirty){dirty=false;ElmoMusicApi.Notify(Bridge);ElmoMusicApi.Notify(Lounge);}
                 faultStreak=0;
@@ -403,7 +412,7 @@ namespace Gfl2.ElmoAudio
             Links?.Bunker.Release();
             Speech.Reset();menuGap=-1f;
             game=0;preview=0;previewScope=null;area=null;mode="disabled";known=false;result=0;wasRaid=false;
-            Player?.Halt(true,true);Mix?.Silence();Mix?.Release();Mix?.ReleaseExisting();dirty=true;
+            Player?.Halt(true,true);Mix?.Silence();Mix?.Release();dirty=true;
         }
         void TearDown(){
             Ready=false;

@@ -175,11 +175,13 @@ namespace Gfl2.MainMenu
                 label.transform.SetParent(box,false);
                 label.rectTransform.anchorMin=Vector2.zero;label.rectTransform.anchorMax=Vector2.one;
                 label.rectTransform.sizeDelta=Vector2.zero;
-                if(Plugin.CachedChineseFont)label.font=Plugin.CachedChineseFont;
+                var face=ExiliumTypography.UiFont(Plugin.CachedChineseFont);
+                if(face)label.font=face;
+                ExiliumLanguage.MenuFace(label);
                 label.fontSize=18;label.alignment=TextAlignmentOptions.Center;label.enableWordWrapping=false;
                 label.enableAutoSizing=true;label.fontSizeMin=13;label.fontSizeMax=18;label.raycastTarget=false;
             }
-            _banner.GetComponentInChildren<TextMeshProUGUI>(true).text=ExiliumLanguage.Display("<color=#72DFEC>沙盘</color>     ")+text;
+            _banner.GetComponentInChildren<TextMeshProUGUI>(true).text=ExiliumLanguage.Display("<color=#72DFEC>沙盘</color>     ")+ExiliumTypography.Clean(text);
             _banner.SetActive(true);
         }
 

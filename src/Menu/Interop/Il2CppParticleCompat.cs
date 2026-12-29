@@ -139,43 +139,45 @@ namespace Gfl2.MainMenu
             return lut;
         }
 
-        private static void RegisterColorOverLifetimeDriver(ParticleSystem ps, Color[] lut)
+        private static ColorOverLifetimeEntry FindColorDriver(ParticleSystem ps)
         {
-            if (!ps || lut == null) return;
             IntPtr targetPtr = ps.Pointer;
-            ColorOverLifetimeEntry existing = null;
             for (int i = _colEntries.Count - 1; i >= 0; i--)
             {
                 var e = _colEntries[i];
                 if (!e.Ps) { _colEntries.RemoveAt(i); continue; }
-                if (e.Ps.Pointer == targetPtr) { existing = e; break; }
+                if (e.Ps.Pointer == targetPtr) return e;
             }
+            return null;
+        }
+
+        // Window calibration runs after SpawnVfx. The pre-cull fallback rebuilds every
+        // particle's colour, so it must use the same range as newly emitted particles.
+        internal static void SetStartColorRange(ParticleSystem ps, Color min, Color max)
+        {
+            if (!ps) return;
+            var main = ps.main;
+            main.startColor = new ParticleSystem.MinMaxGradient(min, max);
+            var driver = FindColorDriver(ps);
+            if (driver == null) return;
+            driver.BaseMin = min;
+            driver.BaseMax = max;
+            driver.TwoColors = true;
+        }
+
+        private static void RegisterColorOverLifetimeDriver(ParticleSystem ps, Color[] lut, Color startColor)
+        {
+            var existing = FindColorDriver(ps);
             if (existing == null)
             {
                 existing = new ColorOverLifetimeEntry { Ps = ps };
                 _colEntries.Add(existing);
             }
             existing.Lut = lut;
-            existing.BaseMin = existing.BaseMax = Color.white;
+            // Use the value supplied by the builder. Reading a native MinMaxGradient
+            // back through the stripped IL2CPP bindings is unsafe on this client.
+            existing.BaseMin = existing.BaseMax = startColor;
             existing.TwoColors = false;
-            try
-            {
-                var sc = ps.main.startColor;
-                if (sc != null)
-                {
-                    if (sc.mode == ParticleSystemGradientMode.TwoColors)
-                    {
-                        existing.BaseMin = sc.colorMin;
-                        existing.BaseMax = sc.colorMax;
-                        existing.TwoColors = true;
-                    }
-                    else if (sc.mode == ParticleSystemGradientMode.Color)
-                    {
-                        existing.BaseMin = existing.BaseMax = sc.color;
-                    }
-                }
-            }
-            catch { }
             if (_preCullCb == null)
             {
                 _preCullCb = (Camera.CameraCallback)OnPreCullUpdateColors;
@@ -324,12 +326,12 @@ namespace Gfl2.MainMenu
             }
         }
 
-        internal static void ConfigureColorOverLifetime(ParticleSystem ps, bool enabled, Gradient gradient = null)
+        internal static void ConfigureColorOverLifetime(ParticleSystem ps, Gradient gradient, Color startColor)
         {
             if (!ps) return;
             EnsureProbed();
             IntPtr p = ps.Pointer;
-            if (!enabled || gradient == null)
+            if (gradient == null)
             {
                 _colEnabled?.Invoke(ref p, false);
                 UnregisterColorOverLifetimeDriver(ps);
@@ -346,7 +348,7 @@ namespace Gfl2.MainMenu
             else
             {
                 _colEnabled?.Invoke(ref p, false);
-                RegisterColorOverLifetimeDriver(ps, BakeGradientLut(gradient));
+                RegisterColorOverLifetimeDriver(ps, BakeGradientLut(gradient), startColor);
             }
         }
 
@@ -376,15 +378,25 @@ namespace Gfl2.MainMenu
             _velZ?.Invoke(ref p, linear.z);
         }
 
+        internal static bool SupportsTextureGrid
+        {
+            get
+            {
+                EnsureProbed();
+                return _texEnabled != null && _texNumX != null && _texNumY != null;
+            }
+        }
+
         internal static void ConfigureTextureSheet(ParticleSystem ps, bool enabled, int tilesX, int tilesY, int cycleCount)
         {
             if (!ps) return;
             EnsureProbed();
             IntPtr p = ps.Pointer;
-            _texEnabled?.Invoke(ref p, enabled);
-            if (!enabled) return;
-            _texNumX?.Invoke(ref p, tilesX);
-            _texNumY?.Invoke(ref p, tilesY);
+            bool useGrid = enabled && SupportsTextureGrid;
+            _texEnabled?.Invoke(ref p, useGrid);
+            if (!useGrid) return;
+            _texNumX(ref p, tilesX);
+            _texNumY(ref p, tilesY);
             _texCycle?.Invoke(ref p, cycleCount);
         }
 

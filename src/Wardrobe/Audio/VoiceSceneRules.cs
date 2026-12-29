@@ -3,6 +3,8 @@ using System.Collections.Generic;
 
 namespace Gfl2.Destroyer
 {
+    // Tags are attached to the installed take, not inferred from subtitles during play.
+    // Keep item IDs aligned to the local SPT 4.1.6 templates.
     [Flags]
     internal enum VoiceFacts : long
     {

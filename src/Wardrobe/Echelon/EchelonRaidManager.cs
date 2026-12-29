@@ -20,10 +20,12 @@ using EFT.Quests;
 using EFT.UI;
 using HarmonyLib;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using SPT.Common.Http;
 using UnityEngine;
 using UnityEngine.AI;
 
+#pragma warning disable 0649
 namespace Gfl2.Destroyer
 {
     public static partial class EchelonRuntime
@@ -42,12 +44,31 @@ namespace Gfl2.Destroyer
         public string buildId;
         public string armoryTpl;
         public string snapshotJson;
+        // Local cache key only. The wire format deliberately has one tier for the whole team.
+        [NonSerialized] internal int presetTier;
+
+        // Slot lists are captured in seat order. A different loadout can have the
+        // same serialized length, especially after swapping a single attachment.
+        internal bool Matches(EchelonSlotPayload other) =>
+            other != null && seat == other.seat && dollId == other.dollId && nickname == other.nickname &&
+            presetTier == other.presetTier &&
+            loadoutMode == other.loadoutMode && buildId == other.buildId && armoryTpl == other.armoryTpl &&
+            snapshotJson == other.snapshotJson;
+
+        internal static bool SameRoster(List<EchelonSlotPayload> previous, List<EchelonSlotPayload> current)
+        {
+            if (previous == null || current == null || previous.Count != current.Count) return false;
+            for (int i = 0; i < current.Count; ++i)
+                if (current[i] == null || !current[i].Matches(previous[i])) return false;
+            return true;
+        }
     }
 
     [Serializable]
     internal sealed class EchelonPreparePayload
     {
         public int protocol = 1;
+        public int demoTier;
         public string location;
         public EchelonSlotPayload[] slots;
     }
@@ -55,6 +76,7 @@ namespace Gfl2.Destroyer
     [Serializable]
     internal sealed class EchelonGeneratedMemberDto
     {
+        [NonSerialized] internal int preparedTier;
         public int seat;
         public int aid;
         public string profileId;
@@ -72,6 +94,7 @@ namespace Gfl2.Destroyer
     internal sealed class EchelonPrepareResponse
     {
         public int protocol;
+        public int demoTier;
         public string error;
         public EchelonGeneratedMemberDto[] members;
     }
@@ -127,6 +150,7 @@ namespace Gfl2.Destroyer
         private GameWorld currentWorld;
         private float worldDetectedAt;
         private float raidLiveSince = -1f;
+        private float nextEscortZoneProbeAt;
         private bool spawnTriggeredForWorld;
         private CancellationTokenSource raidCts;
         private AIBossPlayer activeAiBossCommander;
@@ -214,7 +238,10 @@ namespace Gfl2.Destroyer
 
         private void InstallPatches()
         {
+            // Rescue has its own native-health guards and no optional AI bridge dependency.
+            Rescue?.InstallPatches(harmony);
             EchelonEnemyTracking.Install(harmony);
+            EchelonTransit.Install(harmony);
             try
             {
                 harmony.Patch(AccessTools.PropertySetter(typeof(BotMemory), nameof(BotMemory.GoalEnemy)),
@@ -223,23 +250,25 @@ namespace Gfl2.Destroyer
                     new[] { typeof(BotGroupInnerHostilityData), typeof(PlayerHostilityData) });
                 if (evalPlayerHostility != null)
                 {
-                    harmony.Patch(
+                    HostilityValues.Install(harmony,
                         evalPlayerHostility,
+                        postfix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnEvaluatePlayerHostilityPostfix)),
                         prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnEvaluatePlayerHostilityPrefix)));
                 }
                 var evalBotHostility = AccessTools.Method(typeof(BotHostilityService), nameof(BotHostilityService.EvaluateHostility),
                     new[] { typeof(BotGroupInnerHostilityData), typeof(BotHostilityData) });
                 if (evalBotHostility != null)
                 {
-                    harmony.Patch(
+                    HostilityValues.Install(harmony,
                         evalBotHostility,
+                        postfix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnEvaluateBotHostilityPostfix)),
                         prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnEvaluateBotHostilityPrefix)));
                 }
                 var updateHostility = AccessTools.Method(typeof(BotGroupHostility), nameof(BotGroupHostility.UpdatePlayerHostilityCollection),
                     new[] { typeof(IPlayer), typeof(HostilityEvaluationResult) });
                 if (updateHostility != null)
                 {
-                    harmony.Patch(
+                    HostilityValues.Install(harmony,
                         updateHostility,
                         prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnHostilityUpdatePrefix)),
                         postfix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnHostilityUpdatePostfix)));
@@ -274,6 +303,64 @@ namespace Gfl2.Destroyer
                     harmony.Patch(
                         ownerSprint,
                         prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnBotOwnerSprintPrefix)));
+                }
+                // BotSteering.ManualFixedUpdate shares its IL2CPP body with environment
+                // and rendering initializers on 48982. Steering has a unique body.
+                try
+                {
+                    var turn = AccessTools.DeclaredMethod(typeof(BotSteering), nameof(BotSteering.Steering), Type.EmptyTypes);
+                    if (turn == null) throw new MissingMethodException("BotSteering.Steering");
+                    harmony.Patch(turn, prefix: new HarmonyMethod(typeof(EchelonRaidManager),
+                        nameof(OnEscortCombatTurnPrefix)) { priority = Priority.Last });
+                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Escort combat steering enabled.");
+                }
+                catch (Exception ex)
+                {
+                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Keeping managed escort steering: " + ex.GetType().Name);
+                }
+                try
+                {
+                    var lose = AccessTools.DeclaredMethod(typeof(BotAimingData), nameof(BotAimingData.LoseTarget), Type.EmptyTypes);
+                    if (lose == null) throw new MissingMethodException("BotAimingData.LoseTarget");
+                    harmony.Patch(lose, prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnEscortLoseAimPrefix)));
+                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Escort aim continuity enabled.");
+                }
+                catch (Exception ex)
+                {
+                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Escort aim continuity unavailable: " + ex.GetType().Name);
+                }
+                try
+                {
+                    var sector = AccessTools.DeclaredMethod(typeof(LookSensor), nameof(LookSensor.IsPointInVisibleSector), new[] { typeof(Vector3) });
+                    if (sector == null) throw new MissingMethodException("LookSensor.IsPointInVisibleSector");
+                    harmony.Patch(sector, postfix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnLookSensorVisibleSectorPostfix)));
+                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Escort close-range eye-sector correction enabled.");
+                }
+                catch (Exception ex)
+                {
+                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Escort close-range eye-sector correction unavailable: " + ex.GetType().Name);
+                }
+                try
+                {
+                    var nativeAim = AccessTools.DeclaredMethod(typeof(global::Aiming), nameof(global::Aiming.UpdateNodeByBrain), new[] { typeof(AimingResultParams) });
+                    if (nativeAim == null) throw new MissingMethodException("Aiming.UpdateNodeByBrain");
+                    harmony.Patch(nativeAim, prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnEscortNativeAimNodePrefix)));
+                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Escort native aim node isolation enabled.");
+                }
+                catch (Exception ex)
+                {
+                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Escort native aim node isolation unavailable: " + ex.GetType().Name);
+                }
+                try
+                {
+                    var nativeShoot = AccessTools.DeclaredMethod(typeof(global::Shoot), nameof(global::Shoot.UpdateNodeByBrain), new[] { typeof(CoreActionResultParams) });
+                    if (nativeShoot == null) throw new MissingMethodException("Shoot.UpdateNodeByBrain");
+                    harmony.Patch(nativeShoot, prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnEscortNativeShootNodePrefix)));
+                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Escort native shoot node isolation enabled.");
+                }
+                catch (Exception ex)
+                {
+                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Escort native shoot node isolation unavailable: " + ex.GetType().Name);
                 }
 
                 var addMember = AccessTools.Method(typeof(BotsGroup), nameof(BotsGroup.AddMember), new[] { typeof(BotOwner), typeof(bool) });
@@ -405,6 +492,12 @@ namespace Gfl2.Destroyer
                         manageAggressor,
                         postfix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnPlayerManageAggressorPostfix)));
                 }
+                // 48982 declares a separate LocalPlayer override. A fully absorbed hit may skip ApplyDamageInfo.
+                var localAggressor = AccessTools.DeclaredMethod(typeof(LocalPlayer), "ManageAggressor");
+                if (localAggressor != null && localAggressor.DeclaringType == typeof(LocalPlayer))
+                    harmony.Patch(localAggressor,
+                        postfix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnLocalCommanderAggressorPostfix)));
+                EchelonResponseMetrics.Install(harmony);
 
                 // Hardware-level trigger & grenade safety lock for Hold-Fire (`静默禁射`) ROE
                 var shootDataType = AccessTools.TypeByName("ShootData");
@@ -471,12 +564,42 @@ namespace Gfl2.Destroyer
                 }
 
                 LobbyBridge?.InstallPatches(harmony);
-                Rescue?.InstallPatches(harmony);
             }
             catch (Exception e)
             {
                 Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Optional patch setup warning: " + e.GetBaseException().Message);
             }
+            var plugins = Chainloader.PluginInfos;
+            if (plugins.TryGetValue("me.sol.sain", out var sain) && sain?.Instance != null &&
+                plugins.TryGetValue("xyz.drakia.bigbrain", out var bigBrain) && bigBrain?.Instance != null)
+            {
+                if (EchelonSainCompatibility501.Install(harmony,
+                    message => Rendering.Plugin.Log?.LogInfo(message),
+                    message => Rendering.Plugin.Log?.LogWarning(message)))
+                {
+                    try
+                    {
+                        EchelonRuntime.SainTurn = new EchelonSainTurn501(sain.Instance);
+                        Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] SAIN rc4 bounded escort turn available.");
+                    }
+                    catch (Exception ex)
+                    {
+                        Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Keeping native turn: " + ex.GetType().Name);
+                    }
+                    if (EchelonSainVisionGuard501.TryInstall(harmony, sain.Instance, message => Rendering.Plugin.Log?.LogWarning(message)))
+                        Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] SAIN rc4 single-observer vision recovery enabled.");
+                    try
+                    {
+                        EchelonRuntime.SainHeading = new EchelonSainHeading501();
+                        Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Read-only SAIN player weapon direction available.");
+                    }
+                    catch (Exception ex)
+                    {
+                        Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Keeping native muzzle direction: " + ex.GetBaseException().GetType().Name);
+                    }
+                }
+            }
+            DemoMelee.InstallSightPatch(harmony);
         }
 
         public void Dispose()
@@ -493,9 +616,16 @@ namespace Gfl2.Destroyer
                 hudBgTex = null;
             }
             hudBoxStyle = null;
+            EchelonSainCompatibility501.Reset();
+            EchelonSainVisionGuard501.Reset();
+            EchelonRuntime.SainHeading = null;
+            EchelonRuntime.SainTurn = null;
             try { harmony.UnpatchSelf(); } catch { }
             if (Gfl2Ref.Same(activeInstance, this))
+            {
+                HostilityValues.Reset();
                 activeInstance = null;
+            }
         }
 
         internal void DrawGui()
@@ -504,13 +634,21 @@ namespace Gfl2.Destroyer
             DrawTacticalCommandHud();
         }
 
-        private void CancelRaidTasks()
+        private void CancelSpawnTasks()
         {
+            pendingPreparation = null;
             if (raidCts != null)
             {
                 try { raidCts.Cancel(); raidCts.Dispose(); } catch { }
                 raidCts = null;
             }
+            CancelNativeRaidTasks();
+            EchelonRuntime.IsSpawningEscort = false;
+        }
+
+        private void CancelRaidTasks()
+        {
+            CancelSpawnTasks();
             if (activeAiBossCommander != null)
             {
                 try { activeAiBossCommander.Dispose(); } catch { }
@@ -539,10 +677,10 @@ namespace Gfl2.Destroyer
             EchelonSettings.PollBuilds();
 
             var gw = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
-            bool inBattleRaid = gw != null && !Gfl2Cast.Is<HideoutGameWorld>(gw);
+            bool inBattleRaid = IsLiveObject(gw) && !Gfl2Cast.Is<HideoutGameWorld>(gw);
             if (!inBattleRaid)
             {
-                if (currentWorld != null)
+                if (!ReferenceEquals(currentWorld, null))
                 {
                     CancelRaidTasks();
                     EchelonRuntime.ClearRaidState();
@@ -556,7 +694,8 @@ namespace Gfl2.Destroyer
                 return;
             }
 
-            if (!Gfl2Ref.Same(currentWorld, gw))
+            if (!TryObserveEscortWorld(gw, out bool newWorld)) return;
+            if (newWorld)
             {
                 CancelRaidTasks();
                 EchelonRuntime.ClearRaidState();
@@ -565,6 +704,7 @@ namespace Gfl2.Destroyer
                 currentWorld = gw;
                 worldDetectedAt = Time.unscaledTime;
                 raidLiveSince = -1f;
+                nextEscortZoneProbeAt = 0f;
                 nextSweepClearCheckAt = 0f;
                 spawnTriggeredForWorld = false;
                 EchelonRuntime.CurrentRaidId = Guid.NewGuid().ToString("N");
@@ -583,7 +723,14 @@ namespace Gfl2.Destroyer
             // plus a 1.6s settle window so ABPS/SAIN/ORBIT/MCS finish raid-start setup cleanly.
             if (!spawnTriggeredForWorld)
             {
-                if (IsRaidReadyForEscortSpawn(mainPlayer, out _))
+                if (raidCts == null && CanPrepareEscorts(gw, mainPlayer))
+                {
+                    raidCts = new CancellationTokenSource();
+                    if (ShouldSpawnOnThisMachine())
+                        BeginEscortPreparation(gw, mainPlayer, raidCts.Token);
+                }
+                if (IsRaidReadyForEscortSpawn(mainPlayer, out var candidateSpawner) &&
+                    HasLiveEscortZone(candidateSpawner, Time.unscaledTime, ref nextEscortZoneProbeAt))
                 {
                     if (raidLiveSince < 0f)
                         raidLiveSince = Time.unscaledTime;
@@ -592,8 +739,14 @@ namespace Gfl2.Destroyer
                         spawnTriggeredForWorld = true;
                         if (ShouldSpawnOnThisMachine())
                         {
-                            raidCts = new CancellationTokenSource();
+                            raidCts ??= new CancellationTokenSource();
                             _ = SpawnEchelonSafeAsync(gw, mainPlayer, raidCts.Token);
+                        }
+                        else
+                        {
+                            pendingPreparation = null;
+                            raidCts?.Cancel();
+                            CancelNativeRaidTasks();
                         }
                     }
                 }
@@ -603,6 +756,11 @@ namespace Gfl2.Destroyer
                 }
             }
 
+            // A despawned last escort must not leave the commander in a permanent downed state.
+            if (EchelonRuntime.ActiveMembers.Count != 0 || EchelonRuntime.IsCommanderDowned)
+                Rescue?.Tick(mainPlayer);
+            DemoRoleSkills.Tick(mainPlayer);
+            EchelonResponseMetrics.Tick();
             if (EchelonRuntime.ActiveMembers.Count == 0)
             {
                 CloseCommandWheel();
@@ -610,9 +768,12 @@ namespace Gfl2.Destroyer
             }
 
             TickPostActivationBindings(mainPlayer);
+            DemoFrameArmor.Tick();
             SyncDynamicFriendlyAlliesPeriodic(gw, mainPlayer);
-            Rescue?.Tick(mainPlayer);
             TickSweepClearAutoReturn(gw, mainPlayer);
+            foreach (var member in EchelonRuntime.ActiveMembers)
+                EchelonRuntime.RefreshContacts(member, gw);
+            EchelonRuntime.RefreshDefenderPressure();
 
             // Per-Doll heartbeat fallback: drives any Doll whose BigBrain custom layer hasn't polled within 1.25s
             // (eliminates any possibility of a "dual-blind vacuum" even if BigBrain is absent or brain strategy swaps!)
@@ -686,6 +847,7 @@ namespace Gfl2.Destroyer
             var result = new List<EchelonSlotPayload>(WardrobeAssignments.EscortSeats);
             if (!includeUndeployed && !cfg.MasterEnabled)
                 return result;
+            int tier = DemoEscortRoster.NormalizeTier(cfg.DemoTier);
 
             // Soft-compatibility with MiyakoCarryService: check if MCS already spawned/registered escorts for MainPlayer
             var occupiedMcsSeats = new HashSet<int>();
@@ -722,6 +884,7 @@ namespace Gfl2.Destroyer
 
                 result.Add(new EchelonSlotPayload
                 {
+                    presetTier = tier,
                     seat = seat,
                     dollId = dollId,
                     nickname = charName,
@@ -748,163 +911,48 @@ namespace Gfl2.Destroyer
                 if (mainPlayer == null || mainPlayer.Side == EPlayerSide.Savage)
                     return;
 
-                var slots = BuildRequestedSlots(mainPlayer);
-                if (slots.Count == 0 || token.IsCancellationRequested)
-                {
-                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] No active deployable escort slots configured for this raid.");
-                    return;
-                }
-
                 string locId = gw.LocationId;
-                if (string.IsNullOrEmpty(locId)) locId = "factory4_day";
-
-                EchelonPrepareResponse resp = LobbyBridge?.TryConsumePreparedRaid(locId, slots);
-                if (resp == null)
+                // Begin the deadline only after EFT reaches Started. Slow map
+                // loading must not use up the roster's time budget. This stage
+                // owns no native bot yet and must never issue a second request
+                // while the old server roster could still be in flight.
+                List<(EchelonGeneratedMemberDto Dto, Profile Profile)> preparedList;
+                try
                 {
-                    var reqPayload = new EchelonPreparePayload
-                    {
-                        protocol = 1,
-                        location = locId,
-                        slots = slots.ToArray()
-                    };
-
-                    string reqJson = JsonConvert.SerializeObject(reqPayload);
-                    string respJson = await RequestHandler.PostJsonAsync("/character-appearance/v1/echelon/prepare-raid", reqJson);
-                    resp = string.IsNullOrEmpty(respJson) ? null : JsonConvert.DeserializeObject<EchelonPrepareResponse>(respJson);
+                    preparedList = await ReadyEscortsAsync(gw, mainPlayer, locId, token)
+                        .WaitAsync(TimeSpan.FromMinutes(2), token);
                 }
-
-                var growth = EchelonRuntime.WaitForGrowthProfiles?.Invoke();
-                if (growth != null) await growth;
+                catch (TimeoutException)
+                {
+                    await SwitchToMainThread();
+                    if (raidCts == null || raidCts.Token != token || !CurrentEscortRaid(gw, mainPlayer, token, locId)) return;
+                    Rendering.Plugin.Log?.LogWarning($"[GFL2-Echelon] Roster preparation timed out after raid start on {locId}. No seats submitted.");
+                    CancelSpawnTasks();
+                    return;
+                }
                 await SwitchToMainThread();
-                if (token.IsCancellationRequested || gw == null || mainPlayer == null || !mainPlayer.HealthController.IsAlive)
-                    return;
+                if (preparedList == null || !CurrentEscortRaid(gw, mainPlayer, token, locId)) return;
 
-                if (resp?.members == null || resp.members.Length == 0)
-                {
-                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Server returned 0 prepared members (error=" + (resp?.error ?? "none") + ").");
-                    return;
-                }
-
-                var objectsFactory = Singleton<ObjectsFactory>.Instantiated ? Singleton<ObjectsFactory>.Instance : null;
                 var botGame = Singleton<IBotGame>.Instantiated ? Singleton<IBotGame>.Instance : null;
                 var botsController = botGame?.BotsController;
                 var botSpawner = botsController?.BotSpawner;
-                if (objectsFactory == null || botsController == null || botSpawner == null)
+                if (botsController == null || botSpawner == null)
                     return;
 
-                var botCreator = SpawnerBotCreatorField?.GetValue(botSpawner) as IBotCreator;
-                var deadBodies = SpawnerDeadBodiesField?.GetValue(botSpawner) as DeadBodiesController;
+                var botCreator = botSpawner._botCreator;
+                var deadBodies = botSpawner._deadBodiesController;
                 if (botCreator == null)
                     return;
 
-                var orderedMembers = resp.members.Where(x => x != null && !string.IsNullOrEmpty(x.profileJson)).OrderBy(x => x.seat).ToList();
-                var orderedDollIds = orderedMembers.Select(x => x.dollId ?? "").ToList();
-                try { EchelonRuntime.PrepareSquadRoster?.Invoke(orderedDollIds); }
-                catch (Exception rkEx) { Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] PrepareSquadRoster warning: " + rkEx.Message); }
-
-                var preparedList = new List<(EchelonGeneratedMemberDto Dto, Profile Profile)>(orderedMembers.Count);
-                var allResourceKeys = new List<ResourceKey>(64);
-
-                foreach (var dto in orderedMembers)
+                foreach (var (dto, profile) in preparedList)
                 {
-                    if (dto == null || string.IsNullOrEmpty(dto.profileJson)) continue;
-                    Profile profile;
-                    try
-                    {
-                        var descriptor = WardrobeIl2CppCompat.ParseEftJson<ProfileDescriptor>(dto.profileJson);
-                        if (descriptor == null) continue;
-                        if (descriptor.Info != null)
-                        {
-                            descriptor.Info.MemberCategory = EMemberCategory.UniqueId;
-                            descriptor.Info.SelectedMemberCategory = EMemberCategory.UniqueId;
-                        }
-                        EchelonRuntime.PrepareGrowthProfile?.Invoke(descriptor, dto.dollId);
-                        // Only the local EFT copy gets a translated display name. Keep the
-                        // prepared DTO, roster and escort synchronization keys unchanged.
-                        if (ExiliumLanguage.Active && !string.IsNullOrEmpty(dto.nickname) && descriptor.Info?.Nickname == dto.nickname)
-                            descriptor.Info.Nickname = ExiliumLanguage.Display(dto.nickname);
-                        profile = new Profile(descriptor);
-                    }
-                    catch (Exception pe)
-                    {
-                        Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Skipping malformed doll profile JSON: " + pe.Message);
-                        continue;
-                    }
-
-                    CustomizationFallback.SanitizeProfile(profile);
                     AppearanceLifecycle.RememberProfileRole(profile);
-
                     string eqId = profile.Inventory?.Equipment?.Id.ToString() ?? dto.equipmentId ?? "";
                     owner.RegisterLocalEscortImmediate(profile.Id, eqId, dto.nickname, dto.seat);
                     EchelonRuntime.PreRegisterExpectedMember(profile.Id, eqId, dto.seat);
-
-                    var ilKeys = profile.GetAllPrefabPaths(false);
-                    if (ilKeys != null)
-                    {
-                        var ilList = new Il2CppSystem.Collections.Generic.List<ResourceKey>();
-                        var e = ilKeys.GetEnumerator();
-                        while (e.MoveNext()) if (e.Current != null) ilList.Add(e.Current);
-                        if (ilList.Count > 0)
-                        {
-                            var ilCol = ilList.Cast<Il2CppSystem.Collections.Generic.ICollection<ResourceKey>>();
-                            CustomizationFallback.FilterValidResources(ref ilCol);
-                            if (ilCol != null)
-                            {
-                                var e2 = ilCol.Cast<Il2CppSystem.Collections.Generic.IEnumerable<ResourceKey>>().GetEnumerator();
-                                while (e2.MoveNext())
-                                    if (e2.Current != null && !string.IsNullOrEmpty(e2.Current.path))
-                                        allResourceKeys.Add(e2.Current);
-                            }
-                        }
-                    }
-                    try
-                    {
-                        EchelonRuntime.CollectExtraPreloadResourceKeys?.Invoke(profile, allResourceKeys);
-                    }
-                    catch { }
-
-                    preparedList.Add((dto, profile));
                 }
-
-                if (preparedList.Count == 0 || token.IsCancellationRequested)
-                    return;
-
-                if (allResourceKeys.Count > 0)
-                {
-                    var distinctKeys = allResourceKeys
-                        .GroupBy(k => k.path, StringComparer.OrdinalIgnoreCase)
-                        .Select(g => g.First())
-                        .ToArray();
-
-                    var ilDistinct = WardrobeIl2CppCompat.ToIl2CppList(distinctKeys);
-                    var loadTask = objectsFactory.LoadBundlesAndCreatePools(
-                        ObjectsFactory.PoolsCategory.Raid,
-                        ObjectsFactory.AssemblyType.Local,
-                        ilDistinct.Cast<Il2CppSystem.Collections.Generic.ICollection<ResourceKey>>(),
-                        JobYieldPriority.Immediate,
-                        null,
-                        Il2CppSystem.Threading.CancellationToken.None);
-                    await WardrobeIl2CppCompat.AwaitIl2CppTask(loadTask, token);
-                    await SwitchToMainThread();
-                }
-
-                if (token.IsCancellationRequested || gw == null || mainPlayer == null || !mainPlayer.HealthController.IsAlive)
-                    return;
-
-                // Trigger appearance sync so Fika clients also pick up the new escort IDs immediately
                 owner.RequestImmediateSync();
-
-                int preSpawnMaxBots = 0;
-                bool hasPreSpawnMaxBots = false;
-                int spawnedCount = 0;
-                try
-                {
-                    preSpawnMaxBots = botSpawner.MaxBots;
-                    hasPreSpawnMaxBots = true;
-                    botSpawner.MaxBots = Math.Max(preSpawnMaxBots + preparedList.Count, botSpawner.AllBotsWithLoaded + preparedList.Count + 4);
-                }
-                catch { }
-                SanitizeAllBotZones(botSpawner);
+                nativeRaidTasks ??= new Il2CppSystem.Threading.CancellationTokenSource();
                 Rendering.Plugin.Log?.LogInfo($"[GFL2-Echelon] Spawning {preparedList.Count} tactical doll(s) on {locId} (MaxBots={botSpawner.MaxBots}).");
 
                 // 2. Spawn each Doll safely on the NavMesh around Commander
@@ -917,44 +965,38 @@ namespace Gfl2.Destroyer
                 if (mainPlayer.Profile?.Info != null && string.IsNullOrEmpty(mainPlayer.Profile.Info.GroupId))
                     mainPlayer.Profile.Info.GroupId = squadGroupId;
 
-                int remainingDolls = preparedList.Count;
-                try
-                {
+                var submitted = new HashSet<int>();
+                bool dispatchFinished = false;
                 foreach (var (dto, profile) in preparedList)
                 {
-                    if (token.IsCancellationRequested || mainPlayer == null || !mainPlayer.HealthController.IsAlive)
-                        break;
+                    if (!CurrentEscortRaid(gw, mainPlayer, token, locId, botSpawner)) return;
 
                     Vector3 spawnPos = ComputeInitialSpawnPoint(mainPlayer, dto.seat);
                     BotZone closestZone = null;
+                    // Revalidate a shared zone only once per seat. A delayed retry
+                    // must see any patrol changes made while waiting.
+                    var scannedZones = new HashSet<IntPtr>();
+                    var usableZones = new HashSet<IntPtr>();
                     for (int zRetry = 0; zRetry < 8 && closestZone == null && !token.IsCancellationRequested; zRetry++)
                     {
-                        SanitizeAllBotZones(botSpawner);
-                        closestZone = ResolveSafeBotZoneNearHost(botSpawner, spawnPos);
+                        scannedZones.Clear();
+                        usableZones.Clear();
+                        bool useNative = SanitizeAllBotZones(botSpawner, scannedZones, usableZones);
+                        closestZone = ResolveSafeBotZoneNearHost(botSpawner, spawnPos, usableZones, useNative);
                         if (closestZone == null)
                         {
                             await Task.Delay(650, token);
                             await SwitchToMainThread();
-                            if (mainPlayer == null || !mainPlayer.HealthController.IsAlive) break;
+                            if (!CurrentEscortRaid(gw, mainPlayer, token, locId, botSpawner)) return;
                             spawnPos = ComputeInitialSpawnPoint(mainPlayer, dto.seat);
                         }
                     }
                     if (closestZone == null)
                     {
                         Rendering.Plugin.Log?.LogWarning($"[GFL2-Echelon] Could not resolve a live BotZone for seat {dto.seat} on {locId}; skipping seat.");
-                        remainingDolls--;
                         continue;
                     }
 
-                    // Re-enforce MaxBots headroom right before ActivateBot in case ABPS/SWAG reset MaxBots mid-startup!
-                    try
-                    {
-                        int minCap = botSpawner.AllBotsWithLoaded + remainingDolls + 3;
-                        if (botSpawner.MaxBots < minCap)
-                            botSpawner.MaxBots = minCap;
-                    }
-                    catch { }
-                    remainingDolls--;
 
                     int corePointId = 0;
                     try
@@ -976,27 +1018,33 @@ namespace Gfl2.Destroyer
                     BotDifficulty diff = profile.Info?.Settings?.BotDifficulty ?? BotDifficulty.hard;
                     var dataParams = new GetProfileDataParams(mainPlayer.Side, role, diff, 0f, spawnParams, false);
 
-                    BotCreationData creationData = await BotCreationData.Create(dataParams, botCreator, 0, botSpawner);
-                    await SwitchToMainThread();
-                    if (token.IsCancellationRequested || creationData == null) continue;
-
-                    creationData.AddProfile(profile);
-                    creationData.AddPosition(spawnPos, corePointId);
-
-                    var posNote = new PositionNote(spawnPos, corePointId, false);
-                    bool inSpawnIncremented = false;
-                    if (SpawnerInSpawnProcessField != null)
+                    // Pass count: 0 so EFT skips IBotCreator.GenerateProfile and uses our pre-built Doll Profile cleanly!
+                    BotCreationData creationData;
+                    try
                     {
-                        int curInSpawn = (int)SpawnerInSpawnProcessField.GetValue(botSpawner);
-                        SpawnerInSpawnProcessField.SetValue(botSpawner, curInSpawn + 1);
-                        inSpawnIncremented = true;
+                        var creation = BotCreationData.Create(dataParams, botCreator, 0, botSpawner);
+                        await AwaitEscortSeatAsync(creation, token);
+                        await SwitchToMainThread();
+                        if (!CurrentEscortRaid(gw, mainPlayer, token, locId, botSpawner)) return;
+                        creationData = creation.Result;
+                        if (creationData == null || !submitted.Add(dto.seat)) continue;
+                        creationData.AddProfile(profile);
+                        creationData.AddPosition(spawnPos, corePointId);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception error)
+                    {
+                        await SwitchToMainThread();
+                        if (!CurrentEscortRaid(gw, mainPlayer, token, locId, botSpawner)) return;
+                        Rendering.Plugin.Log?.LogWarning($"[GFL2-Echelon] Creation failed on {locId} seat {dto.seat}: {error.GetBaseException().Message}");
+                        continue;
                     }
 
-                    var spawnWorld = gw;
+                    var posNote = new PositionNote(spawnPos, corePointId, false);
                     BotsGroup GroupResolver(BotOwner bot, BotZone zone, BotSpawnBossAndGroupParams _)
                     {
-                        if (token.IsCancellationRequested || !Gfl2Ref.Same(currentWorld, spawnWorld))
-                            return sharedSquadGroup;
+                        if (Thread.CurrentThread.ManagedThreadId != mainThreadId) return null;
+                        if (!CurrentEscortRaid(gw, mainPlayer, token, locId, botSpawner)) return null;
                         if (sharedSquadGroup == null)
                         {
                             constructingAlliedGroup = true;
@@ -1012,28 +1060,54 @@ namespace Gfl2.Destroyer
                             ConfigureAlliedBotsGroup(sharedSquadGroup, gw, mainPlayer);
                             botSpawner.Groups?.AddNoKey(sharedSquadGroup, zone);
                             SyncBidirectionalHostility(gw, mainPlayer);
+                            if (dispatchFinished) sharedSquadGroup.Lock();
                         }
                         // Do NOT call sharedSquadGroup.AddMember(bot, false) before BotOwner.PreActivate;
                         // PreActivate binds bot.BotsGroup = sharedSquadGroup and Activate() calls AddMember(bot, true).
                         return sharedSquadGroup;
                     }
 
-                    bool callbackInvoked = false;
-                    void OnBotCreatedCallback(BotOwner botOwner)
+                    int callbackInvoked = 0, finalized = 0;
+                    void OnActivated(BotOwner bot)
                     {
-                        callbackInvoked = true;
-                        if (token.IsCancellationRequested || !Gfl2Ref.Same(currentWorld, spawnWorld))
+                        if (token.IsCancellationRequested) return;
+                        if (Thread.CurrentThread.ManagedThreadId != mainThreadId)
+                        {
+                            EnqueueMainThread(() => OnActivated(bot));
                             return;
+                        }
+                        if (!CurrentEscortRaid(gw, mainPlayer, token, locId, botSpawner) || !IsLiveObject(bot)) return;
+                        var activatedPlayer = bot.GetPlayer;
+                        if (!IsLiveObject(activatedPlayer)) return;
+                        string activatedId = activatedPlayer.ProfileId;
+                        if (string.IsNullOrEmpty(activatedId) || activatedId != profile.Id || Interlocked.Exchange(ref finalized, 1) != 0) return;
+                        FinalizeActivatedDoll(bot, activatedPlayer, activatedId, dto, mainPlayer, squadGroupId, aiBossCommander, sharedSquadGroup, spawnPos);
+                        // Zero is unlimited. Only account for an actual activation, never for a submission.
                         try
                         {
-                            var sw = Il2CppSystem.Diagnostics.Stopwatch.StartNew();
-                            botSpawner.ActivateBotCallback(botOwner, creationData, (Il2CppSystem.Action<BotOwner>)(b =>
-                            {
-                                if (token.IsCancellationRequested || !Gfl2Ref.Same(currentWorld, spawnWorld))
-                                    return;
-                                spawnedCount++;
-                                FinalizeActivatedDoll(b, dto, mainPlayer, squadGroupId, aiBossCommander, sharedSquadGroup, spawnPos);
-                            }), false, sw);
+                            int cap = botSpawner.MaxBots;
+                            if (cap > 0 && cap < int.MaxValue) botSpawner.MaxBots = cap + 1;
+                        }
+                        catch (Exception capEx)
+                        {
+                            Rendering.Plugin.Log?.LogWarning($"[GFL2-Echelon] Could not update AI limit after activation: {capEx.Message}");
+                        }
+                    }
+
+                    void OnBotCreatedCallback(BotOwner botOwner)
+                    {
+                        if (token.IsCancellationRequested) return;
+                        if (Thread.CurrentThread.ManagedThreadId != mainThreadId)
+                        {
+                            EnqueueMainThread(() => OnBotCreatedCallback(botOwner));
+                            return;
+                        }
+                        if (!CurrentEscortRaid(gw, mainPlayer, token, locId, botSpawner) || !IsLiveObject(botOwner) ||
+                            !IsLiveObject(botOwner.GetPlayer) || botOwner.GetPlayer.ProfileId != profile.Id ||
+                            Interlocked.Exchange(ref callbackInvoked, 1) != 0) return;
+                        try
+                        {
+                            ActivatePreparedEscort(botSpawner, botOwner, creationData, (Il2CppSystem.Action<BotOwner>)OnActivated);
                         }
                         catch (Exception actEx)
                         {
@@ -1042,53 +1116,35 @@ namespace Gfl2.Destroyer
                     }
 
                     EchelonRuntime.IsSpawningEscort = true;
-                    var ilCts = new Il2CppSystem.Threading.CancellationTokenSource();
                     try
                     {
-                        using (token.Register(() => { try { ilCts.Cancel(); } catch { } }))
-                        {
-                            var actTask = botCreator.ActivateBot(
-                                profile, posNote, closestZone,
-                                new BotSpawnBossAndGroupParams(false, false),
-                                (Il2CppSystem.Func<BotOwner, BotZone, BotSpawnBossAndGroupParams, BotsGroup>)GroupResolver,
-                                (Il2CppSystem.Action<BotOwner>)OnBotCreatedCallback,
-                                ilCts.Token);
-                            await WardrobeIl2CppCompat.AwaitIl2CppTask(actTask, token);
-                        }
+                        var activation = botCreator.ActivateBot(
+                            profile, posNote, closestZone,
+                            new BotSpawnBossAndGroupParams(false, false),
+                            (Il2CppSystem.Func<BotOwner, BotZone, BotSpawnBossAndGroupParams, BotsGroup>)GroupResolver,
+                            (Il2CppSystem.Action<BotOwner>)OnBotCreatedCallback,
+                            nativeRaidTasks.Token);
+                        await AwaitEscortSeatAsync(activation, token);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception error)
+                    {
+                        Rendering.Plugin.Log?.LogWarning($"[GFL2-Echelon] Activation failed on {locId} seat {dto.seat}: {error.GetBaseException().Message}");
                     }
                     finally
                     {
-                        try { ilCts.Dispose(); } catch { }
-                        EchelonRuntime.IsSpawningEscort = false;
-                        if (inSpawnIncremented && !callbackInvoked && SpawnerInSpawnProcessField != null)
-                        {
-                            try
-                            {
-                                int curInSpawn = (int)SpawnerInSpawnProcessField.GetValue(botSpawner);
-                                SpawnerInSpawnProcessField.SetValue(botSpawner, Math.Max(0, curInSpawn - 1));
-                            }
-                            catch { }
-                        }
+                        await SwitchToMainThread();
+                        if (!token.IsCancellationRequested && raidCts != null && raidCts.Token == token)
+                            EchelonRuntime.IsSpawningEscort = false;
                     }
-                    await SwitchToMainThread();
+                    if (!CurrentEscortRaid(gw, mainPlayer, token, locId, botSpawner)) return;
                     await Task.Delay(180, token);
                     await SwitchToMainThread();
+                    // This may be the last seat. Do not fall through to Lock()
+                    // on a squad from the previous world after the wait.
+                    if (!CurrentEscortRaid(gw, mainPlayer, token, locId, botSpawner)) return;
                 }
-                }
-                finally
-                {
-                    if (hasPreSpawnMaxBots)
-                    {
-                        try
-                        {
-                            int targetCap = Math.Max(preSpawnMaxBots + spawnedCount, botSpawner.AllBotsWithLoaded);
-                            if (botSpawner.MaxBots > targetCap)
-                                botSpawner.MaxBots = targetCap;
-                        }
-                        catch { }
-                    }
-                }
-
+                dispatchFinished = true;
                 if (sharedSquadGroup != null)
                     sharedSquadGroup.Lock();
             }
@@ -1125,6 +1181,8 @@ namespace Gfl2.Destroyer
 
         private void FinalizeActivatedDoll(
             BotOwner botOwner,
+            Player botPlayer,
+            string activatedId,
             EchelonGeneratedMemberDto dto,
             Player mainPlayer,
             string squadGroupId,
@@ -1132,47 +1190,60 @@ namespace Gfl2.Destroyer
             BotsGroup squadGroup,
             Vector3 requestedSpawnPos = default)
         {
-            if (botOwner == null) return;
-            var botPlayer = botOwner.GetPlayer;
-            if (botPlayer == null) return;
 
             try
             {
-                // Unlimited sprint & arm stamina so Dolls always keep pace with Commander
-                if (botPlayer.Physical?.Stamina != null) botPlayer.Physical.Stamina.ForceMode = true;
-                if (botPlayer.Physical?.HandsStamina != null) botPlayer.Physical.HandsStamina.ForceMode = true;
-
-                if (botPlayer.Profile?.Info != null)
+                void EnableEscortStamina()
                 {
-                    botPlayer.Profile.Info.GroupId = squadGroupId;
-                    botPlayer.Profile.Info.TeamId = squadGroupId;
+                    if (botPlayer.Physical?.Stamina != null) botPlayer.Physical.Stamina.ForceMode = true;
+                    if (botPlayer.Physical?.HandsStamina != null) botPlayer.Physical.HandsStamina.ForceMode = true;
                 }
 
-                if (squadGroup != null && mainPlayer != null)
+                void AssignEscortTeam()
                 {
-                    try
+                    if (botPlayer.Profile?.Info != null)
                     {
-                        squadGroup.RemoveEnemy(botPlayer, EBotEnemyCause.initCauseEnemy);
-                        squadGroup.AddAlly(botPlayer);
-                        var gwNow = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
-                        SyncBidirectionalHostility(gwNow, mainPlayer);
+                        botPlayer.Profile.Info.GroupId = squadGroupId;
+                        botPlayer.Profile.Info.TeamId = squadGroupId;
                     }
-                    catch { }
+                    if (squadGroup != null && mainPlayer != null)
+                    {
+                        try
+                        {
+                            squadGroup.RemoveEnemy(botPlayer, EBotEnemyCause.initCauseEnemy);
+                            squadGroup.AddAlly(botPlayer);
+                            var gwNow = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
+                            SyncBidirectionalHostility(gwNow, mainPlayer);
+                        }
+                        catch { }
+                    }
                 }
 
+                // The native activation callback is single-use. Body, gear and AI components
+                // may still be initializing, so none of them may prevent roster registration.
+                void TrySetup(string stage, System.Action apply)
+                {
+                    try { apply(); }
+                    catch (Exception ex)
+                    {
+                        Rendering.Plugin.Log?.LogWarning($"[GFL2-Echelon] Seat {dto.seat} {stage} failed: {ex.Message}");
+                    }
+                }
+                string equipmentId = dto.equipmentId ?? "";
+                TrySetup("equipment lookup", () => equipmentId = botPlayer.PlayerBody?.Equipment?.Id.ToString() ?? equipmentId);
                 float nowUnscaled = Time.unscaledTime;
                 var memberState = new EchelonMemberState
                 {
                     Seat = dto.seat,
-                    ProfileId = botPlayer.ProfileId,
-                    EquipmentId = botPlayer.PlayerBody?.Equipment?.Id.ToString() ?? dto.equipmentId ?? "",
+                    ProfileId = activatedId,
+                    EquipmentId = equipmentId,
+                    LastProgressPos = requestedSpawnPos,
                     DollId = dto.dollId ?? "",
                     CharacterSlug = ExtractSlug(dto.dollId),
                     Nickname = dto.nickname ?? ("战术人形 #" + dto.seat),
                     Player = botPlayer,
                     BotOwner = botOwner,
                     Commander = mainPlayer,
-                    LastProgressPos = botPlayer.Position,
                     LastProgressTime = Time.time,
                     SpawnedAtUnscaledTime = nowUnscaled,
                     PostSpawnAnchorUntil = nowUnscaled + 8.5f
@@ -1196,33 +1267,47 @@ namespace Gfl2.Destroyer
                             memberState.InitialItemIds.Add(iid);
                     }
                 }
-                // Also ensure live spawned root/equipped items (EXCEPT persistent player-packed supplies!) are registered in InitialItemIds
-                if (botPlayer.InventoryController?.Inventory?.Equipment != null)
+                void CaptureLiveInitialItems()
                 {
-                    foreach (var eqItem in botPlayer.InventoryController.Inventory.Equipment.GetAllItems())
+                    var equipment = botPlayer.InventoryController?.Inventory?.Equipment;
+                    if (equipment == null) return;
+                    foreach (var eqItem in equipment.GetAllItems())
                     {
                         if (eqItem != null && !string.IsNullOrEmpty(eqItem.Id) && !memberState.PersistentPackItemIds.Contains(eqItem.Id))
                             memberState.InitialItemIds.Add(eqItem.Id);
                     }
                 }
 
-                // Register member immediately BEFORE optional AI follower bindings, because ActivateBotCallback
-                // fires before BotOwner.PreActivate populates BotsGroup/PatrollingData/Settings.
+                // The server snapshot already excludes packed supplies. Keep it even if
+                // looking up extra items generated on the client fails mid-enumeration.
                 EchelonRuntime.RegisterActivatedMember(memberState);
-                float initDist = mainPlayer != null ? Vector3.Distance(botPlayer.Position, mainPlayer.Position) : -1f;
-                float reqDist = (mainPlayer != null && requestedSpawnPos.sqrMagnitude > 0.01f)
-                    ? Vector3.Distance(requestedSpawnPos, mainPlayer.Position) : -1f;
-                Rendering.Plugin.Log?.LogInfo($"[GFL2-Echelon] Deployed {memberState.Nickname} ({initDist:F1}m from Commander, req={reqDist:F1}m, zone={botOwner.SpawnBotZone?.NameZone ?? "null"}).");
+                TrySetup("melee activation", () => DemoMelee.TrackSpawn(memberState));
+                TrySetup("initial inventory", CaptureLiveInitialItems);
+                TrySetup("position", () => memberState.LastProgressPos = botPlayer.Position);
+                TrySetup("stamina", EnableEscortStamina);
+                TrySetup("team", AssignEscortTeam);
+                void LogDeployment()
+                {
+                    float initDist = mainPlayer != null ? Vector3.Distance(botPlayer.Position, mainPlayer.Position) : -1f;
+                    float reqDist = (mainPlayer != null && requestedSpawnPos.sqrMagnitude > 0.01f)
+                        ? Vector3.Distance(requestedSpawnPos, mainPlayer.Position) : -1f;
+                    Rendering.Plugin.Log?.LogInfo($"[GFL2-Echelon] Deployed {memberState.Nickname} ({initDist:F1}m from Commander, req={reqDist:F1}m, zone={botOwner.SpawnBotZone?.NameZone ?? "null"}).");
+                }
 
                 // Immediate frame-0 Host-Proximity Spawn Lock: if ABPS (PmcSpawnHookPatch / TryToSpawnInZonePatch),
                 // SPT, or SWAG relocated this PMC Doll to a distant map spawn point, snap her right beside Host now
                 // BEFORE ORBIT GhostSpawnActivationPatch (>135m sleep) or StandBy can evaluate distance!
-                EnforcePostSpawnHostProximity(memberState, mainPlayer);
-
-                TryBindDollPostActivation(memberState, mainPlayer, aiBossCommander);
-                owner.RefreshBodyAppearanceImmediate(botPlayer.PlayerBody, botPlayer.ProfileId);
+                TrySetup("deployment log", LogDeployment);
+                TrySetup("spawn proximity", () => EnforcePostSpawnHostProximity(memberState, mainPlayer));
+                TrySetup("AI binding", () => TryBindDollPostActivation(memberState, mainPlayer, aiBossCommander));
+                TrySetup("appearance", () => owner.RefreshBodyAppearanceImmediate(botPlayer.PlayerBody, activatedId));
                 Banter.NotifyDollDeployed(memberState);
 
+                if (Rescue?.CanOfferRevive == true)
+                    NotificationManagerClass_Notify(ExiliumLanguage.Active
+                        ? $"[Elmo] {ExiliumLanguage.Display(memberState.Nickname)} deployed. Hold Y for orders · F nearby for raid backpack or revive."
+                        : $"【艾莫号通讯】{memberState.Nickname} 已部署（长按 Y 呼出战术轮盘 · 近身 F 调取战局背包或施救）");
+                else
                 NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"[Elmo] {ExiliumLanguage.Display(memberState.Nickname)} deployed. Hold Y for orders · F nearby for raid backpack." : $"【艾莫号通讯】{memberState.Nickname} 已部署（长按 Y 呼出战术轮盘 · 近身 F 调取战局背包）"));
             }
             catch (Exception e)
@@ -1255,116 +1340,143 @@ namespace Gfl2.Destroyer
 
             try
             {
-                var allZones = SpawnerAllBotZonesField?.GetValue(botSpawner) as BotZone[];
-                if (allZones != null)
-                {
-                    for (int i = 0; i < allZones.Length; i++)
-                    {
-                        if (allZones[i] != null)
-                            return true;
-                    }
-                }
-                if (Gfl2Cast.Is<Il2CppSystem.Collections.Generic.Dictionary<PatrolPoint, BotZone>>(SpawnerZonesPatrolsField?.GetValue(botSpawner), out var zp50) && zp50.Count > 0)
-                    return true;
+                return botSpawner._botCreator != null;
             }
             catch { }
             return false;
         }
 
-        /// <summary>
-        /// Purges destroyed Unity PatrolPoint / PatrolWay references left inside BotZones by map-rework mods
-        /// (e.g. Manimal-InterchangeRework, Factory_Rework, Icebreaker), preventing PatrolPoint.get_Position()
-        /// -> Component.get_transform() NullReferenceExceptions during GetClosestZone and BotOwner patrolling!
-        /// </summary>
-        private static void SanitizeAllBotZones(BotSpawner botSpawner)
+        // Empty lists are cheap and can populate on the very next frame. Only back off
+        // after a failed pass over stale entries or a concurrent collection change.
+        private static bool HasLiveEscortZone(BotSpawner botSpawner, float now, ref float nextProbeAt)
         {
-            if (botSpawner == null) return;
+            if (now < nextProbeAt) return false;
+            bool stale = false;
             try
             {
-                if (Gfl2Cast.Is<Il2CppSystem.Collections.Generic.HashSet<BotZone>>(SpawnerOpenedZonesField?.GetValue(botSpawner), out var oz50))
+                var zones = botSpawner._allBotZones;
+                if (zones != null)
+                    for (int i = 0; i < zones.Length; ++i)
+                    {
+                        if (IsLiveObject(zones[i])) return true;
+                        stale = true;
+                    }
+                var opened = botSpawner._openedZones;
+                if (opened != null)
                 {
-                    var en = oz50.GetEnumerator();
+                    var en = opened.GetEnumerator();
                     while (en.MoveNext())
-                        if (en.Current != null) SanitizeSingleBotZone(en.Current);
+                    {
+                        if (IsLiveObject(en.Current)) return true;
+                        stale = true;
+                    }
                 }
-                SanitizeZoneArray(SpawnerAllBotZonesField?.GetValue(botSpawner) as BotZone[]);
-                if (Gfl2Cast.Is<Il2CppSystem.Collections.Generic.Dictionary<PatrolPoint, BotZone>>(SpawnerZonesPatrolsField?.GetValue(botSpawner), out var zp50))
+                var patrols = botSpawner._zonesPatrols;
+                if (patrols != null)
                 {
-                    var ven = zp50.Values.GetEnumerator();
-                    while (ven.MoveNext())
-                        if (ven.Current != null) SanitizeSingleBotZone(ven.Current);
+                    var en = patrols.Values.GetEnumerator();
+                    while (en.MoveNext())
+                    {
+                        if (IsLiveObject(en.Current)) return true;
+                        stale = true;
+                    }
                 }
             }
-            catch { }
+            catch { stale = true; }
+            if (stale) nextProbeAt = now + 0.20f;
+            return false;
         }
 
-        private static void SanitizeZoneArray(BotZone[] zones)
+        // Native GetClosestZone can visit every zone. If any of them is still loading,
+        // restrict this attempt to the verified candidates without editing shared lists.
+        private static bool SanitizeAllBotZones(BotSpawner botSpawner, HashSet<IntPtr> seen, HashSet<IntPtr> usable)
         {
-            if (zones == null) return;
-            for (int i = 0; i < zones.Length; i++)
-            {
-                var z = zones[i];
-                if (z != null)
-                    SanitizeSingleBotZone(z);
-            }
-        }
-
-        private static void SanitizeSingleBotZone(BotZone zone)
-        {
-            if (zone == null || zone.PatrolWays == null) return;
+            if (botSpawner == null) return false;
+            bool useNative = true;
             try
             {
-                bool anyWayNull = false;
-                for (int w = 0; w < zone.PatrolWays.Length; w++)
+                // _zonesPatrols maps every point in a zone to that same zone.
+                // Scanning every value previously visited P points P times.
+                void Visit(BotZone zone)
                 {
-                    var way = zone.PatrolWays[w];
-                    if (way == null)
-                    {
-                        anyWayNull = true;
-                        continue;
-                    }
-                    if (way.Points != null)
-                    {
-                        for (int p = way.Points.Count - 1; p >= 0; p--)
-                        {
-                            var pt = way.Points[p];
-                            bool dead = (pt == null);
-                            if (!dead)
-                            {
-                                try { var _ = pt.transform; }
-                                catch { dead = true; }
-                            }
-                            if (dead)
-                                way.Points.RemoveAt(p);
-                        }
-                        if (way.Points.Count == 0)
-                            anyWayNull = true;
-                    }
+                    if (!IsLiveObject(zone)) { useNative = false; return; }
+                    if (!seen.Add(zone.Pointer)) return;
+                    if (SanitizeSingleBotZone50(zone)) usable.Add(zone.Pointer);
+                    else useNative = false;
                 }
-                if (anyWayNull)
+                var opened = botSpawner._openedZones;
+                if (opened != null)
                 {
-                    var cleanWays = new List<PatrolWay>(zone.PatrolWays.Length);
-                    for (int w = 0; w < zone.PatrolWays.Length; w++)
-                    {
-                        var way = zone.PatrolWays[w];
-                        if (way != null && way.Points != null && way.Points.Count > 0)
-                            cleanWays.Add(way);
-                    }
-                    zone.PatrolWays = cleanWays.ToArray();
+                    var en = opened.GetEnumerator();
+                    while (en.MoveNext()) Visit(en.Current);
                 }
+                var zones = botSpawner._allBotZones;
+                if (zones != null)
+                    for (int z = 0; z < zones.Length; ++z) Visit(zones[z]);
+                var patrols = botSpawner._zonesPatrols;
+                if (patrols != null)
+                {
+                    var ven = patrols.Values.GetEnumerator();
+                    while (ven.MoveNext()) Visit(ven.Current);
+                }
+                return useNative;
             }
-            catch { }
+            catch { return false; }
         }
 
-        private static BotZone ResolveSafeBotZoneNearHost(BotSpawner botSpawner, Vector3 targetPos)
+        private static bool SanitizeSingleBotZone50(BotZone zone)
+        {
+            try
+            {
+                var ways = zone.PatrolWays;
+                if (ways == null) return true;
+                bool prune = false;
+                for (int w = 0; w < ways.Length; ++w)
+                {
+                    var way = ways[w];
+                    if (ReferenceEquals(way, null)) { prune = true; continue; }
+                    if (!IsLiveObject(way)) return false;
+                    var points = way.Points;
+                    if (points == null || points.Count == 0) return false;
+                    for (int p = points.Count - 1; p >= 0; --p)
+                    {
+                        var point = points[p];
+                        // Keep the previous cleanup of null/destroyed point references.
+                        // A live point with a missing transform may recover on retry.
+                        if (!ReferenceEquals(point, null) && point.WasCollected) return false;
+                        if (ReferenceEquals(point, null) || !IsLiveObject(point))
+                            points.RemoveAt(p);
+                        else if (!IsLiveObject(point.transform))
+                            return false;
+                    }
+                    if (points.Count == 0) prune = true;
+                }
+                if (prune)
+                {
+                    var clean = new List<PatrolWay>(ways.Length);
+                    for (int w = 0; w < ways.Length; ++w)
+                    {
+                        var way = ways[w];
+                        if (IsLiveObject(way) && way.Points?.Count > 0) clean.Add(way);
+                    }
+                    zone.PatrolWays = clean.ToArray();
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static BotZone ResolveSafeBotZoneNearHost(BotSpawner botSpawner, Vector3 targetPos, HashSet<IntPtr> usable, bool useNative)
         {
             if (botSpawner == null) return null;
 
             // 1. Try native GetClosestZone after PatrolPoint sanitization
+            if (usable.Count == 0) return null;
+            if (useNative)
             try
             {
                 var nativeZone = botSpawner.GetClosestZone(targetPos, out _);
-                if (nativeZone != null)
+                if (IsLiveObject(nativeZone) && usable.Contains(nativeZone.Pointer))
                     return nativeZone;
             }
             catch (Exception e)
@@ -1381,7 +1493,7 @@ namespace Gfl2.Destroyer
                 if (candidates == null) return;
                 foreach (var z in candidates)
                 {
-                    if (z == null) continue;
+                    if (!IsLiveObject(z) || !usable.Contains(z.Pointer)) continue;
                     try
                     {
                         if (z.SnipeZone) continue;
@@ -1459,8 +1571,13 @@ namespace Gfl2.Destroyer
                     if (Gfl2Cast.Is<Il2CppSystem.Collections.Generic.Dictionary<PatrolPoint, BotZone>>(SpawnerZonesPatrolsField?.GetValue(botSpawner), out var zp50))
                     {
                         var zList = new List<BotZone>();
+                        var seen = new HashSet<IntPtr>();
                         var ven = zp50.Values.GetEnumerator();
-                        while (ven.MoveNext()) if (ven.Current != null) zList.Add(ven.Current);
+                        while (ven.MoveNext())
+                        {
+                            var zone = ven.Current;
+                            if (IsLiveObject(zone) && seen.Add(zone.Pointer)) zList.Add(zone);
+                        }
                         ScanCandidates(zList);
                     }
                 }
@@ -1608,6 +1725,7 @@ namespace Gfl2.Destroyer
                 try
                 {
                     if (!m.IsAlive) continue;
+                    DemoMelee.CheckSpawn(m, nowUnscaled);
                     if (nowUnscaled <= m.PostSpawnAnchorUntil)
                     {
                         // A nearby bot can despawn during overlap checks. Still try this member's binding.
@@ -1748,6 +1866,7 @@ namespace Gfl2.Destroyer
 
         internal static void ClearFriendlyCollisionCaches()
         {
+            HostilityValues.Clear();
             if (activeInstance != null)
             {
                 activeInstance.CloseCommandWheel();
@@ -1847,7 +1966,7 @@ namespace Gfl2.Destroyer
             }
         }
 
-        private static bool IsWildHostileToCommander(Player p, BotsGroup enemyGroup, Player mainPlayer)
+        internal static bool IsWildHostileToCommander(Player p, BotsGroup enemyGroup, Player mainPlayer)
         {
             if (p == null || enemyGroup == null || mainPlayer == null) return false;
             if (!p.IsAI || Gfl2Ref.Same(p, mainPlayer) || EchelonRuntime.IsProtectedFriendly(p) || EchelonRuntime.IsForbiddenNeutralTarget(p))
@@ -1912,9 +2031,9 @@ namespace Gfl2.Destroyer
         private static bool IsEchelonBotOwner(BotOwner bot)
         {
             if (bot == null) return false;
-            if (EchelonRuntime.IsEchelonProfile(bot.ProfileId)) return true;
             try
             {
+                if (EchelonRuntime.IsEchelonProfile(bot.ProfileId)) return true;
                 return string.Equals(bot.SpawnProfileData?.SpawnParams?.Id_spawn, "Gfl2Echelon", StringComparison.Ordinal);
             }
             catch { return false; }
@@ -1922,51 +2041,40 @@ namespace Gfl2.Destroyer
 
         private void InstallOrbitCompatibilityPatches()
         {
+            // No hard reference to ORBIT. A changed method in one subsystem must not
+            // disable isolation from all the other subsystems.
+            var bot = new[] { typeof(BotOwner) };
+            var brain = WardrobeIl2CppCompat.FindTypeSafe("Orbit.Brain.OrbitBrainLayer");
+            var manager = WardrobeIl2CppCompat.FindTypeSafe("Orbit.Core.OrbitManager");
+            var dormancy = WardrobeIl2CppCompat.FindTypeSafe("Orbit.Systems.DormancySystem");
+            PatchOrbit(brain, "IsExcludedRole", bot, "System.Boolean", nameof(OnOrbitIsExcludedRolePostfix), true);
+            PatchOrbit(manager, "AddAgent", bot, "Orbit.Entities.Agent", nameof(OnOrbitSkipBotPrefix));
+            PatchOrbit(dormancy, "RegisterSpawn", bot, "System.Void", nameof(OnOrbitSkipBotPrefix));
+            PatchOrbit(dormancy, "RegisterFirstActivation", bot, "System.Void", nameof(OnOrbitSkipBotPrefix));
+            PatchOrbit(dormancy, "DeferSpawnProximity", bot, "System.Boolean", nameof(OnOrbitDeferProximityPrefix));
+            PatchOrbit(dormancy, "DeferSpawnContact", new[] { typeof(EnemyInfo), typeof(bool), typeof(string) },
+                "System.Boolean", nameof(OnOrbitDeferContactPrefix));
+        }
+
+        private void PatchOrbit(Type type, string methodName, Type[] arguments, string returnType, string handler, bool postfix = false)
+        {
+            if (type == null) return;
             try
             {
-                var orbitBrainLayer = WardrobeIl2CppCompat.FindTypeSafe("Orbit.Brain.OrbitBrainLayer");
-                if (orbitBrainLayer != null)
+                var target = type.GetMethod(methodName, BindingFlags.DeclaredOnly | BindingFlags.Public |
+                    BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.ExactBinding, null, arguments, null);
+                if (target == null || target.ReturnType.FullName != returnType || target.ContainsGenericParameters)
                 {
-                    var isExcluded = AccessTools.DeclaredMethod(orbitBrainLayer, "IsExcludedRole", new[] { typeof(BotOwner) });
-                    if (isExcluded != null)
-                    {
-                        harmony.Patch(isExcluded, postfix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnOrbitIsExcludedRolePostfix)));
-                    }
+                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Unrecognized ORBIT signature " + type.FullName + "." + methodName);
+                    return;
                 }
-
-                var orbitManager = WardrobeIl2CppCompat.FindTypeSafe("Orbit.Core.OrbitManager");
-                if (orbitManager != null)
-                {
-                    var addAgent = AccessTools.DeclaredMethod(orbitManager, "AddAgent", new[] { typeof(BotOwner) });
-                    if (addAgent != null)
-                    {
-                        harmony.Patch(addAgent, prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnOrbitAddAgentPrefix)));
-                    }
-                }
-
-                var dormancy = WardrobeIl2CppCompat.FindTypeSafe("Orbit.Systems.DormancySystem");
-                if (dormancy != null)
-                {
-                    var regSpawn = AccessTools.DeclaredMethod(dormancy, "RegisterSpawn", new[] { typeof(BotOwner) });
-                    if (regSpawn != null)
-                        harmony.Patch(regSpawn, prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnOrbitSkipBotPrefix)));
-
-                    var regAct = AccessTools.DeclaredMethod(dormancy, "RegisterFirstActivation", new[] { typeof(BotOwner) });
-                    if (regAct != null)
-                        harmony.Patch(regAct, prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnOrbitSkipBotPrefix)));
-
-                    var deferProx = AccessTools.DeclaredMethod(dormancy, "DeferSpawnProximity", new[] { typeof(BotOwner) });
-                    if (deferProx != null)
-                        harmony.Patch(deferProx, prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnOrbitDeferProximityPrefix)));
-
-                    var deferContact = AccessTools.DeclaredMethod(dormancy, "DeferSpawnContact", new[] { typeof(EnemyInfo), typeof(bool), typeof(string) });
-                    if (deferContact != null)
-                        harmony.Patch(deferContact, prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnOrbitDeferContactPrefix)));
-                }
+                var patch = new HarmonyMethod(typeof(EchelonRaidManager), handler);
+                if (postfix) harmony.Patch(target, postfix: patch);
+                else harmony.Patch(target, prefix: patch);
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Optional ORBIT isolation patch warning: " + e.GetBaseException().Message);
+                Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Could not isolate ORBIT " + methodName + " (" + ex.GetBaseException().GetType().Name + ")");
             }
         }
 
@@ -1976,15 +2084,6 @@ namespace Gfl2.Destroyer
                 __result = true;
         }
 
-        private static bool OnOrbitAddAgentPrefix(BotOwner bot, ref object __result)
-        {
-            if (IsEchelonBotOwner(bot))
-            {
-                __result = null;
-                return false;
-            }
-            return true;
-        }
 
         private static bool OnOrbitSkipBotPrefix(BotOwner bot)
         {
@@ -2310,8 +2409,7 @@ namespace Gfl2.Destroyer
         {
             float nowUnscaled = Time.unscaledTime;
             var list = EchelonRuntime.ActiveMembers;
-            bool prevIssuing = EchelonRuntime.IsIssuingEchelonMove;
-            EchelonRuntime.IsIssuingEchelonMove = true;
+            var prevIssuing = EchelonRuntime.MovementIssuer;
             try
             {
                 for (int i = 0; i < list.Count; i++)
@@ -2320,6 +2418,12 @@ namespace Gfl2.Destroyer
                     if (m == null) continue;
                     try
                     {
+                        EchelonRuntime.MovementIssuer = m.BotOwner;
+                        DemoMelee.BeforeBladeMovement(m);
+                        // Run for every seat, including those normally owned by a live brain or rescue layer.
+                        if (EchelonRuntime.TryEmergencyRegroup(m)) continue;
+                        if (EchelonRuntime.EmergencyRegroupPending(m)) continue;
+                        if (EchelonRuntime.TickCommittedPursuit(m) || EchelonRuntime.TryRespondToCommanderFire(m)) continue;
                         TickFallbackMovement(m, nowUnscaled);
                     }
                     catch (Exception ex)
@@ -2330,7 +2434,7 @@ namespace Gfl2.Destroyer
             }
             finally
             {
-                EchelonRuntime.IsIssuingEchelonMove = prevIssuing;
+                EchelonRuntime.MovementIssuer = prevIssuing;
             }
         }
 
@@ -2340,7 +2444,11 @@ namespace Gfl2.Destroyer
                 return;
 
             // If BigBrain is active AND actively polling this specific Doll's layers, let BigBrain drive cleanly
-            if (EchelonRuntime.BigBrainBridgeActive && (nowUnscaled - m.LastBigBrainPollTime) <= 1.25f)
+            bool continuing = m.CombatMovementOrder == m.Order &&
+                unchecked((uint)(Time.frameCount - m.CombatMovementFrame)) <= 1u;
+            m.CombatMovementFrame = -2;
+            // Follow owns its role-specific routes even while a brain polls this seat.
+            if (m.Order != EchelonOrder.Follow && HasLiveBrainBridge(m, nowUnscaled))
                 return;
 
             if (m.IsDowned)
@@ -2380,6 +2488,7 @@ namespace Gfl2.Destroyer
                 return;
             }
 
+            if (EchelonRuntime.TryUnavailableMark(m)) return;
             if (EchelonRuntime.ShouldRunCombatOrderLayer(m))
             {
                 EchelonRuntime.TickCombatOrder(m);
@@ -2394,24 +2503,115 @@ namespace Gfl2.Destroyer
 
             if (m.Order == EchelonOrder.AreaSweep)
             {
-                if (EchelonRuntime.CanWalkSweep(m)) EchelonRuntime.TickSweep(m);
+                if (EchelonRuntime.CanWalkSweep(m)) EchelonRuntime.AdvanceSweep(m);
+                else if (m.BotOwner.Memory != null && CanTransferMovement(m) && m.SweepRadius > 0f)
+                {
+                    // Give the interrupted leg a full walking budget again after the firefight.
+                    m.SweepNodeUntil = 0f;
+                    YieldCombatMovement(m, continuing);
+                }
+                EchelonRuntime.TickYieldedCombat(m);
                 return;
             }
 
-            bool inCombat = m.BotOwner.Memory != null && (m.BotOwner.Memory.HaveEnemy || m.BotOwner.Memory.IsUnderFire);
-            if (inCombat || EchelonRuntime.HasVanguardFollowContact(m))
+            // The priority checks above already decided whether a contact merits a response.
+            // Never repeat them from a mover hook (they can change goals and recall state).
+            if (CanTransferMovement(m) && CanYieldCombatMovement(m))
             {
-                // Without BigBrain, keep Dolls moving with Commander whenever Commander pulls >12m away
-                // instead of stalling on stale distant enemy memory!
-                if (m.Order == EchelonOrder.Follow &&
-                    (m.Player.Position - m.Commander.Position).sqrMagnitude > 12f * 12f)
-                {
-                    EchelonRuntime.TickCompanionMovement(m, false);
-                }
+                YieldCombatMovement(m, continuing);
+                // Grant movement, not ownership of sight, aim or trigger.
+                EchelonRuntime.TickYieldedCombat(m);
                 return;
             }
 
             EchelonRuntime.TickCompanionMovement(m, false);
+        }
+
+        private static bool HasLiveBrainBridge(EchelonMemberState m, float now)
+        {
+            float age = now - m.LastBigBrainPollTime;
+            return EchelonRuntime.BigBrainBridgeActive && age >= 0f && age <= 1.25f;
+        }
+
+        // Only read fields from Harmony prefixes. Evaluating tactical actions can cancel
+        // an order or change the bot's enemy and belongs to the regular update above.
+        private static bool CanTransferMovement(EchelonMemberState m) =>
+            m.Commander != null && !m.IsDowned && !m.HasUrgentRescueTask && !m.IsBagOpenByCommander &&
+            m.MedicRequestedUntil <= Time.time && !m.LeashRecallActive && !m.AssaultPerimeterRecallActive &&
+            Time.time >= m.UrgentRegroupUntil && m.TacticalAction == EchelonTacticalActionType.None;
+
+        private static bool CanYieldCombatMovement(EchelonMemberState m)
+        {
+            if (m.Order == EchelonOrder.MoveToPoint)
+                return m.Lock == EchelonLock.SniperOverwatch && m.WaypointAnchorReached;
+
+            var memory = m.BotOwner.Memory;
+            bool responding = memory?.IsUnderFire == true ||
+                EchelonRuntime.HasRecentCombatTarget(memory?.GoalEnemy, m.Order == EchelonOrder.PushAssault ? 6f : 2.5f);
+            if (m.Order == EchelonOrder.PushAssault)
+                return Time.time < m.AssaultObjectiveUntil && m.AssaultObjectivePoint.sqrMagnitude > 0.01f && responding;
+            return m.Order == EchelonOrder.Follow &&
+                (m.Player.Position - m.Commander.Position).sqrMagnitude <= 12f * 12f &&
+                (responding || EchelonRuntime.HasVanguardFollowContact(m));
+        }
+
+        private static void YieldCombatMovement(EchelonMemberState m, bool continuing)
+        {
+            if (!continuing) m.CombatMovementOrigin = m.Player.Position;
+            m.CombatMovementOrder = m.Order;
+            m.CombatHoldFire = m.HoldFire;
+            m.CombatReturnFire = m.ReturnFire;
+            m.MovementCombatOrder = m.CombatOrder;
+            m.CombatMovementFrame = Time.frameCount;
+            m.NextMoveCommandTime = 0f;
+            m.HasCachedFormationGoal = false;
+        }
+
+        private static bool InSweepZone(EchelonMemberState m, Vector3 p)
+        {
+            Vector3 offset = p - m.SweepOrigin;
+            return Mathf.Abs(offset.y) <= EchelonRuntime.SweepHeight &&
+                   offset.x * offset.x + offset.z * offset.z <= m.SweepRadius * m.SweepRadius;
+        }
+
+        internal static bool AllowsCombatMovement(EchelonMemberState m, Vector3 destination, bool isDestination)
+        {
+            // EFT may tick just before us. A grant lasts through that tick only, and belongs
+            // to one member and one order. A new order revokes it even within the same frame.
+            if (unchecked((uint)(Time.frameCount - m.CombatMovementFrame)) > 1u ||
+                m.Order != m.CombatMovementOrder || m.HoldFire != m.CombatHoldFire ||
+                m.ReturnFire != m.CombatReturnFire || m.CombatOrder != m.MovementCombatOrder ||
+                !CanTransferMovement(m)) return false;
+            switch (m.Order)
+            {
+                case EchelonOrder.Follow:
+                    // Keep a local engagement tick for every role. Only the vanguard can
+                    // use the generic firing step; other roles have their own movement rules.
+                    return (m.Player.Position - m.Commander.Position).sqrMagnitude <= 12f * 12f &&
+                        (!isDestination || (EchelonRuntime.RoleOf(m) == EchelonRole.Vanguard &&
+                        (destination - m.Commander.Position).sqrMagnitude <= 18f * 18f));
+                case EchelonOrder.MoveToPoint:
+                    return m.Lock == EchelonLock.SniperOverwatch && m.WaypointAnchorReached &&
+                           (!isDestination || (destination - m.TacticalWaypoint).sqrMagnitude <= 4.5f * 4.5f);
+                case EchelonOrder.AreaSweep:
+                    if (!(m.SweepRadius > 0f)) return false;
+                    if (!isDestination || InSweepZone(m, destination)) return true;
+                    // Cover on the way in is local to the first contact. Once inside,
+                    // the sweep floor and perimeter are the only valid destinations.
+                    var offset = destination - m.CombatMovementOrigin;
+                    return !InSweepZone(m, m.Player.Position) && !InSweepZone(m, m.CombatMovementOrigin) &&
+                           Mathf.Abs(offset.y) <= EchelonRuntime.SweepHeight && offset.sqrMagnitude <= 4.5f * 4.5f;
+                case EchelonOrder.PushAssault:
+                    if (Time.time >= m.AssaultObjectiveUntil) return false;
+                    if (!isDestination) return true;
+                    float limit = Mathf.Max(40f, m.OrderedDistance + 22f);
+                    if ((destination - m.Commander.Position).sqrMagnitude > limit * limit) return false;
+                    return m.AssaultPointReached
+                        ? (destination - m.AssaultObjectivePoint).sqrMagnitude <= 22f * 22f
+                        : (destination - m.CombatMovementOrigin).sqrMagnitude <= 11f * 11f;
+                default:
+                    return false;
+            }
         }
 
         private void TickSweepClearAutoReturn(GameWorld gw, Player mainPlayer)
@@ -2539,7 +2739,8 @@ namespace Gfl2.Destroyer
             switch (phrase)
             {
                 case EPhraseTrigger.NeedMedkit:
-                    inst.RequestSupplyDelivery(mainPlayer, EchelonSupplyCategory.Medical, fromVoicePhrase: true);
+                    if (!inst.RequestMedic(mainPlayer, fromVoicePhrase: true))
+                        inst.RequestSupplyDelivery(mainPlayer, EchelonSupplyCategory.Medical, fromVoicePhrase: true);
                     break;
                 case EPhraseTrigger.NeedAmmo:
                     inst.RequestSupplyDelivery(mainPlayer, EchelonSupplyCategory.Ammo, fromVoicePhrase: true);
@@ -2627,6 +2828,7 @@ namespace Gfl2.Destroyer
 
         internal static void AcknowledgeClassSkill(EchelonMemberState member, EchelonRole role)
         {
+            // Reuse approved combat acknowledgements until dedicated clips are available.
             var manager = activeInstance;
             if (manager == null || member?.IsAlive != true || member.IsDowned) return;
             const string key = "QuickAck";
@@ -2927,6 +3129,7 @@ namespace Gfl2.Destroyer
 
             int remSec = target.IsDowned ? Mathf.Max(0, Mathf.CeilToInt(target.BleedoutExpireTime - Time.time)) : -1;
             if (!Gfl2Ref.Same(focusedDoll, target) ||
+                currentMenu == null ||
                 customInteractionMenu == null ||
                 focusedDollWasDowned != target.IsDowned ||
                 (target.IsDowned && Mathf.Abs(remSec - focusedDollRemainSec) >= 2))
@@ -2937,6 +3140,11 @@ namespace Gfl2.Destroyer
                 customInteractionMenu = BuildDollInteractionMenu(mainPlayer, cachedPlayerOwner, target, remSec);
                 cachedPlayerOwner.AvailableInteractionState.Value = customInteractionMenu;
             }
+            // Renew only while the actual F prompt is visible. Expiry covers a
+            // missed 120 ms poll without latching the follower after a menu change.
+            if (!target.IsDowned && customInteractionMenu != null &&
+                Gfl2Ref.Same(cachedPlayerOwner.AvailableInteractionState.Value, customInteractionMenu))
+                target.BackpackPromptUntil = Time.unscaledTime + 0.26f;
         }
 
         private static EchelonMemberState FindLookedAtDoll(Player mainPlayer, float maxDist)
@@ -2977,6 +3185,24 @@ namespace Gfl2.Destroyer
             {
                 Actions = new Il2CppSystem.Collections.Generic.List<InteractionAction>(1)
             };
+
+            if (doll.IsDowned)
+            {
+                menu.Actions.Add(new InteractionAction
+                {
+                    Name = (ExiliumLanguage.Active ? $"Revive · {ExiliumLanguage.Display(doll.Nickname)} ({Mathf.Max(1, remainSec)}s left)" : $"紧急施救 · {doll.Nickname}（剩余 {Mathf.Max(1, remainSec)}s）"),
+                    TargetName = ExiliumLanguage.Display(doll.Nickname),
+                    Disabled = false,
+                    Action = (Il2CppSystem.Action)(() =>
+                    {
+                        ClearCustomInteractionMenu();
+                        Rescue?.BeginPlayerReviveDoll(mainPlayer, doll);
+                    }
+                    )
+                });
+                menu.InitSelected();
+                return menu;
+            }
 
             menu.Actions.Add(new InteractionAction
             {
@@ -3051,7 +3277,7 @@ namespace Gfl2.Destroyer
                 doll.IsBagOpenByCommander = true;
                 EchelonRuntime.EnsureEchelonMovementAuthority(doll.BotOwner, forceResync: true, resetSainDecisions: true, dropSainAds: true);
                 try { doll.BotOwner?.ShootData?.EndShoot(); } catch { }
-                doll.BotOwner?.Mover?.Stop();
+                EchelonRuntime.StopCommandMovement(doll.BotOwner);
                 if (SquadInteractiveDirector.Instance != null)
                     SquadInteractiveDirector.Instance.HandleDollBackpackEvent(mainPlayer, doll, opened: true);
                 else
@@ -3084,9 +3310,114 @@ namespace Gfl2.Destroyer
             }
         }
 
+        private static bool OnEscortCombatTurnPrefix(BotSteering __instance)
+        {
+            if (__instance == null || EchelonRuntime.ActiveMembers.Count == 0) return true;
+            try
+            {
+                var bot = __instance._owner;
+                if (bot != null && EchelonRuntime.TryGetMemberByBot(bot, out var m) &&
+                    Gfl2Ref.Same(bot.Steering, __instance))
+                    return !EchelonRuntime.TryApplyCombatTurn(m);
+            }
+            catch { }
+            return true;
+        }
+
+        private static bool OnEscortLoseAimPrefix(BotAimingData __instance)
+        {
+            if (__instance == null || EchelonRuntime.ActiveMembers.Count == 0) return true;
+            try
+            {
+                var bot = __instance._owner;
+                if (bot != null && EchelonRuntime.TryGetMemberByBot(bot, out var m))
+                    return !EchelonRuntime.KeepCombatAim(m, __instance);
+            }
+            catch { }
+            return true;
+        }
+
+        private static void OnLookSensorVisibleSectorPostfix(LookSensor __instance, Vector3 __0, ref bool __result, bool __runOriginal)
+        {
+            if (!__runOriginal || __result || __instance == null || EchelonRuntime.ActiveMembers.Count == 0) return;
+            try
+            {
+                var bot = __instance._botOwner;
+                if (bot == null || !EchelonRuntime.TryGetMemberByBot(bot, out var m) || !m.IsAlive || m.IsDowned) return;
+                var eye = __instance.HeadPoint;
+                var pos = bot.Position;
+                if (!((eye - pos).sqrMagnitude < 9f)) return;
+                var delta = __0 - eye;
+                float sq = delta.sqrMagnitude;
+                float horizSq = delta.x * delta.x + delta.z * delta.z;
+                if (!(sq > 0.0001f && sq <= 20.25f && horizSq <= 16f)) return;
+                var look = bot.LookDirection;
+                float lookSq = look.sqrMagnitude;
+                if (!(lookSq > 0.0001f)) return;
+                float cosLimit = bot.NightVision?.UsingNow == true ? __instance.VISIBLE_ANGLE_NIGHTVISION :
+                    bot.BotLight?.IsEnable == true ? __instance.VISIBLE_ANGLE_LIGHT : __instance.VISIBLE_ANGLE;
+                if (Vector3.Dot(look, delta) >= cosLimit * Mathf.Sqrt(lookSq * sq))
+                    __result = true;
+            }
+            catch { }
+        }
+
+        private static bool TryBlockNativeCombatNode(BotOwner bot, string stage)
+        {
+            if (bot == null || !EchelonRuntime.TryGetMemberByBot(bot, out var m)) return false;
+            if (m.Order != EchelonOrder.Follow && HasLiveBrainBridge(m, Time.unscaledTime)) return false;
+            EchelonContactStats.Note(m, stage);
+            return true;
+        }
+
+        private static bool OnEscortNativeAimNodePrefix(global::Aiming __instance)
+        {
+            if (__instance == null || EchelonRuntime.ActiveMembers.Count == 0) return true;
+            try
+            {
+                if (TryBlockNativeCombatNode(__instance._owner, "nativeAimSkip")) return false;
+            }
+            catch { }
+            return true;
+        }
+
+        private static bool OnEscortNativeShootNodePrefix(global::Shoot __instance)
+        {
+            if (__instance == null || EchelonRuntime.ActiveMembers.Count == 0) return true;
+            try
+            {
+                if (TryBlockNativeCombatNode(__instance._owner, "nativeShootSkip")) return false;
+            }
+            catch { }
+            return true;
+        }
+
+        internal void RestoreEscortFacing()
+        {
+            var members = EchelonRuntime.ActiveMembers;
+            float now = Time.time;
+            for (int i = 0; i < members.Count; ++i)
+            {
+                try
+                {
+                    var m = members[i];
+                    if (m == null || (!m.HasAimPoint && now >= m.CueUntil)) continue;
+                    var bot = m.BotOwner;
+                    if (bot == null || bot.Steering == null ||
+                        !EchelonRuntime.TryGetMemberByBot(bot, out var registered) ||
+                        !ReferenceEquals(m, registered)) continue;
+                    EchelonRuntime.RestoreCombatFacing(m);
+                }
+                catch { /* A seat can be released between Update and FixedUpdate. */ }
+            }
+        }
+
+        internal static bool OnRaidThread =>
+            activeInstance?.mainThreadId == Thread.CurrentThread.ManagedThreadId;
+
         private static bool constructingAlliedGroup;
 
-        private static bool TryGetHostilityOverride(IBotsGroup ownedGroup, IPlayer person, out BotHostilityStatus overrideStatus, out string overrideRule)
+        internal static bool TryGetHostilityOverride(IBotsGroup ownedGroup, IPlayer person, out BotHostilityStatus overrideStatus, out string overrideRule)
         {
             overrideStatus = BotHostilityStatus.Undefined;
             overrideRule = null;
@@ -3106,7 +3437,9 @@ namespace Gfl2.Destroyer
                         overrideRule = "gfl2_echelon_ally";
                         return true;
                     }
-                    if (EchelonRuntime.IsForbiddenNeutralTarget(person))
+                    // The live alliance check above already failed on this call.
+                    if (OnRaidThread ? EchelonRuntime.HasNeutralRole(person) :
+                        EchelonRuntime.IsForbiddenNeutralTarget(person))
                     {
                         overrideStatus = BotHostilityStatus.Neutral;
                         overrideRule = "gfl2_echelon_neutral";
@@ -3123,10 +3456,14 @@ namespace Gfl2.Destroyer
                     return true;
                 }
 
-                if (ownedGroup != null && EchelonRuntime.IsProtectedFriendly(person))
+                // Only BTR groups need the dynamic friend check. Resolve the group first
+                // so ordinary bot pairs do not marshal profile and squad IDs every tick.
+                bool onMain = OnRaidThread;
+                if (ownedGroup != null && (onMain || EchelonRuntime.IsProtectedFriendly(person)))
                 {
                     var concreteGroup = ownedGroup.TryCast<BotsGroup>();
-                    if (concreteGroup != null && EchelonRuntime.IsBtrGroup(concreteGroup))
+                    if (concreteGroup != null && EchelonRuntime.IsBtrGroup(concreteGroup) &&
+                        (!onMain || EchelonRuntime.IsProtectedFriendly(person)))
                     {
                         overrideStatus = BotHostilityStatus.Neutral;
                         overrideRule = "gfl2_btr_friendly";
@@ -3166,40 +3503,130 @@ namespace Gfl2.Destroyer
             return true;
         }
 
-        private static bool ShouldBlockVanillaBrainMove(BotMover mover, Vector3 targetPos)
+        // EFT 48982 keeps the evaluation by value, updates a copy, then indexes the
+        // dictionary named by the original result even if the update returns false.
+        // Resolve retention before that copy. A protective prefix always wins.
+        private static void OnEvaluatePlayerHostilityPostfix(
+            BotGroupInnerHostilityData botGroupInnerHostilityData,
+            PlayerHostilityData playerHostilityData,
+            ref HostilityEvaluationResult __result, bool __runOriginal)
         {
-            if (mover == null || EchelonRuntime.BigBrainBridgeActive || EchelonRuntime.IsIssuingEchelonMove || EchelonRuntime.ActiveMembers.Count == 0)
+            if (!__runOriginal || botGroupInnerHostilityData == null || playerHostilityData == null ||
+                !CanRetainEvaluatedHostility(__result)) return;
+            RetainEvaluatedHostility(botGroupInnerHostilityData, playerHostilityData.Player, ref __result);
+        }
+
+        private static void OnEvaluateBotHostilityPostfix(
+            BotGroupInnerHostilityData botGroupInnerHostilityData,
+            BotHostilityData botHostilityData,
+            ref HostilityEvaluationResult __result, bool __runOriginal)
+        {
+            if (!__runOriginal || botGroupInnerHostilityData == null || botHostilityData == null ||
+                !CanRetainEvaluatedHostility(__result)) return;
+            RetainEvaluatedHostility(botGroupInnerHostilityData, botHostilityData.Player, ref __result);
+        }
+
+        private static bool CanRetainEvaluatedHostility(HostilityEvaluationResult status) =>
+            status != null && EchelonRuntime.ActiveMembers.Count != 0 &&
+            status.Hostility is BotHostilityStatus.Warn or BotHostilityStatus.Neutral;
+
+        private static void RetainEvaluatedHostility(
+            BotGroupInnerHostilityData data, IPlayer player, ref HostilityEvaluationResult result)
+        {
+            if (player == null) return;
+            try
+            {
+                var group = data.OwnedGroup?.TryCast<BotsGroup>();
+                if (group == null) return;
+                var next = result.Hostility;
+                if (EchelonRuntime.RetainAttacker(group, player, next) || EchelonRuntime.RetainDefender(group, player, next))
+                    // Evaluation wrappers may be shared by the interop adapter. Replace, never mutate.
+                    result = new HostilityEvaluationResult(BotHostilityStatus.Enemy, "gfl2_retain_hostile");
+            }
+            catch { } // A despawning group must not interrupt EFT's hostility sweep.
+        }
+
+        private static bool ShouldBlockVanillaBrainMove(BotMover mover, Vector3 targetPos, bool isDestination = true)
+        {
+            if (mover == null || EchelonRuntime.ActiveMembers.Count == 0)
                 return false;
             try
             {
                 var bot = mover._owner;
-                if (bot == null || !EchelonRuntime.TryGetMemberByBot(bot, out var m) || !m.IsAlive)
+                if (bot == null || Gfl2Ref.Same(bot, EchelonRuntime.MovementIssuer) ||
+                    !EchelonRuntime.TryGetMemberByBot(bot, out var m) || !m.IsAlive)
                     return false;
 
-                if (m.IsDowned || m.HasUrgentRescueTask || EchelonRuntime.HasActiveTacticalAction(m) ||
-                    EchelonRuntime.EvaluateEchelonUrgentControl(m) ||
-                    EchelonRuntime.ShouldEnforceHoldFireLayer(m) ||
-                    EchelonRuntime.ShouldRunCombatOrderLayer(m) ||
-                    m.Order != EchelonOrder.Follow)
-                {
-                    return true;
-                }
-
-                bool inCombat = bot.Memory != null && (bot.Memory.HaveEnemy || bot.Memory.IsUnderFire);
-                if (!inCombat)
-                    return true;
-
-                // Even in active combat without BigBrain, never let vanilla PMC brain override follow when Commander >12m away
-                // or chase/patrol >38m away from Commander.
-                if (m.Commander != null &&
-                    ((m.Player.Position - m.Commander.Position).sqrMagnitude > 12f * 12f ||
-                     (targetPos - m.Commander.Position).sqrMagnitude > 38f * 38f))
-                {
-                    return true;
-                }
+                if (m.CommanderResponseFrame == Time.frameCount || EchelonRuntime.EmergencyRegroupPending(m)) return true;
+                // Follow routes are issued only by our per-seat MovementIssuer above.
+                // A local engagement grant or live bridge must not allow a second chase.
+                if (isDestination && m.Order == EchelonOrder.Follow) return true;
+                return !HasLiveBrainBridge(m, Time.unscaledTime) && !AllowsCombatMovement(m, targetPos, isDestination);
             }
             catch { }
             return false;
+        }
+
+        private static bool ShouldBlockResponseSprint(BotOwner bot)
+        {
+            if (bot == null || EchelonRuntime.ActiveMembers.Count == 0 || Gfl2Ref.Same(bot, EchelonRuntime.MovementIssuer))
+                return false;
+            try
+            {
+                if (!EchelonRuntime.TryGetMemberByBot(bot, out var m) || !m.IsAlive) return false;
+                int frame = Time.frameCount;
+                if (m.CommanderResponseFrame == frame || m.AimPostureFrame == frame ||
+                    EchelonRuntime.EmergencyRegroupPending(m)) return true;
+
+                // EFT can request a sprint before this seat's next tick. TryEmergencyRegroup
+                // stamps every seat at tick entry. Never renew a previous aim from this hook.
+                int previous = frame - 1;
+                if (frame > 0 && m.EmergencyRegroupCheckedFrame == previous && !m.HoldFire && !m.IsDowned &&
+                    !m.HasUrgentRescueTask && !m.LeashRecallActive && !m.AssaultPerimeterRecallActive &&
+                    Time.time >= m.UrgentRegroupUntil && bot.Medecine?.Using != true)
+                {
+                    if (m.CommanderResponseFrame == previous) return true;
+                    if (Time.time < m.CueUntil && m.CommandIssuedTime <= m.CueUntil - 0.1801f) return true;
+                    if (m.Order == EchelonOrder.Follow && m.Lock == EchelonLock.None && m.PursuedEnemy != null &&
+                        (m.AimPostureFrame == previous || m.PursuitMove.Active || m.ReturningFromPursuit))
+                        return true;
+                }
+                if (frame <= 0 || m.EmergencyRegroupCheckedFrame != previous || m.AimPostureFrame != previous ||
+                    m.LastAimUpdateFrame != previous || !m.HasAimPoint || m.TrackingEnemy == null ||
+                    (EchelonRuntime.BigBrainBridgeActive && m.LastBigBrainPollTime == Time.unscaledTime) ||
+                    m.HoldFire || m.ReturnFire || m.Lock != EchelonLock.None || m.CommandIssuedTime >= Time.time ||
+                    m.CombatOrder != EchelonCombatOrderType.None || m.GrenadeBusyUntil > Time.time ||
+                    m.GrenadeAnimUntil > Time.time || m.MeleeChargeUntil > Time.time || !CanTransferMovement(m))
+                    return false;
+                float pointSq = m.LastAimPoint.sqrMagnitude;
+                if (!(pointSq > 0.01f && pointSq < float.MaxValue)) return false;
+
+                if (m.Order == EchelonOrder.Follow)
+                {
+                    // A stationary close contact still permits a new route. Any departure
+                    // or an expired/revoked combat grant immediately releases the sprint.
+                    if (m.CombatMovementFrame != previous || m.PursuingCommander || m.FollowingDeparture ||
+                        m.ClosingFormationGap || m.WaitingForFollowSlot || !AllowsCombatMovement(m, default, false) ||
+                        m.Commander.Physical?.Sprinting != false || !(m.Commander.Velocity.sqrMagnitude <= 0.01f))
+                        return false;
+                }
+                else
+                {
+                    if (!m.WaypointAnchorReached ||
+                        (m.Order != EchelonOrder.HoldPosition && m.Order != EchelonOrder.MoveToPoint)) return false;
+                    var anchor = m.Order == EchelonOrder.HoldPosition ? m.HoldAnchor : m.TacticalWaypoint;
+                    if (!((m.Player.Position - anchor).sqrMagnitude <= 2.45f * 2.45f)) return false;
+                }
+
+                var target = m.TrackingEnemy;
+                if (!Gfl2Ref.Same(bot.Memory?.GoalEnemy, target) || !target.IsVisible || !target.CanShoot ||
+                    bot.Mover?.HasPathAndNoComplete != false || m.Player.Physical?.Sprinting != false ||
+                    !(m.Player.Velocity.sqrMagnitude <= 0.01f) || bot.Medecine?.Using == true) return false;
+                var person = target.Person;
+                return person?.HealthController?.IsAlive == true && !EchelonRuntime.IsPlayerDowned(person) &&
+                    !EchelonRuntime.IsForbiddenNeutralTarget(person) && bot.BotsGroup?.IsAlly(person) == false;
+            }
+            catch { return false; }
         }
 
         private static bool OnBotMoverGoToPointPosPrefix(BotMover __instance, Vector3 pos, ref NavMeshPathStatus __result)
@@ -3227,37 +3654,21 @@ namespace Gfl2.Destroyer
         {
             if (__instance == null) return true;
             var bot = __instance._owner;
-            return bot == null || !ShouldBlockVanillaBrainMove(__instance, bot.Position);
+            return bot == null || !ShouldBlockVanillaBrainMove(__instance, bot.Position, isDestination: false);
         }
 
         private static bool OnBotOwnerSprintPrefix(BotOwner __instance, bool val)
         {
+            if (val) return !ShouldBlockResponseSprint(__instance);
             if (__instance == null || val) return true;
-            return !ShouldBlockVanillaBrainMove(__instance.Mover, __instance.Position);
+            return !ShouldBlockVanillaBrainMove(__instance.Mover, __instance.Position, isDestination: false);
         }
 
-        private static bool OnHostilityUpdatePrefix(BotGroupHostility __instance, IPlayer player, HostilityEvaluationResult status, ref bool __result, out bool __state)
+        private static void OnHostilityUpdatePrefix(BotGroupHostility __instance, IPlayer player, HostilityEvaluationResult status, out bool __state)
         {
-            __state = false;
-            if (__instance == null || player == null || status == null)
-                return true;
-            var grp = __instance.OwnedGroup;
-            if (grp == null) return true;
-
-            // Rewrite disallowed Enemy transitions to Ally/Neutral instead of skipping UpdatePlayerHostilityCollection,
-            // keeping BotGroupHostility's Enemies/Allies/Neutrals and LastHostilityStatus dictionaries 100% consistent!
-            if (status.Hostility == BotHostilityStatus.Enemy &&
-                TryGetHostilityOverride(grp.Cast<IBotsGroup>(), player, out var ovStatus, out var ovRule))
-            {
-                status.Hostility = ovStatus;
-                status.Rule = ovRule;
-                return true;
-            }
-
-            if (status.Hostility != BotHostilityStatus.Enemy)
-                return true;
-            __state = grp.IsEnemy(player);
-            return true;
+            // Observe only for the mirror. Never skip or rewrite the caller's collection update.
+            __state = player != null && status?.Hostility == BotHostilityStatus.Enemy &&
+                      __instance?.OwnedGroup?.IsEnemy(player) == true;
         }
 
         private static void OnHostilityUpdatePostfix(BotGroupHostility __instance, IPlayer player, HostilityEvaluationResult status, bool __result, bool __state)
@@ -3266,6 +3677,9 @@ namespace Gfl2.Destroyer
                 return;
             var grp = __instance.OwnedGroup;
             if (grp == null) return;
+            // These inputs are passed by value. The mirror rejects either case
+            // unconditionally. Avoid converting Rule for a discarded notification.
+            if (!__result || __state) return;
             string rule = status.Rule ?? string.Empty;
             var cause = (rule.IndexOf("init", StringComparison.OrdinalIgnoreCase) >= 0 || rule.IndexOf("default", StringComparison.OrdinalIgnoreCase) >= 0)
                 ? EBotEnemyCause.initial
@@ -3426,6 +3840,7 @@ namespace Gfl2.Destroyer
                 var btrBetrayer = AccessTools.DeclaredMethod(typeof(BotBTRService), nameof(BotBTRService.AddBetrayer), new[] { typeof(Player) });
                 if (btrBetrayer != null) harmony.Patch(btrBetrayer, prefix: skipPlayer);
 
+
                 var btrBeingHit = AccessTools.DeclaredMethod(typeof(ShooterBTRLayersStrategy), nameof(ShooterBTRLayersStrategy.ProcessBTRBeingHit), new[] { typeof(IPlayer) });
                 if (btrBeingHit != null) harmony.Patch(btrBeingHit, prefix: skipIPlayer);
             }
@@ -3484,14 +3899,29 @@ namespace Gfl2.Destroyer
             catch { }
         }
 
+        private static void OnLocalCommanderAggressorPostfix(LocalPlayer __instance, DamageInfo __0)
+        {
+            if (__instance != null && Gfl2Ref.Same(__instance, DemoRoleSkills.Commander))
+                EchelonRuntime.NoteCommanderFire(__instance, __0);
+        }
+
         private static void OnPlayerManageAggressorPostfix(Player __instance, DamageInfo damageInfo)
         {
             try
             {
-                if (__instance == null || EchelonRuntime.AlliedBotsGroup == null) return;
+                if (__instance == null) return;
+                // A bleeding tick can retain the original aggressor. It is not a new
+                // attack and must not renew the squad alert or the escort's quiet time.
+                if (damageInfo == null || DamageHelper.IsBleeding(damageInfo.DamageType)) return;
                 var gw = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
                 var main = gw?.MainPlayer;
                 if (main == null) return;
+                if (Gfl2Ref.Same(__instance, main))
+                {
+                    EchelonRuntime.NoteCommanderFire(__instance, damageInfo);
+                    return;
+                }
+                if (EchelonRuntime.AlliedBotsGroup == null) return;
 
                 bool hitProtected = Gfl2Ref.Same(__instance, main) || !__instance.IsAI || EchelonRuntime.IsEchelonProfile(__instance.ProfileId);
                 if (!hitProtected) return;
@@ -3501,6 +3931,9 @@ namespace Gfl2.Destroyer
                     return;
 
                 EchelonRuntime.LastSquadHitTime = Time.time;
+                if (EchelonRuntime.TryGetMember(__instance.ProfileId, out var hitMember))
+                    hitMember.LastHostileHitAt = Time.time;
+                EchelonRescueSystem.NoteIncomingFire(attacker);
                 if (Gfl2Ref.Same(__instance, main)) EchelonRuntime.CommanderLastHitTime = Time.time;
                 EchelonRuntime.AlliedBotsGroup.AddEnemy(attacker, EBotEnemyCause.addCauseGroup);
                 var members = EchelonRuntime.ActiveMembers;
@@ -3758,35 +4191,64 @@ namespace Gfl2.Destroyer
                 var commanderItemIds = new HashSet<string>(StringComparer.Ordinal);
                 try
                 {
-                    if (main?.Inventory?.Equipment != null)
+                    var equipment = main?.Inventory?.Equipment;
+                    // Do not settle against an incomplete player inventory. Leave
+                    // the other shutdown hook free to retry the same raid.
+                    if (extracted && (equipment == null || itemFactory == null))
                     {
-                        foreach (var ci in main.Inventory.Equipment.GetAllItems())
+                        WarnLootOnce(ref lastInventoryWarning, "Deferring loot settlement, player inventory or item factory unavailable.");
+                        return;
+                    }
+                    if (equipment != null)
+                    {
+                        foreach (var ci in equipment.GetAllItems())
                         {
                             if (ci != null && !string.IsNullOrEmpty(ci.Id))
                                 commanderItemIds.Add(ci.Id);
+                            else if (extracted)
+                            {
+                                WarnLootOnce(ref lastInventoryWarning, "Deferring loot settlement, incomplete player item IDs.");
+                                return;
+                            }
                         }
                     }
                 }
-                catch { }
+                catch (Exception error)
+                {
+                    if (extracted)
+                    {
+                        WarnLootOnce(ref lastInventoryWarning, "Deferring loot settlement, player inventory unavailable: " + error.Message);
+                        return;
+                    }
+                }
 
                 bool allowDowned = EchelonSettings.Current.RecoverLootFromDownedDolls;
-                var rootCarriedItems = new List<Item>();
-                var carrierNames = new List<string>();
-                var packReports = new List<DollPackRaidReportPayload>(EchelonRuntime.ActiveMembers.Count);
-
                 var members = EchelonRuntime.ActiveMembers;
-                for (int i = 0; i < members.Count; i++)
+                // A loadout item can move to another seat. Include even downed
+                // members and unavailable bags before considering the first drop.
+                var excluded = new HashSet<string>(commanderItemIds, StringComparer.Ordinal);
+                foreach (var member in members)
                 {
-                    var m = members[i];
-                    if (m == null) continue;
+                    if (member == null) continue;
+                    excluded.UnionWith(member.InitialItemIds);
+                    excluded.UnionWith(member.PersistentPackItemIds);
+                }
+                var carriedItems = new List<JsonType.FlatItem>();
+                void AddLoot(Item item) => AppendCarriedTree(itemFactory, item, excluded, carriedItems);
+                var carrierNames = new List<string>();
+                var packReports = new List<DollPackRaidReportPayload>(members.Count);
+
+                void CollectCarriedItems(EchelonMemberState m)
+                {
                     bool dollSurvived = m.IsAlive && !m.IsDowned;
                     var survivingPackRoots = new List<Item>();
 
                     if (m.Player != null && (m.IsAlive || allowDowned))
                     {
-                        int lootCountForThisDoll = 0;
                         var seenIds = new HashSet<string>(StringComparer.Ordinal);
-                        var bp = Gfl2Cast.As<CompoundItem>(m.Player.Equipment?.GetSlot(EquipmentSlot.Backpack)?.ContainedItem);
+                        var gear = m.Player.Equipment;
+                        if (gear == null) throw new InvalidOperationException("Escorted player's equipment is not available.");
+                        var bp = Gfl2Cast.As<CompoundItem>(gear?.GetSlot(EquipmentSlot.Backpack)?.ContainedItem);
                         if (bp?.Grids != null)
                         {
                             foreach (var grid in bp.Grids)
@@ -3803,10 +4265,7 @@ namespace Gfl2.Destroyer
                                         continue;
                                     }
                                     if (extracted && !m.InitialItemIds.Contains(topItem.Id))
-                                    {
-                                        rootCarriedItems.Add(topItem);
-                                        lootCountForThisDoll++;
-                                    }
+                                        AddLoot(topItem);
                                 }
                             }
                         }
@@ -3818,7 +4277,7 @@ namespace Gfl2.Destroyer
                             var quickSlots = new[] { EquipmentSlot.TacticalVest, EquipmentSlot.Pockets };
                             for (int sIdx = 0; sIdx < quickSlots.Length; sIdx++)
                             {
-                                var container = Gfl2Cast.As<CompoundItem>(m.Player.Equipment?.GetSlot(quickSlots[sIdx])?.ContainedItem);
+                                var container = Gfl2Cast.As<CompoundItem>(gear?.GetSlot(quickSlots[sIdx])?.ContainedItem);
                                 if (container?.Grids == null) continue;
                                 foreach (var grid in container.Grids)
                                 {
@@ -3833,18 +4292,13 @@ namespace Gfl2.Destroyer
                                                 survivingPackRoots.Add(topItem);
                                             continue;
                                         }
-                                        if (extracted && m.PromotedFromBackpackItemIds.Contains(topItem.Id) && !m.InitialItemIds.Contains(topItem.Id))
-                                        {
-                                            rootCarriedItems.Add(topItem);
-                                            lootCountForThisDoll++;
-                                        }
+                                        if (extracted && m.PromotedFromBackpackItemIds.Contains(topItem.Id) &&
+                                            !m.InitialItemIds.Contains(topItem.Id))
+                                            AddLoot(topItem);
                                     }
                                 }
                             }
                         }
-
-                        if (lootCountForThisDoll > 0)
-                            carrierNames.Add(m.Nickname);
                     }
 
                     string survivingJson = "[]";
@@ -3865,9 +4319,33 @@ namespace Gfl2.Destroyer
                     }
                 }
 
-                if (extracted && itemFactory != null && rootCarriedItems.Count > 0)
+                for (int i = 0; i < members.Count; i++)
                 {
-                    var flatItems = itemFactory.TreeToFlatItems(WardrobeIl2CppCompat.ToIl2CppList(rootCarriedItems).Cast<Il2CppSystem.Collections.Generic.IEnumerable<Item>>());
+                    var member = members[i];
+                    if (member == null) continue;
+                    int before = carriedItems.Count;
+                    // One immediate reread for a transient slot or enumeration error.
+                    // The raid-wide ID set already owns any earlier successful items.
+                    for (int attempt = 0; attempt < 2; attempt++)
+                    {
+                        try
+                        {
+                            CollectCarriedItems(member);
+                            break;
+                        }
+                        catch (Exception error)
+                        {
+                            if (attempt == 1)
+                                Rendering.Plugin.Log?.LogWarning($"[GFL2-Echelon] Seat {member.Seat} loot scan interrupted: {error.Message}");
+                        }
+                    }
+                    if (carriedItems.Count > before) carrierNames.Add(member.Nickname);
+                }
+
+
+                if (extracted && itemFactory != null && carriedItems.Count > 0)
+                {
+                    var flatItems = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<JsonType.FlatItem>(carriedItems.ToArray());
                     if (flatItems != null && flatItems.Length > 0)
                     {
                         carriedItemsJson = SPT.Common.Utils.Json.Serialize(flatItems);
@@ -3909,11 +4387,193 @@ namespace Gfl2.Destroyer
                 settleReq.escortNames = carrierNamesArr.Select(ExiliumLanguage.Display).ToArray();
             }
 
-            // Synchronous post during game-stop ensures mail reaches SPT Server BEFORE MainMenu loads!
-            RequestHandler.PostJson("/character-appearance/v1/echelon/settle-loot", JsonConvert.SerializeObject(settleReq));
+            // Submit before teardown. The SPT client already retries transport failures.
+            string response;
+            try
+            {
+                response = RequestHandler.PostJson("/character-appearance/v1/echelon/settle-loot", JsonConvert.SerializeObject(settleReq));
+            }
+            catch (Exception)
+            {
+                // Neither the exception nor an error body is safe to log verbatim.
+                Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] settle-loot request failed. Delivery unconfirmed.");
+                return;
+            }
+            string issue = LootSettlementIssue50(response);
+            if (issue != null)
+                Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] settle-loot " + issue + ". Delivery unconfirmed.");
         }
 
-        private static string ExtractSlug(string dollId)
+        private static string LootSettlementIssue50(string response)
+        {
+            if (string.IsNullOrWhiteSpace(response)) return "empty response";
+            JObject receipt;
+            try { receipt = JObject.Parse(response); }
+            catch (Newtonsoft.Json.JsonException) { return "invalid JSON"; }
+
+            var error = receipt["error"];
+            if (error != null && error.Type != JTokenType.Null && !string.IsNullOrWhiteSpace(error.ToString()))
+                return "server error";
+            // Earlier servers reserve a raid ID before sending mail. A duplicate
+            // alone therefore cannot prove delivery or justify a fresh submission.
+            var duplicate = receipt["duplicate"];
+            if (duplicate?.Type == JTokenType.Boolean && (bool)duplicate) return "duplicate request";
+            var protocol = receipt["protocol"];
+            var count = receipt["count"];
+            if ((duplicate != null && duplicate.Type != JTokenType.Boolean) ||
+                protocol?.Type != JTokenType.Integer || protocol.ToString() != "1" ||
+                count?.Type != JTokenType.Integer || !int.TryParse(count.ToString(), out int delivered) || delivered < 0)
+                return "unexpected response";
+            return delivered == 0 ? "zero items" : null;
+        }
+
+        private string lastInventoryWarning, lastAssemblyWarning;
+
+        private static void WarnLootOnce(ref string lastRaid, string message)
+        {
+            string raid = EchelonRuntime.CurrentRaidId ?? "";
+            if (lastRaid == raid) return;
+            lastRaid = raid;
+            Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] " + message);
+        }
+
+        // An item in a bag grid is independent. A magazine, cartridge or weapon
+        // mod in a slot is not. Consult the actual grids only for contested trees.
+        private static HashSet<(string Parent, string Child)> CarriedGridEdges(Item root,
+            Dictionary<string, (JsonType.FlatItem Node, string Parent)> tree)
+        {
+            var entries = new HashSet<(string Parent, string Child)>();
+            var pending = new Stack<Item>();
+            pending.Push(root);
+            while (pending.Count != 0)
+            {
+                var container = pending.Pop();
+                var grids = Gfl2Cast.As<CompoundItem>(container)?.Grids;
+                if (grids == null) continue;
+                string parentId = container.Id;
+                foreach (var grid in grids)
+                {
+                    var items = grid?.Items;
+                    if (items == null) continue;
+                    foreach (var child in items)
+                    {
+                        string id = child?.Id;
+                        if (string.IsNullOrEmpty(id) || !tree.TryGetValue(id, out var entry) ||
+                            !entries.Add((parentId, id)) || entry.Parent != parentId) continue;
+                        pending.Push(child);
+                    }
+                }
+            }
+            return entries;
+        }
+
+        private void AppendCarriedTree(ItemFactory factory, Item root, HashSet<string> excluded,
+            List<JsonType.FlatItem> output)
+        {
+            try
+            {
+                string rootId = root.Id;
+                if (string.IsNullOrEmpty(rootId) || excluded.Contains(rootId)) return;
+                var nodes = factory.TreeToFlatItems(new[] { root });
+                if (nodes == null || nodes.Length == 0) return;
+                var tree = new Dictionary<string, (JsonType.FlatItem Node, string Parent)>(nodes.Length, StringComparer.Ordinal);
+                List<(string Id, string Parent)> duplicates = null;
+                bool contested = false;
+                foreach (var node in nodes)
+                {
+                    if (node == null) return;
+                    string id = node._id.ToString();
+                    if (string.IsNullOrEmpty(id)) return;
+                    string parent = node.StringParentId;
+                    if (!tree.TryAdd(id, (node, parent)))
+                    {
+                        duplicates ??= new List<(string Id, string Parent)>();
+                        duplicates.Add((id, parent));
+                        contested = true;
+                    }
+                    if (excluded.Contains(id)) contested = true;
+                }
+                // Only the loot root may refer to an external pack or rig.
+                if (!tree.TryGetValue(rootId, out var top) ||
+                    (!string.IsNullOrEmpty(top.Parent) && tree.ContainsKey(top.Parent))) return;
+                foreach (var id in tree.Keys)
+                {
+                    string at = id;
+                    int remaining = tree.Count;
+                    while (at != rootId)
+                    {
+                        if (--remaining <= 0 || !tree.TryGetValue(at, out var current) || string.IsNullOrEmpty(current.Parent))
+                            return;
+                        at = current.Parent;
+                    }
+                }
+
+                HashSet<string> removed = null;
+                if (contested)
+                {
+                    var gridEdges = CarriedGridEdges(root, tree);
+                    removed = new HashSet<string>(StringComparer.Ordinal);
+                    void RejectBranch(string id, bool assembly = false)
+                    {
+                        string branch = id;
+                        while (branch != rootId && !gridEdges.Contains((tree[branch].Parent, branch)))
+                            branch = tree[branch].Parent;
+                        if (assembly || branch != id)
+                            WarnLootOnce(ref lastAssemblyWarning, "Loot assembly conflict, skipping the affected item and its attachments.");
+                        removed.Add(branch);
+                    }
+                    foreach (var id in tree.Keys)
+                        if (excluded.Contains(id)) RejectBranch(id);
+
+                    if (duplicates != null)
+                    {
+                        // Multiple grids may list the same object. Keep the first
+                        // complete copy, but never merge parts from different guns.
+                        var repeats = new Dictionary<string, int>(StringComparer.Ordinal);
+                        foreach (var (id, parent) in duplicates)
+                        {
+                            repeats[id] = repeats.GetValueOrDefault(id) + 1;
+                            if (parent == tree[id].Parent) continue;
+                            if (!gridEdges.Contains((tree[id].Parent, id))) RejectBranch(id, true);
+                            if (!gridEdges.Contains((parent, id)))
+                            {
+                                if (string.IsNullOrEmpty(parent) || !tree.ContainsKey(parent)) return;
+                                RejectBranch(parent, true);
+                            }
+                        }
+                        foreach (var id in tree.Keys)
+                        {
+                            string parent = tree[id].Parent;
+                            if (gridEdges.Contains((parent, id))) continue;
+                            // Each slotted part must appear once per parent copy.
+                            int expected = id == rootId ? 0 : repeats.GetValueOrDefault(parent);
+                            if (repeats.GetValueOrDefault(id) != expected) RejectBranch(id, true);
+                        }
+                    }
+                    if (removed.Contains(rootId)) return;
+                }
+
+                // Preserve EFT's original slot, grid coordinates and stack indices.
+                // Do not promote the children of a removed item to independent roots.
+                foreach (var entry in tree)
+                {
+                    if (removed != null)
+                    {
+                        string at = entry.Key;
+                        while (at != rootId && !removed.Contains(at)) at = tree[at].Parent;
+                        if (at != rootId) continue;
+                    }
+                    excluded.Add(entry.Key);
+                    output.Add(entry.Value.Node);
+                }
+            }
+            catch (Exception error)
+            {
+                Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Ignoring unreadable loot tree: " + error.Message);
+            }
+        }
+
+        internal static string ExtractSlug(string dollId)
         {
             if (string.IsNullOrEmpty(dollId)) return "";
             string[] parts = dollId.Split('.');
@@ -3928,7 +4588,17 @@ namespace Gfl2.Destroyer
                 {
                     var bot = shootDataOwnerRef != null ? shootDataOwnerRef(__instance) : Gfl2Cast.As<BotOwner>(shootDataOwnerField.GetValue(__instance));
                     if (bot != null && EchelonRuntime.TryGetMemberByBot(bot, out var member) &&
-                        (member.IsBagOpenByCommander || EchelonRuntime.ShouldSuppressBotFire(member)))
+                        (member.IsBagOpenByCommander || EchelonRuntime.ShouldSuppressBotFire(member)
+                         // The native brain may still hold a previous GoalEnemy
+                         // while its group has already switched this actor to Ally.
+                         || EchelonRuntime.IsForbiddenNeutralTarget(bot.Memory?.GoalEnemy?.Person)
+                         // A native layer can also request a burst between two escort ticks.
+                         || (member.DriftContact != null && Gfl2Ref.Same(member.DriftContact, bot.Memory?.GoalEnemy) &&
+                             Time.time >= member.DriftAt && Time.time - member.DriftAt <= .25f)
+                         || (member.RetiredContact != null && Gfl2Ref.Same(member.RetiredContact, bot.Memory?.GoalEnemy))
+                         || (unchecked((uint)(Time.frameCount - member.OffAxisFrame)) <= 1u &&
+                             member.TrackingEnemy != null && Gfl2Ref.Same(member.TrackingEnemy, bot.Memory?.GoalEnemy))
+                         ))
                     {
                         try { bot.ShootData?.EndShoot(); } catch { }
                         __result = false;
@@ -4036,6 +4706,7 @@ namespace Gfl2.Destroyer
             {
                 hudTextStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     alignment = TextAnchor.MiddleCenter,
                     fontSize = 13,
                     richText = true,
@@ -4046,6 +4717,7 @@ namespace Gfl2.Destroyer
             {
                 beaconTextStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     alignment = TextAnchor.MiddleCenter,
                     fontSize = 13,
                     fontStyle = FontStyle.Bold,

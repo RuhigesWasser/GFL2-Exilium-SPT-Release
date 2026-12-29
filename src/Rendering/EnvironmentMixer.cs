@@ -51,6 +51,8 @@ namespace Tarkov.CharacterRendering
         }
     }
 
+    // The profile identifiers and the complete cyclic schedule belong to the caller.
+    // This class has no dependency on a model, a material layout or an EFT camera.
     public sealed class EnvironmentMixer
     {
         private sealed class Band

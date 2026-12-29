@@ -88,6 +88,9 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // The near wall and the underside carry the hand together.
+        // Test the actual thenar region, palm, middle and end of the
+        // thumb. A fingertip alone must not count as a supported grasp.
         private const int PatchPoints=16;
         private readonly Vector3[] bearingBase=new Vector3[4*PatchPoints];
         private readonly Vector3[] bearingTurn=new Vector3[4*PatchPoints];
@@ -186,6 +189,9 @@ namespace Gfl2.Destroyer
                 for(int j=11;j<SideCount;j+=3)SeatHandleDigit(j,local,section,f.Right,f.Across,1);
         }
 
+        // On a joined rear stock a thumb cannot always cross behind the
+        // grip. Test the whole relaxed thumb against the wood or receiver,
+        // searching both the open side and the crest of the stock.
         private void FitJoinedThumb(int start,HandSurface frame,NativeHandSection section,Matrix4x4 local)
         {
             int first=start+Digits,last=first+2;

@@ -19,11 +19,13 @@ using SPTarkov.Server.Core.Services;
 using SPTarkov.Server.Core.Services.Bot;
 using SPTarkov.Server.Core.Services.Commerce;
 using SPTarkov.Server.Core.Utils;
+#pragma warning disable 0649
 
 namespace Gfl2.CharacterAppearance.Server
 {
     public sealed partial class EchelonServerService
     {
+
         public string PrepareRaidEchelon(MongoId session, EchelonPrepareRequest request)
         {
             try
@@ -33,10 +35,11 @@ namespace Gfl2.CharacterAppearance.Server
                 if (pmc == null)
                     return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, error = "profile not ready", members = Array.Empty<EchelonGeneratedMember>() });
 
+                int demoTier = Gfl2.Destroyer.DemoEscortRoster.NormalizeTier(request?.demoTier ?? Gfl2.Destroyer.DemoEscortRoster.DefaultTier);
                 if (request?.slots == null || request.slots.Length == 0)
                 {
                     activeSessionEscorts.TryRemove(session.ToString(), out _);
-                    return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, members = Array.Empty<EchelonGeneratedMember>() });
+                    return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, demoTier, members = Array.Empty<EchelonGeneratedMember>() });
                 }
 
                 string playerSide = string.Equals(pmc.Info?.Side, "Bear", StringComparison.OrdinalIgnoreCase) ? "Bear" : "Usec";
@@ -86,7 +89,9 @@ namespace Gfl2.CharacterAppearance.Server
                         bot.Info.SelectedMemberCategory = (SPTarkov.Server.Core.Models.Enums.MemberCategory)2;
                     }
 
-                    CustomizeDollInventory(bot, slot, sptProfile!, session, out string[] packItemIds, out bool allowPackSelfUse, out bool resolvedSigWpn);
+                    CustomizeDollInventory(bot, slot, sptProfile!, session,
+                        demoTier,
+                        out string[] packItemIds, out bool allowPackSelfUse, out bool resolvedSigWpn);
 
                     try { botCache.CacheBot(bot); }
                     catch (Exception ce) { log.Warning($"[GFL2-Echelon] Non-fatal CacheBot warning: {ce.Message}"); }
@@ -118,9 +123,10 @@ namespace Gfl2.CharacterAppearance.Server
                     syncPreviews.Add(new EscortPreview(freshBotId.ToString(), eqId, displayNick, slot.seat));
                 }
 
+                EscortPmcChatFilter.Remember(session, generated);
                 activeSessionEscorts[session.ToString()] = syncPreviews.ToArray();
                 log.Info($"[GFL2-Echelon] Prepared {generated.Count} tactical doll companion(s) for session {session}.");
-                return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, members = generated.ToArray() });
+                return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, demoTier, members = generated.ToArray() });
             }
             catch (Exception e)
             {
@@ -134,6 +140,7 @@ namespace Gfl2.CharacterAppearance.Server
             EchelonSlotRequest slot,
             SptProfile playerProfile,
             MongoId session,
+            int demoTier,
             out string[] persistentPackItemIds,
             out bool allowPackAiSelfUse,
             out bool resolvedSignatureWeapon)
@@ -148,59 +155,12 @@ namespace Gfl2.CharacterAppearance.Server
             var items = bot.Inventory.Items;
             string? preferredBagTpl = PickFirstValidTemplate(PreferredBackpacks);
             ReplaceEquipmentSlotWithSingleItem(items, eqId, "Backpack", preferredBagTpl);
-            ApplySignatureLoadoutToInventory(session, slot.dollId, items, eqId, out resolvedSignatureWeapon);
+            ApplySignatureLoadoutToInventory(session, slot.dollId, items, eqId,
+                demoTier,
+                out resolvedSignatureWeapon);
             TopUpAllItems(items);
             PrepareEscortScabbard(items, eqId, slot.dollId);
             return;
-        }
-
-        private static bool exiliumSigBridgeResolved;
-        private static System.Reflection.PropertyInfo? exiliumSigInstanceProp;
-        private static System.Reflection.MethodInfo? exiliumSigResolveMethod;
-
-        private Dictionary<string, object?>? TryQueryExiliumSignatureLoadout(MongoId session, string? dollId, string eqId)
-        {
-            string slug = ExtractDollSlug(dollId ?? "");
-            if (string.IsNullOrEmpty(slug)) return null;
-
-            if (!exiliumSigBridgeResolved)
-            {
-                exiliumSigBridgeResolved = true;
-                try
-                {
-                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                    {
-                        var t = asm.GetType("Gfl2.ExiliumProgression.Server.ExiliumSignatureWeaponDatabase", throwOnError: false);
-                        if (t != null)
-                        {
-                            exiliumSigInstanceProp = t.GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
-                            exiliumSigResolveMethod = t.GetMethod("ResolveEscortSignatureLoadout", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
-                            if (exiliumSigInstanceProp == null || exiliumSigResolveMethod == null)
-                                log.Warning("[GFL2-Echelon] Found ExiliumSignatureWeaponDatabase type but failed to bind Instance/ResolveEscortSignatureLoadout.");
-                            break;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    log.Warning($"[GFL2-Echelon] ExiliumSignatureWeaponDatabase bridge discovery warning: {ex.GetBaseException().Message}");
-                }
-            }
-
-            if (exiliumSigInstanceProp == null || exiliumSigResolveMethod == null)
-                return null;
-
-            try
-            {
-                object? inst = exiliumSigInstanceProp.GetValue(null);
-                if (inst == null) return null;
-                return exiliumSigResolveMethod.Invoke(inst, new object[] { session, slug, eqId }) as Dictionary<string, object?>;
-            }
-            catch (Exception ex)
-            {
-                log.Warning($"[GFL2-Echelon] ExiliumSignatureWeaponDatabase bridge warning for '{slug}': {ex.GetBaseException().Message}");
-                return null;
-            }
         }
 
         private void ApplySignatureLoadoutToInventory(
@@ -208,9 +168,70 @@ namespace Gfl2.CharacterAppearance.Server
             string? dollId,
             List<Item> items,
             string eqId,
+            int demoTier,
             out bool resolvedSignatureWeapon)
         {
-            // Demo / PureVanilla mode (or ExiliumProgression not loaded): RC3 vanilla preset pool
+            var slug = ExtractDollSlug(dollId ?? "");
+            // A blade escort never needs a firearm record. Keep its loadout valid even if a
+            // mod replaces the donor weapons or the signature database cannot initialize.
+            bool isMeleeOnly = IsMeleeDoll(dollId);
+            var spec = isMeleeOnly ? null : ExiliumSignatureWeaponDatabase.Instance?.ResolveEscortSignatureLoadout(slug, eqId, demoTier);
+            if (isMeleeOnly || spec != null)
+            {
+                if (isMeleeOnly)
+                {
+                    // The scabbard is prepared after the supply pass.
+                    RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
+                    RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
+                    RemoveSlotSubtree(items, eqId, "Holster");
+                    PopulateRigAndMedSupplies(items, eqId, null, null, 0, 1, 2, placeMags: false, forceRigFitForMags: false);
+                    resolvedSignatureWeapon = true;
+                    return;
+                }
+
+                // Only the blade path above can enter this block without a firearm record.
+                if (spec!.TryGetValue("weaponItems", out var wiObj) && wiObj is List<Item> sigWeaponTree && sigWeaponTree.Count > 0)
+                {
+                    string magTplStr = spec.TryGetValue("magTpl", out var mt) ? mt as string ?? "" : "";
+                    string ammoTplStr = spec.TryGetValue("ammoTpl", out var at) ? at as string ?? "" : "";
+                    int magCap = spec.TryGetValue("magCapacity", out var mc) && mc is int mci ? mci : 30;
+                    int mw = spec.TryGetValue("magWidth", out var mwObj) && mwObj is int mwi ? Math.Max(1, mwi) : 1;
+                    int mh = spec.TryGetValue("magHeight", out var mhObj) && mhObj is int mhi ? Math.Max(1, mhi) : 2;
+
+                    // Validate entire signature weapon package BEFORE mutating bot inventory; abort atomically on any missing template.
+                    bool validMag = !string.IsNullOrEmpty(magTplStr) && templates.Items.ContainsKey(new MongoId(magTplStr));
+                    bool validAmmo = !string.IsNullOrEmpty(ammoTplStr) && templates.Items.ContainsKey(new MongoId(ammoTplStr));
+                    bool validTree = sigWeaponTree.All(it => it != null && templates.Items.ContainsKey(it.Template));
+
+                    if (validMag && validAmmo && validTree)
+                    {
+                        RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
+                        RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
+                        RemoveSlotSubtree(items, eqId, "Holster");
+                        items.AddRange(sigWeaponTree);
+
+                        PopulateRigAndMedSupplies(
+                            items, eqId, new MongoId(magTplStr), new MongoId(ammoTplStr),
+                            magCap, mw, mh, placeMags: true, forceRigFitForMags: true);
+                        resolvedSignatureWeapon = true;
+                        return;
+                    }
+
+                    log.Warning($"[GFL2-Echelon] Signature weapon package incomplete for '{dollId}' (tree={validTree}, mag={validMag}, ammo={validAmmo}); falling back to vanilla firearm.");
+                    var fallbackTree = TryBuildSignatureWeaponForDoll(dollId, eqId);
+                    if (fallbackTree != null && fallbackTree.Count > 0)
+                    {
+                        RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
+                        RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
+                        items.AddRange(fallbackTree);
+                        PopulateMatchingMagazinesAndAmmo(items, eqId, fallbackTree);
+                    }
+                    resolvedSignatureWeapon = false;
+                    return;
+                }
+            }
+
+            // Standalone fallback for an unavailable group or vanilla loadout mode.
             var legacyTree = TryBuildSignatureWeaponForDoll(dollId, eqId);
             if (legacyTree != null && legacyTree.Count > 0)
             {
@@ -218,7 +239,7 @@ namespace Gfl2.CharacterAppearance.Server
                 RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
                 items.AddRange(legacyTree);
                 PopulateMatchingMagazinesAndAmmo(items, eqId, legacyTree);
-                resolvedSignatureWeapon = true;
+                resolvedSignatureWeapon = false;
             }
             else
             {
@@ -609,7 +630,7 @@ namespace Gfl2.CharacterAppearance.Server
                     Template = bestAmmo,
                     ParentId = attachedMag.Id.ToString(),
                     SlotId = "cartridges",
-                    Location = 0,
+                    Location = ItemPlacement.Wrap(0),
                     Upd = new Upd { StackObjectsCount = magCap }
                 });
 
@@ -716,7 +737,7 @@ namespace Gfl2.CharacterAppearance.Server
                             Template = new MongoId("544fb45d4bdc2dee738b4568"),
                             ParentId = rigItem.Id.ToString(),
                             SlotId = g.Name,
-                            Location = new ItemLocation { X = 0, Y = 0, R = ItemRotation.Horizontal, IsSearched = true },
+                            Location = ItemPlacement.Wrap(new ItemLocation { X = 0, Y = 0, R = ItemRotation.Horizontal, IsSearched = true }),
                             Upd = new Upd { MedKit = new UpdMedKit { HpResource = 400 } }
                         });
                         medPlaced = true;
@@ -774,7 +795,7 @@ namespace Gfl2.CharacterAppearance.Server
                             Template = pocketMedTpl.Value,
                             ParentId = pocketsId,
                             SlotId = g.Name,
-                            Location = new ItemLocation { X = 0, Y = 0, R = ItemRotation.Horizontal, IsSearched = true },
+                            Location = ItemPlacement.Wrap(new ItemLocation { X = 0, Y = 0, R = ItemRotation.Horizontal, IsSearched = true }),
                             Upd = new Upd { MedKit = new UpdMedKit { HpResource = pocketMedHp } }
                         });
                         break;
@@ -794,7 +815,8 @@ namespace Gfl2.CharacterAppearance.Server
                     if (!string.IsNullOrEmpty(secGridName) && secW >= 1 && secH >= 1)
                     {
                         RemoveChildrenRecursive(allItems, secContainer.Id.ToString());
-                        int stackMax = Math.Max(30, ammoTplObj.Properties?.StackMaxSize ?? 60);
+                        // Loose shells obey the donor stack limit (25 for both tier-three shotguns).
+                        int stackMax = Math.Max(1, ammoTplObj.Properties?.StackMaxSize ?? 60);
                         int stacksToPlace = Math.Min(2, secW);
                         for (int sx = 0; sx < stacksToPlace; sx++)
                         {
@@ -804,7 +826,7 @@ namespace Gfl2.CharacterAppearance.Server
                                 Template = ammoTplId.Value,
                                 ParentId = secContainer.Id.ToString(),
                                 SlotId = secGridName,
-                                Location = new ItemLocation { X = sx, Y = 0, R = ItemRotation.Horizontal, IsSearched = true },
+                                Location = ItemPlacement.Wrap(new ItemLocation { X = sx, Y = 0, R = ItemRotation.Horizontal, IsSearched = true }),
                                 Upd = new Upd { StackObjectsCount = stackMax }
                             });
                         }
@@ -1034,7 +1056,7 @@ namespace Gfl2.CharacterAppearance.Server
                 Template = magTpl,
                 ParentId = containerId,
                 SlotId = gridName,
-                Location = new ItemLocation { X = x, Y = y, R = rot, IsSearched = true }
+                Location = ItemPlacement.Wrap(new ItemLocation { X = x, Y = y, R = rot, IsSearched = true })
             };
             allItems.Add(spareMag);
             allItems.Add(new Item
@@ -1043,7 +1065,7 @@ namespace Gfl2.CharacterAppearance.Server
                 Template = ammoTpl,
                 ParentId = spareMag.Id.ToString(),
                 SlotId = "cartridges",
-                Location = 0,
+                Location = ItemPlacement.Wrap(0),
                 Upd = new Upd { StackObjectsCount = magCap }
             });
         }

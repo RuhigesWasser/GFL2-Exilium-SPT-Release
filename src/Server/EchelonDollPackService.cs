@@ -272,7 +272,7 @@ namespace Gfl2.CharacterAppearance.Server
                 GetItemCellSize(it, out int iw, out int ih);
                 int x = 0, y = 0;
                 bool vertical = false;
-                if (it.Location is ItemLocation loc)
+                if (ItemPlacement.Unwrap(it) is ItemLocation loc)
                 {
                     x = (int)(loc.X ?? 0);
                     y = (int)(loc.Y ?? 0);
@@ -384,19 +384,19 @@ namespace Gfl2.CharacterAppearance.Server
                 string name = ResolveItemShortName(r.Template);
                 string shortName = name;
 
-                if (templates.Items.TryGetValue(r.Template, out var tpl) && tpl.Properties != null)
+                if (templates.Items.TryGetValue(r.Template, out var tpl) && tpl?.Properties is { } properties)
                 {
-                    if (!string.IsNullOrWhiteSpace(tpl.Properties.Name)) name = tpl.Properties.Name;
-                    if (!string.IsNullOrWhiteSpace(tpl.Properties.ShortName)) shortName = tpl.Properties.ShortName;
-                    weight = tpl.Properties.Weight * stack;
-                    if (tpl.Properties.MaxHpResource.HasValue && tpl.Properties.MaxHpResource.Value > 0)
+                    if (!string.IsNullOrWhiteSpace(properties.Name)) name = properties.Name;
+                    if (!string.IsNullOrWhiteSpace(properties.ShortName)) shortName = properties.ShortName;
+                    weight = properties.Weight * stack;
+                    if (properties.MaxHpResource.HasValue && properties.MaxHpResource.Value > 0)
                     {
-                        maxHp = tpl.Properties.MaxHpResource.Value;
+                        maxHp = properties.MaxHpResource.Value;
                         hp = r.Upd?.MedKit?.HpResource ?? maxHp;
                     }
-                    else if (tpl.Properties.MaxResource.HasValue && tpl.Properties.MaxResource.Value > 0)
+                    else if (properties.MaxResource.HasValue && properties.MaxResource.Value > 0)
                     {
-                        maxHp = tpl.Properties.MaxResource.Value;
+                        maxHp = properties.MaxResource.Value;
                         hp = r.Upd?.FoodDrink?.HpPercent ?? r.Upd?.Resource?.Value ?? maxHp;
                     }
                 }
@@ -526,7 +526,7 @@ namespace Gfl2.CharacterAppearance.Server
                     {
                         clone.ParentId = bp.Id.ToString();
                         clone.SlotId = gridName;
-                        clone.Location = new ItemLocation { X = fx, Y = fy, R = rot, IsSearched = true };
+                        clone.Location = ItemPlacement.Wrap(new ItemLocation { X = fx, Y = fy, R = rot, IsSearched = true });
                     }
                     else if (!string.IsNullOrEmpty(src.ParentId) && idMap.TryGetValue(src.ParentId, out var np))
                     {
@@ -626,7 +626,7 @@ namespace Gfl2.CharacterAppearance.Server
                         {
                             copy.ParentId = PackRootSentinel;
                             copy.SlotId = "main";
-                            copy.Location = new ItemLocation { X = fx, Y = fy, R = rot, IsSearched = true };
+                            copy.Location = ItemPlacement.Wrap(new ItemLocation { X = fx, Y = fy, R = rot, IsSearched = true });
                         }
                         existing.Add(copy);
                     }
@@ -700,7 +700,7 @@ namespace Gfl2.CharacterAppearance.Server
                         {
                             moved.ParentId = stashRootId;
                             moved.SlotId = "hideout";
-                            moved.Location = new ItemLocation { X = sx, Y = sy, R = srot, IsSearched = true };
+                            moved.Location = ItemPlacement.Wrap(new ItemLocation { X = sx, Y = sy, R = srot, IsSearched = true });
                         }
                         inv.Items.Add(moved);
                         placedSubtree.Add(moved);
@@ -790,7 +790,7 @@ namespace Gfl2.CharacterAppearance.Server
                     {
                         copy.ParentId = PackRootSentinel;
                         copy.SlotId = "main";
-                        copy.Location = new ItemLocation { X = fx, Y = fy, R = rot, IsSearched = true };
+                        copy.Location = ItemPlacement.Wrap(new ItemLocation { X = fx, Y = fy, R = rot, IsSearched = true });
                     }
                     repacked.Add(copy);
                 }

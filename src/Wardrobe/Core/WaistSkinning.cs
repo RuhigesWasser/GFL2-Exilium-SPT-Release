@@ -897,6 +897,7 @@ namespace Gfl2.Destroyer
                 return Finish();
             }
 
+
             // Keyed poses must not inherit simulation-only fitting, even when
             // both the input and output use ordinary pelvis/hip bones. Packaged grid
             // vertices already have authored entries in the presentation table.

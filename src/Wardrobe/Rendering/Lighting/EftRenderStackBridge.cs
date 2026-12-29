@@ -18,6 +18,11 @@ using RsRenderStack = RenderStackStructure.Core.RenderStack;
 
 namespace Gfl2.Destroyer.Rendering
 {
+    /// <summary>
+    /// SPT 5.0 (EFT 1.3.5.1+) bridge to RenderStackStructure (CameraManagerRs / HideoutRenderStackController).
+    /// Legacy CameraManagerMono maps still use PrismEffects / global::AmbientLight / global::HBAO;
+    /// reworked maps (Interchange, Hideout, etc.) run RenderStack instead.
+    /// </summary>
     internal static class EftRenderStackBridge
     {
         private static RsRenderStack cachedStack;
@@ -323,15 +328,16 @@ namespace Gfl2.Destroyer.Rendering
                 Vector4 b = Shader.GetGlobalVector(ids[c + 3]);
                 float c6 = b.z / 3f;
                 float c0 = a.w + c6;
-                sh[c, 0] = c0;
-                sh[c, 1] = a.y;
-                sh[c, 2] = a.z;
-                sh[c, 3] = a.x;
-                sh[c, 4] = b.x;
-                sh[c, 5] = b.y;
-                sh[c, 6] = c6;
-                sh[c, 7] = b.w;
-                sh[c, 8] = c == 0 ? shc.x : (c == 1 ? shc.y : shc.z);
+                var shRows=new ProbeRows501(ref sh);
+                shRows[c, 0] = c0;
+                shRows[c, 1] = a.y;
+                shRows[c, 2] = a.z;
+                shRows[c, 3] = a.x;
+                shRows[c, 4] = b.x;
+                shRows[c, 5] = b.y;
+                shRows[c, 6] = c6;
+                shRows[c, 7] = b.w;
+                shRows[c, 8] = c == 0 ? shc.x : (c == 1 ? shc.y : shc.z);
                 dcSum += Mathf.Max(0f, c0);
             }
             return dcSum > 1e-5f;
@@ -535,7 +541,13 @@ namespace Gfl2.Destroyer.Rendering
             return false;
         }
 
-        internal static bool HasActiveTonemap(Camera cam, out string description)
+        internal static bool HasActiveTonemap(Camera cam, out string description) =>
+            ReadTonemap501(cam, true, out description);
+
+        internal static bool HasActiveTonemap501(Camera cam) =>
+            ReadTonemap501(cam, false, out _);
+
+        private static bool ReadTonemap501(Camera cam, bool describe, out string description)
         {
             description = "none";
             if (!TryFindCameraRenderer(cam, out _))
@@ -544,13 +556,19 @@ namespace Gfl2.Destroyer.Rendering
             {
                 if (cachedTonemapping != null && cachedTonemapping.IsEnabled)
                 {
-                    var mode = cachedTonemapping._profile != null ? cachedTonemapping._profile.TonemapType.ToString() : "Active";
-                    description = "RS.Tonemapping(" + mode + ")";
+                    // Keep both live profile reads and the getter inside the original exception boundary.
+                    if (cachedTonemapping._profile != null)
+                    {
+                        var mode = cachedTonemapping._profile.TonemapType;
+                        if (describe) description = "RS.Tonemapping(" + mode.ToString() + ")";
+                    }
+                    else if (describe) description = "RS.Tonemapping(Active)";
                     return true;
                 }
                 if (cachedPhotoTonemapper != null && cachedPhotoTonemapper.IsEnabled)
                 {
-                    description = "RS.PhotographicTonemapper(" + cachedPhotoTonemapper.Mode + ")";
+                    var mode = cachedPhotoTonemapper.Mode;
+                    if (describe) description = "RS.PhotographicTonemapper(" + mode + ")";
                     return true;
                 }
             }

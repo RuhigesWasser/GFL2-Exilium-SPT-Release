@@ -26,11 +26,13 @@ namespace Gfl2.Destroyer
         private void OnDisable() { Owner?.RestoreVisibleDrivers(); Owner?.RestoreWeaponShiftsBeforeSimulation(); }
     }
 
-    [BepInPlugin("local.gfl2.destroyerappearance", "GFL2 Character Wardrobe", DestroyerAppearance.PluginVersion)]
+    [BepInPlugin("local.gfl2.destroyerappearance", DestroyerAppearance.PluginName, DestroyerAppearance.PluginVersion)]
     [BepInDependency("top.himesamanoyume.miyakocarryservice", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.terkoiz.freecam", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.janky.hollywoodcam", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(CompassAirdropBridge.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency("me.sol.sain", BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency("com.chazut.orbit", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed class DestroyerAppearanceBootstrap : BasePlugin
     {
@@ -69,7 +71,8 @@ namespace Gfl2.Destroyer
             Info = new PluginInfoShim { Location = location };
             InitializePlugin();
         }
-        internal const string PluginVersion = "0.27.1";
+        internal const string PluginVersion = "0.27.1-rc1";
+        internal const string PluginName = "GFL2 Character Wardrobe";
         private sealed class Change
         {
             public PlayerBody Owner;
@@ -119,6 +122,8 @@ namespace Gfl2.Destroyer
             internal bool Own, Portrait, IsCorpse, WasDead, CorpseSettled, AllowCovenantVisual, CachedIsFriendly;
             internal float DeadSince, NextWearScan;
             internal int StationaryFrames;
+            // Full body binds can replace renderers even after a ragdoll has stopped.
+            internal bool CorpseRenderersDirty;
             internal Vector3 LastPelvisPos;
             internal Quaternion LastPelvisRot;
             internal Player CachedPlayer;
@@ -220,6 +225,9 @@ namespace Gfl2.Destroyer
         private WardrobeVoiceEvents voiceEvents;
         private Gfl2InteractionEngine interactions;
         private EchelonRaidManager echelon;
+        // Run once per physics step on the persistent mod host. The native
+        // steering stub also serves unrelated environment and render methods.
+        private void FixedUpdate() => echelon?.RestoreEscortFacing();
         private EchelonTacticalHud tacticalHud;
         private readonly CovenantBraceletRenderer covenantBracelets = new CovenantBraceletRenderer();
         private ConfigEntry<bool> enemyRenderLodConfig;
@@ -319,9 +327,19 @@ namespace Gfl2.Destroyer
         private static EftFieldBinding BodyHoodedDress => EftReflectionBindings.BodyHoodedDressField;
         private float menuModelFaultSince;
         private int menuModelRetryCount;
-        private struct WearRecord { public PlayerBody Body; public bool SavedForceOff; public bool IsWeaponSlot; }
+        private struct WearRecord
+        {
+            public PlayerBody Body;
+            public bool SavedForceOff;
+            public bool IsWeaponSlot;
+            public PlayerBody.SlotView WeaponSlot;
+            public Transform WeaponRoot;
+            public Transform WeaponParent;
+        }
         private readonly Dictionary<Renderer, WearRecord> hiddenWear = new Dictionary<Renderer, WearRecord>();
-        private readonly HashSet<Renderer> hiddenWeaponRenderers = new HashSet<Renderer>();
+        // TrackWearMask is the only writer. Mirror its immutable record at the same
+        // time as hiddenWear, including transfers of an already tracked renderer.
+        private readonly Dictionary<Renderer, WearRecord> hiddenWeaponRenderers = new Dictionary<Renderer, WearRecord>();
         private readonly Dictionary<Renderer, WearRecord> hiddenSkinLods = new Dictionary<Renderer, WearRecord>();
         private readonly List<Renderer> expiredWear = new List<Renderer>();
 
@@ -329,14 +347,26 @@ namespace Gfl2.Destroyer
         {
             internal PlayerBody Body;
             internal float ExpireAt;
-            internal readonly List<KeyValuePair<Renderer, bool>> Renderers = new List<KeyValuePair<Renderer, bool>>();
+            internal readonly Dictionary<Renderer, bool> Renderers = new Dictionary<Renderer, bool>();
+
+            internal void Hide(Renderer r)
+            {
+                // Different LOD entries can reference the same renderer. Keep the first snapshot.
+                if (!Renderers.ContainsKey(r)) Renderers.Add(r, r.forceRenderingOff);
+                r.forceRenderingOff = true;
+            }
+
+            internal bool TryTake(Renderer r, out bool saved)
+            {
+                if (!Renderers.TryGetValue(r, out saved)) return false;
+                Renderers.Remove(r);
+                return true;
+            }
+
             internal void Restore()
             {
-                for (int i = 0; i < Renderers.Count; i++)
-                {
-                    var kv = Renderers[i];
-                    if (kv.Key != null) kv.Key.forceRenderingOff = kv.Value;
-                }
+                foreach (var kv in Renderers)
+                    if (kv.Key != null && kv.Key.forceRenderingOff) kv.Key.forceRenderingOff = kv.Value;
                 Renderers.Clear();
             }
         }
@@ -345,6 +375,7 @@ namespace Gfl2.Destroyer
         private readonly HashSet<int> pendingImmediateBodies = new HashSet<int>();
         private readonly Dictionary<int, float> spawnGuardUntil = new Dictionary<int, float>();
         private readonly List<int> tempImmediateIds = new List<int>(16);
+        private readonly List<int> expiredBodyIds = new List<int>();
 
         private sealed class NativeLod
         {
@@ -409,7 +440,6 @@ namespace Gfl2.Destroyer
             enemyRenderLodConfig.SettingChanged += (a, b) => Rendering.EftSceneBridge.EnemyCrowdLod = enemyRenderLodConfig.Value;
             enemyClothPhysicsConfig = Config.BindLocalized("Performance", "EnemyClothPhysics", false, new ConfigDescription("[即时生效] 是否为远距离敌方杂兵全程开启实时布料物理（近距离敌人、本人、护航与预览始终保持完整物理）。", null, new ConfigurationManagerAttributes { Order = 80 }));
             BindAndInitializePerformanceProfile();
-
             var syncHitboxesConfig = Config.BindLocalized("Gameplay", "SyncEnemyHitboxes", true, "按少前2模型真实身高对齐敌方受击判定框。");
             OriginalRig.SyncEnemyHitboxes = syncHitboxesConfig.Value;
             syncHitboxesConfig.SettingChanged += (a, b) => OriginalRig.SyncEnemyHitboxes = syncHitboxesConfig.Value;
@@ -497,6 +527,12 @@ namespace Gfl2.Destroyer
                 interactions = new Gfl2InteractionEngine(this, pluginDir);
                 voiceEvents = new WardrobeVoiceEvents(this);
                 echelon = new EchelonRaidManager(this);
+                // On IL2CPP the escort manager owns the raid callbacks, even without BigBrain.
+                DemoFrame.Bind();
+                DemoMelee.Bind();
+                DemoFrameArmor.Bind();
+                DemoRoleSkills.Bind();
+                DemoWeaponAudio.Bind();
                 tacticalHud = new EchelonTacticalHud(this, Config);
                 wardrobe = new WardrobeUI(this, ambientPatch);
 
@@ -539,7 +575,6 @@ namespace Gfl2.Destroyer
             if (body != null)
             {
                 TrackBody(body, profileId, false, false);
-                RebindBody(body);
             }
             nextRefresh = 0f;
             lastPose = -1;
@@ -688,6 +723,12 @@ namespace Gfl2.Destroyer
             {
                 if (actors != null && actors.TryResolveWithFallback(body, profileId, equipment, side, out var assignment))
                 {
+                    // The turret owns this actor's transforms. The generic hostile
+                    // fallback may classify it as a Scav before its role is observed.
+                    // Check after resolution so a newly observed role also wins.
+                    if (!string.IsNullOrEmpty(assignment) &&
+                        KnownActorRole(profileId, equipment) == WildSpawnType.shooterBTR)
+                        return null;
                     if (!PerformanceProfile.EnableEnemyAppearances && !string.IsNullOrEmpty(assignment) &&
                         !IsEscortActor(profileId, equipment) && !IsFriendlyActor(profileId, equipment, null))
                     {
@@ -742,9 +783,15 @@ namespace Gfl2.Destroyer
         internal bool IsFriendlyActor(string profileId, string equipment, Player speakerPlayer)
         {
             if (sync != null && sync.FindEscort(profileId, equipment) != null) return true;
-            if (actors != null && actors.IsFriendly(profileId, equipment)) return true;
+            if (actors != null && actors.IsFriendly(profileId, equipment, speakerPlayer)) return true;
             var world = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
             var main = world?.MainPlayer;
+            if (main != null && speakerPlayer != null && EchelonRaidManager.OnRaidThread)
+            {
+                // IL2CPP marshals a new string on every read. Only reuse inside this comparison.
+                var groupId = main.GroupId;
+                return !string.IsNullOrEmpty(groupId) && speakerPlayer.GroupId == groupId;
+            }
             if (main != null && !string.IsNullOrEmpty(main.GroupId))
             {
                 if (speakerPlayer != null && speakerPlayer.GroupId == main.GroupId) return true;
@@ -815,9 +862,24 @@ namespace Gfl2.Destroyer
                 if (preview == null) throw new ArgumentException("Preview appearance is not installed.");
                 preview.Materials(0);
             }
+            // Refresh reads this id while rebinding the portrait. If it fails,
+            // keep the previous selection retryable and let the next sweep repair
+            // any partially changed renderers outside the UI callback.
+            string previous = wardrobePreviewId;
             wardrobePreviewId = id;
-            ResetAllWearScans();
-            nextRefresh = 0; Refresh(); lastPose = -1;
+            try
+            {
+                ResetAllWearScans();
+                nextRefresh = 0;
+                Refresh(id);
+            }
+            catch
+            {
+                wardrobePreviewId = previous;
+                nextRefresh = 0;
+                throw;
+            }
+            finally { lastPose = -1; }
         }
 
         internal void SelectAppearance(string id, bool enabled = true)
@@ -881,6 +943,7 @@ namespace Gfl2.Destroyer
                 dedicatedSkinList.Remove(change.Dedicated);
             }
             if (lowerBody != null && lowerBody.Owns(change.Renderer)) ReleaseLowerBody();
+            if (heldShadow != null && heldShadow.Owns(change)) ReleaseHeldShadow();
             if (signatureRig != null && change.SourceRig == signatureRig && change.Slot < 3)
                 ReleasePresentationSkin();
             change.Binding?.Hand?.Dispose();

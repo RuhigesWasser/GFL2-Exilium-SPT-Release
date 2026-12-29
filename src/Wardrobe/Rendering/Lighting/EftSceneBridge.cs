@@ -512,6 +512,7 @@ namespace Gfl2.Destroyer.Rendering
             Shader.PropertyToID("_SHC")
         };
 
+
         private static AmbientLight cachedAmbHost;
         private static Material cachedHostMat;
         private static MaterialPropertyBlock cachedHostBlock;
@@ -620,7 +621,7 @@ namespace Gfl2.Destroyer.Rendering
             LastReceiverSh = "none";
 
             bool useLegacy = activeInstance != null && activeInstance.isActiveAndEnabled && activeInstance.IsCorrectLayer(cam.cullingMask);
-
+            // A legacy AmbientLight may still be alive during the camera handoff.
             if (useLegacy && EftRenderStackBridge.TryFindCameraRenderer(cam, out _)) useLegacy = false;
             if (useLegacy)
             {
@@ -750,6 +751,7 @@ namespace Gfl2.Destroyer.Rendering
                 else
                     cb.DrawMesh(quadMesh, Matrix4x4.identity, proxyMat, 0, 0);
             }
+
 
             cb.SetGlobalTexture(GBuffer2Id, BuiltinRenderTextureType.GBuffer2);
             cb.SetGlobalTexture(GBuffer0Id, BuiltinRenderTextureType.GBuffer0);

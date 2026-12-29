@@ -100,6 +100,8 @@ namespace Gfl2.Destroyer
 
         private bool UsesStrand(int i) => liveStrands && strands[i].Strand;
 
+        // Transport the previous deflection in the moving head frame. A change of
+        // stance is a change of reference pose, not a 50 cm impact on the hair.
         private void BeginStrandFrame(Transform holder, Transform[] proxy, bool enable, bool discontinuity, bool carryOnly = false)
         {
             if (!enable || strands == null || !SecondaryPhysics.RestrainedHair ||

@@ -585,6 +585,8 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Measure the driving pose separately from solver output: changes in contact
+        // branch can otherwise feed a large velocity into the following fixed step.
         private Vector3 lastWaist, lastKneeL, lastKneeR, lastAnkleL, lastAnkleR, lastFacing, lastUp;
         private float quietSeconds, poseTravel;
         private bool hadPose;
@@ -734,8 +736,7 @@ namespace Gfl2.Destroyer
                 {
                     var t = proxy[b.ProxyIndex];
                     t.SetLocalPositionAndRotation(link.Local, link.Rotation);
-                    b.RawPoseLocation = holder.InverseTransformPoint(t.position);
-                    b.PoseRotation = (inv * t.rotation).normalized;
+                    CaptureWorldPose(ref b, t, holder, inv);
                 }
                 else
                 {

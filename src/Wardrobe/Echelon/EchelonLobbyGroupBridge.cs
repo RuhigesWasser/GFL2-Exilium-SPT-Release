@@ -19,6 +19,12 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Bridges the built-in Elmo Echelon companions into EFT's Friends list, Pre-Raid Group Lobby
+    /// (MatchMakerAcceptScreen 3D squad formation + Invite/Kick/Disband), and Raid Loading Screen
+    /// (MatchmakerTimeHasCome / PartyInfoPanel), while caching prepared raid profiles for 0-delay raid spawn.
+    /// Compatible with Standalone SPT, Fika 2.4.x, and MiyakoCarryService (MCS).
+    /// </summary>
     internal sealed class EchelonLobbyGroupBridge : IDisposable
     {
         internal const int BaseEchelonAid = 8829100;
@@ -81,9 +87,91 @@ namespace Gfl2.Destroyer
         private IEftSession currentSession;
         private CancellationTokenSource lobbyPrepCts;
         private volatile bool suppressLobbyGroupInjection;
+        // The loading panel may be given the main profile even for a Scav run.
+        // A cached roster alone is never a reason to populate a new loading view.
+        private bool loadingAsPmc50;
+        private int loadingGroupLimit50 = 5;
+        private int loadingHumanCount50;
+        private bool matchingStarted50;
+        private int lobbyGeneration50;
+
+        private EchelonTacticalHud.LoadingText loadingText;
+        private bool queuedLoadingText;
+
+        internal static void StepLoadingText(EchelonTacticalHud hud, DestroyerAppearance owner, bool inBattle)
+        {
+            var bridge = activeBridge;
+            if (!inBattle && bridge != null && bridge.matchingStarted50 && bridge.loadingAsPmc50 &&
+                ReferenceEquals(bridge.manager?.Owner, owner))
+                VoiceSubtitleOverlay.PrepareLoadingCaptionCode(owner);
+            var pending = bridge?.loadingText;
+            if (pending == null) return;
+            bool keep = false;
+            try
+            {
+                keep = !inBattle && bridge.matchingStarted50 && bridge.loadingAsPmc50 &&
+                    ReferenceEquals(bridge.manager?.Owner, owner) && pending.Step(hud);
+            }
+            catch (Exception) { /* An unavailable typeface must not interfere with HUD updates. */ }
+            if (!keep && ReferenceEquals(bridge.loadingText, pending))
+            {
+                bridge.loadingText = null;
+            }
+        }
+
+        // Quick Ready may skip roster preparation. Read the local selections for
+        // font warm-up only. Never register a member or change the displayed party.
+        private void QueueQuickHudText(Profile profile)
+        {
+            if (!matchingStarted50 || !loadingAsPmc50 || queuedLoadingText || loadingText != null ||
+                loadingHumanCount50 > 1 || loadingGroupLimit50 < 2 || ExiliumLanguage.Active) return;
+            try
+            {
+                var owner = manager?.Owner;
+                if (owner?.Assignments == null || owner.Catalog == null || string.IsNullOrEmpty(profile?.Id)) return;
+                var slots = manager.BuildRequestedSlotsForProfile(profile.Id);
+                if (slots == null || slots.Count == 0) return;
+                var text = new EchelonTacticalHud.LoadingText();
+                foreach (var slot in slots)
+                    text.Add(slot.seat, slot.nickname, slot.dollId);
+                loadingText = text;
+                queuedLoadingText = true;
+            }
+            catch (Exception) { /* The live HUD can still populate its own font. */ }
+        }
+
+        private bool CanInjectLobby50()
+        {
+            if (activeBridge != this || suppressLobbyGroupInjection || !loadingAsPmc50 ||
+                currentLobbyScreen == null || EchelonRaidManager.IsRemoteFikaClient()) return false;
+            var settings = currentLobbyScreen._raidSettings;
+            return settings?.Side == ESideType.Pmc && !settings.isInTransition &&
+                currentLobbyScreen._offlineRaidSettings?.isInTransition != true &&
+                !IsPartyFollower50(currentLobbyScreen.MatchmakerPlayersController);
+        }
+
+        private bool CanInviteEscort50()
+        {
+            if (!CanInjectLobby50()) return false;
+            var mm = currentLobbyScreen.MatchmakerPlayersController;
+            if (mm == null || mm.Disposed || mm.GroupPlayers == null) return false;
+            var self = Gfl2Cast.As<RaidPlayer>(ControllerCurrentPlayerField?.GetValue(mm));
+            if (self == null) return false;
+            // A prepared escort may not have reached the native preview yet.
+            int humans = 1;
+            var seats = new HashSet<int>(GetActiveDeployedEntries().Select(e => e.Seat));
+            foreach (var p in mm.GroupPlayers)
+            {
+                if (p == null || p.AccountId == self.AccountId) continue;
+                if (TryParseEchelonAid(p.AccountId, out int seat)) seats.Add(seat);
+                else humans++;
+            }
+            return humans + seats.Count < LobbyGroupLimit50(mm);
+        }
 
         private string cachedLocationId = "";
-        private string cachedAllAssignedSig = "";
+        private string cachedCommanderId;
+        private List<EchelonSlotPayload> cachedSlots;
         private float cachedAtUnscaledTime = -999f;
         private readonly List<PreparedMemberEntry> cachedPreparedEntries = new List<PreparedMemberEntry>(4);
         private RaidPlayer cachedCommanderRaidPlayer;
@@ -112,6 +200,21 @@ namespace Gfl2.Destroyer
             }
         }
 
+        private static void ResetClosedLobby50()
+        {
+            var bridge = activeBridge;
+            // Close may precede a legitimate loading panel. Reset only on
+            // returning to selection or the menu, never over a new open lobby.
+            if (bridge == null || bridge.currentLobbyScreen != null) return;
+            bridge.loadingText = null;
+            bridge.queuedLoadingText = false;
+            bridge.matchingStarted50 = false;
+            bridge.loadingAsPmc50 = false;
+            bridge.loadingGroupLimit50 = 5;
+            bridge.loadingHumanCount50 = 0;
+            bridge.cachedCommanderRaidPlayer = null;
+        }
+
         internal static bool TryParseEchelonAid(string accountId, out int seat)
         {
             seat = 0;
@@ -134,6 +237,7 @@ namespace Gfl2.Destroyer
         internal void InstallPatches(Harmony harmony)
         {
             if (harmony == null) return;
+
 
             TryPatch(harmony,
                 AccessTools.DeclaredMethod(typeof(FriendListInvitePlayerPanel), nameof(FriendListInvitePlayerPanel.Show)),
@@ -165,13 +269,18 @@ namespace Gfl2.Destroyer
                 postfix: new HarmonyMethod(typeof(EchelonLobbyGroupBridge), nameof(OnMatchMakerAcceptShowPostfix)));
 
             TryPatch(harmony,
-                AccessTools.DeclaredMethod(typeof(MatchMakerAcceptScreen), nameof(MatchMakerAcceptScreen.MatchingAvailabilityChanged)),
-                prefix: new HarmonyMethod(typeof(EchelonLobbyGroupBridge), nameof(OnMatchingAvailabilityChangedPrefix)),
-                postfix: new HarmonyMethod(typeof(EchelonLobbyGroupBridge), nameof(OnMatchingAvailabilityChangedPostfix)));
-
-            TryPatch(harmony,
                 AccessTools.DeclaredMethod(typeof(MatchMakerAcceptScreen), nameof(MatchMakerAcceptScreen.RaidReadyStatusChangedHandler)),
                 prefix: new HarmonyMethod(typeof(EchelonLobbyGroupBridge), nameof(OnRaidReadyStatusChangedPrefix)));
+
+            TryPatch(harmony,
+                AccessTools.DeclaredMethod(typeof(MatchmakerOperation), nameof(MatchmakerOperation.ShowMatchmakerSideSelection)),
+                prefix: new HarmonyMethod(typeof(EchelonLobbyGroupBridge), nameof(ResetClosedLobby50)));
+            TryPatch(harmony,
+                AccessTools.DeclaredMethod(typeof(TarkovApplication), nameof(TarkovApplication.OnAbortFinished)),
+                prefix: new HarmonyMethod(typeof(EchelonLobbyGroupBridge), nameof(ResetClosedLobby50)));
+            TryPatch(harmony,
+                AccessTools.DeclaredMethod(typeof(TarkovApplication), nameof(TarkovApplication.ComebackToMainMenu)),
+                prefix: new HarmonyMethod(typeof(EchelonLobbyGroupBridge), nameof(ResetClosedLobby50)));
 
             // IL2CPP inlines MatchMakerAcceptScreen.GameStart() into _Awake_b__33_0() and
             // TarkovApplication.OnReadyToStartMatchingAsync() into Method_Private_Void_PDM_0().
@@ -209,6 +318,10 @@ namespace Gfl2.Destroyer
                 TryPatch(harmony, partyShow, prefix: lowPrioPrefix);
             }
 
+
+            // MatchMakerPlayerPreview.Show calls Transliteration.Transliterate(_mainProfileInfo.SavageNickname)
+            // unconditionally before binding VisualChanged -> _playerModelView.Show; guard null strings so
+            // companion previews (which have no Scav sub-profile) never throw NullReferenceException.
             var translit = AccessTools.DeclaredMethod(typeof(Transliteration), nameof(Transliteration.Transliterate), new[] { typeof(string) });
             if (translit != null)
             {
@@ -230,19 +343,40 @@ namespace Gfl2.Destroyer
             }
         }
 
-        internal EchelonPrepareResponse TryConsumePreparedRaid(string locationId, List<EchelonSlotPayload> activeSlots)
+        // ===================== RAID HANDOFF CACHE =====================
+        private bool ReuseLobbyRoster(string commanderId, string locationId, List<EchelonSlotPayload> slots)
         {
-            if (activeSlots == null || activeSlots.Count == 0)
+            lock (cacheLock)
+            {
+                if (cachedPreparedEntries.Count > 0 && cachedCommanderId == commanderId &&
+                    string.Equals(cachedLocationId, locationId, StringComparison.OrdinalIgnoreCase) &&
+                    EchelonSlotPayload.SameRoster(cachedSlots, slots) &&
+                    Time.unscaledTime - cachedAtUnscaledTime < 300f) return true;
+
+                // Invalidate before sending a replacement. A cancelled request
+                // can still change the server's last squad (A -> B -> A).
+                cachedSlots = null;
+                cachedPreparedEntries.Clear();
+                return false;
+            }
+        }
+
+        internal EchelonPrepareResponse TryConsumePreparedRaid(string commanderId, string locationId, List<EchelonSlotPayload> activeSlots)
+        {
+            if (string.IsNullOrEmpty(commanderId) || activeSlots == null || activeSlots.Count == 0)
                 return null;
 
             lock (cacheLock)
             {
-                if (cachedPreparedEntries.Count == 0)
+                // The server replaces its squad record on the next request, even
+                // after a cache miss. Keep visuals but never reuse stale profiles.
+                var offeredSlots = cachedSlots;
+                cachedSlots = null;
+                if (cachedPreparedEntries.Count == 0 || offeredSlots == null || cachedCommanderId != commanderId)
                     return null;
                 if (Time.unscaledTime - cachedAtUnscaledTime > 900f)
                     return null;
-                if (!string.IsNullOrEmpty(locationId) &&
-                    !string.IsNullOrEmpty(cachedLocationId) &&
+                if (string.IsNullOrEmpty(locationId) ||
                     !string.Equals(locationId, cachedLocationId, StringComparison.OrdinalIgnoreCase))
                 {
                     return null;
@@ -252,6 +386,7 @@ namespace Gfl2.Destroyer
                 for (int i = 0; i < activeSlots.Count; i++)
                 {
                     var req = activeSlots[i];
+                    if (req == null || !offeredSlots.Exists(req.Matches)) return null;
                     var found = cachedPreparedEntries.FirstOrDefault(e =>
                         e != null &&
                         e.Seat == req.seat &&
@@ -264,6 +399,7 @@ namespace Gfl2.Destroyer
                 return new EchelonPrepareResponse
                 {
                     protocol = 1,
+                    demoTier = matchedDtos.Count == 0 ? 0 : matchedDtos[0].preparedTier,
                     members = matchedDtos.ToArray()
                 };
             }
@@ -330,7 +466,9 @@ namespace Gfl2.Destroyer
             if (friendsList == null) return;
             try
             {
-                var desired = BuildAssignedFriendMembers(commanderProfile);
+                // The same native contacts list survives a return to side selection.
+                var desired = CanInjectLobby50() && commanderProfile != null
+                    ? BuildAssignedFriendMembers(commanderProfile) : new List<UpdatableChatMember>();
                 var desiredByAid = desired.ToDictionary(m => m.AccountId, StringComparer.Ordinal);
 
                 var toRemove = new List<UpdatableChatMember>();
@@ -384,21 +522,27 @@ namespace Gfl2.Destroyer
         }
 
         // ===================== PRE-RAID LOBBY SQUAD PREPARATION =====================
-        private static string ComputeSlotsSignature(List<EchelonSlotPayload> slots)
-        {
-            if (slots == null || slots.Count == 0) return "";
-            return string.Join("|", slots.OrderBy(s => s.seat).Select(s =>
-                $"{s.seat}:{s.dollId}:{s.loadoutMode}:{s.armoryTpl}:{s.buildId}:{(s.snapshotJson != null ? s.snapshotJson.Length : 0)}"));
-        }
-
         private void BeginLobbyPreparation(MatchMakerAcceptScreen screen, IEftSession session, RaidSettings raidSettings)
         {
             currentLobbyScreen = screen;
             currentSession = session;
-
-            if (screen == null || raidSettings == null || raidSettings.IsScav || EchelonRaidManager.IsRemoteFikaClient())
+            // A Show can reuse the very same screen. Capture an epoch, not its pointer.
+            ++lobbyGeneration50;
+            loadingText = null;
+            queuedLoadingText = false;
+            matchingStarted50 = false;
+            var controller = screen?.MatchmakerPlayersController;
+            loadingAsPmc50 = screen != null && raidSettings?.Side == ESideType.Pmc && !raidSettings.isInTransition &&
+                screen._offlineRaidSettings?.isInTransition != true && !IsPartyFollower50(controller) &&
+                !EchelonRaidManager.IsRemoteFikaClient();
+            loadingGroupLimit50 = loadingAsPmc50 ? LobbyGroupLimit50(controller) : 0;
+            loadingHumanCount50 = loadingAsPmc50 ? CountLobbyHumans50(controller) : 0;
+            cachedCommanderRaidPlayer = null;
+            if (!loadingAsPmc50)
             {
                 suppressLobbyGroupInjection = true;
+                if (session?.SocialNetwork?.FriendsList != null)
+                    SyncBindableFriendsList(session.SocialNetwork.FriendsList, null);
                 CancelLobbyPrep();
                 var scavMm = screen != null ? Gfl2Cast.As<MatchmakerPlayersController>(ScreenMatchmakerField?.GetValue(screen)) : null;
                 StripSyntheticEchelonFromController(scavMm);
@@ -430,29 +574,20 @@ namespace Gfl2.Destroyer
                     lock (cacheLock)
                     {
                         cachedPreparedEntries.Clear();
-                        cachedAllAssignedSig = "";
+                        cachedSlots = null;
                     }
                     ApplyCachedSquadToLobbyUi(screen);
                     return;
                 }
 
                 string locId = !string.IsNullOrEmpty(raidSettings?.LocationId) ? raidSettings.LocationId : "factory4_day";
-                string sig = ComputeSlotsSignature(allAssignedSlots);
 
-                bool canReuseCache;
-                lock (cacheLock)
-                {
-                    canReuseCache = cachedPreparedEntries.Count > 0 &&
-                                    string.Equals(cachedLocationId, locId, StringComparison.OrdinalIgnoreCase) &&
-                                    string.Equals(cachedAllAssignedSig, sig, StringComparison.Ordinal) &&
-                                    (Time.unscaledTime - cachedAtUnscaledTime) < 300f;
-                }
-
-                if (!canReuseCache)
+                if (!ReuseLobbyRoster(selfProfileId, locId, allAssignedSlots))
                 {
                     var reqPayload = new EchelonPreparePayload
                     {
                         protocol = 1,
+                        demoTier = allAssignedSlots[0].presetTier,
                         location = locId,
                         slots = allAssignedSlots.ToArray()
                     };
@@ -467,7 +602,8 @@ namespace Gfl2.Destroyer
                     {
                         try
                         {
-                            BuildCachedEntriesOnMainThread(screen, locId, sig, respJson);
+                            if (!token.IsCancellationRequested)
+                                BuildCachedEntriesOnMainThread(screen, selfProfileId, locId, allAssignedSlots, respJson);
                             tcs.TrySetResult(true);
                         }
                         catch (Exception ex)
@@ -497,7 +633,8 @@ namespace Gfl2.Destroyer
             }
         }
 
-        private void BuildCachedEntriesOnMainThread(MatchMakerAcceptScreen screen, string locId, string sig, string respJson)
+        private void BuildCachedEntriesOnMainThread(MatchMakerAcceptScreen screen, string commanderId, string locId,
+            List<EchelonSlotPayload> slots, string respJson)
         {
             var resp = string.IsNullOrEmpty(respJson) ? null : JsonConvert.DeserializeObject<EchelonPrepareResponse>(respJson);
             var mm = screen != null ? Gfl2Cast.As<MatchmakerPlayersController>(ScreenMatchmakerField?.GetValue(screen)) : null;
@@ -509,6 +646,7 @@ namespace Gfl2.Destroyer
                 {
                     if (dto == null || string.IsNullOrEmpty(dto.profileJson))
                         continue;
+                    dto.preparedTier = resp.demoTier;
 
                     Profile dollProfile;
                     try
@@ -614,7 +752,8 @@ namespace Gfl2.Destroyer
             lock (cacheLock)
             {
                 cachedLocationId = locId;
-                cachedAllAssignedSig = sig;
+                cachedCommanderId = commanderId;
+                cachedSlots = slots;
                 cachedAtUnscaledTime = Time.unscaledTime;
                 cachedPreparedEntries.Clear();
                 cachedPreparedEntries.AddRange(built);
@@ -651,7 +790,7 @@ namespace Gfl2.Destroyer
         private List<PreparedMemberEntry> GetStandbyInviteableEntries()
         {
             var list = new List<PreparedMemberEntry>(4);
-            if (EchelonRaidManager.IsRemoteFikaClient())
+            if (!CanInviteEscort50())
                 return list;
 
             var activeSeats = new HashSet<int>(GetActiveDeployedEntries().Select(e => e.Seat));
@@ -691,24 +830,46 @@ namespace Gfl2.Destroyer
                 !TryParseEchelonAid(p.AccountId, out _) &&
                 (currentPlayer == null || p.AccountId != currentPlayer.AccountId));
 
-            if (!anyOtherHumans)
-            {
-                if (currentPlayer != null)
-                {
-                    currentPlayer.IsLeader = false;
-                    currentPlayer.IsReady = true;
-                    if (mm.GroupPlayers.Count == 0)
-                        mm.GroupPlayers.Add(currentPlayer);
-                }
-                return true;
-            }
+            return !anyOtherHumans;
+        }
 
-            return false;
+        private static bool IsPartyFollower50(MatchmakerPlayersController mm)
+        {
+            if (mm == null || mm.Disposed) return false;
+            // A newly joined party may not have received its first player list yet.
+            if (mm.CurrentProfileMatchingStatus == EMatchingType.GroupPlayer ||
+                mm.MatchingStatus == EMatchingStatus.GroupPlayer) return true;
+            var self = Gfl2Cast.As<RaidPlayer>(ControllerCurrentPlayerField?.GetValue(mm));
+            return self != null && mm.GroupPlayers != null && mm.GroupPlayers.Any(p =>
+                p != null && p.IsLeader && p.AccountId != self.AccountId && !TryParseEchelonAid(p.AccountId, out _));
+        }
+
+        private static int LobbyGroupLimit50(MatchmakerPlayersController mm)
+        {
+            if (mm == null || mm.Disposed) return 5;
+            if (mm.MatchingStatus == EMatchingStatus.GroupExceedsLocationLimit) return 0;
+            int lobby = mm.MaxLobbyGroupPlayerCount;
+            int limit = lobby > 0 ? Math.Min(5, lobby) : 5;
+            if (mm.EnforceLocationGroupLimit)
+            {
+                int map = mm.MaxGroupPlayersCount;
+                if (map > 0) limit = Math.Min(limit, map);
+            }
+            return limit;
+        }
+
+        private static int CountLobbyHumans50(MatchmakerPlayersController mm)
+        {
+            if (mm == null || mm.Disposed || mm.GroupPlayers == null) return 0;
+            var self = Gfl2Cast.As<RaidPlayer>(ControllerCurrentPlayerField?.GetValue(mm));
+            int others = mm.GroupPlayers.Count(p => p != null && !TryParseEchelonAid(p.AccountId, out _) &&
+                (self == null || p.AccountId != self.AccountId));
+            return others + (self == null ? 0 : 1);
         }
 
         private void ApplyCachedSquadToLobbyUi(MatchMakerAcceptScreen screen)
         {
-            if (screen == null || suppressLobbyGroupInjection) return;
+            if (!CanInjectLobby50() || !Gfl2Ref.Same(screen, currentLobbyScreen)) return;
             try
             {
                 var raidSettings = Gfl2Cast.As<RaidSettings>(ScreenRaidSettingsField?.GetValue(screen));
@@ -726,7 +887,13 @@ namespace Gfl2.Destroyer
                 lock (cacheLock)
                     foreach (var entry in cachedPreparedEntries) entry.RefreshDisplayName();
                 var activeEntries = GetActiveDeployedEntries();
-                bool nativeAcceptActive = IsNativeAcceptButtonActive(screen);
+                // Never take leadership from a human party or override native map restrictions.
+                loadingHumanCount50 = CountLobbyHumans50(mm);
+                loadingGroupLimit50 = LobbyGroupLimit50(mm);
+                bool localOnly = currentPlayer != null && loadingHumanCount50 == 1 && loadingGroupLimit50 > 0;
+                int seats = currentPlayer == null ? 0 : Math.Max(0, loadingGroupLimit50 - loadingHumanCount50);
+                if (activeEntries.Count > seats)
+                    activeEntries.RemoveRange(seats, activeEntries.Count - seats);
 
                 // Synchronize GroupPlayers BindableList directly AND trigger GetGroupStatus so EFT's native
                 // MatchMakerGroupPreview 3D stage, member counter, and context menus update seamlessly!
@@ -736,7 +903,7 @@ namespace Gfl2.Destroyer
 
                 if (activeEntries.Count > 0)
                 {
-                    if (currentPlayer != null)
+                    if (localOnly)
                     {
                         currentPlayer.IsLeader = true;
                         currentPlayer.IsReady = true;
@@ -760,31 +927,16 @@ namespace Gfl2.Destroyer
                             mm.GroupPlayers.Add(rp);
                     }
 
-                    screen.MatchingTypeUpdate(EMatchingType.GroupLeader);
-                    if (nativeAcceptActive)
-                        screen.MatchingAvailabilityChanged(EMatchingStatus.Ready);
+                    if (localOnly)
+                        screen.MatchingTypeUpdate(EMatchingType.GroupLeader);
                 }
                 else
                 {
-                    bool anyOtherHumans = mm.GroupPlayers.Any(p => p != null && currentPlayer != null && p.AccountId != currentPlayer.AccountId);
-                    if (!anyOtherHumans)
+                    if (localOnly)
                     {
                         if (currentPlayer != null)
                             currentPlayer.IsLeader = false;
                         screen.MatchingTypeUpdate(EMatchingType.Single);
-                        if (nativeAcceptActive)
-                            screen.MatchingAvailabilityChanged(EMatchingStatus.Ready);
-                    }
-                }
-
-                // Keep EFT's hidden AcceptButton inert if Fika's MatchMakerUIScript deactivated it.
-                if (!nativeAcceptActive)
-                {
-                    var btn = Gfl2Cast.As<DefaultUIButton>(ScreenAcceptButtonField?.GetValue(screen));
-                    if (btn != null)
-                    {
-                        btn.Interactable = false;
-                        btn.enabled = false;
                     }
                 }
 
@@ -809,6 +961,7 @@ namespace Gfl2.Destroyer
 
             var screen = currentLobbyScreen;
             if (screen == null) return serverPlayers;
+            if (!CanInjectLobby50()) return serverPlayers;
 
             var raidSettings = Gfl2Cast.As<RaidSettings>(ScreenRaidSettingsField?.GetValue(screen));
             if (raidSettings != null && raidSettings.IsScav)
@@ -819,7 +972,9 @@ namespace Gfl2.Destroyer
                 return serverPlayers;
 
             var mm = Gfl2Cast.As<MatchmakerPlayersController>(ScreenMatchmakerField?.GetValue(screen));
-            var currentPlayer = (mm != null ? Gfl2Cast.As<RaidPlayer>(ControllerCurrentPlayerField?.GetValue(mm)) : null) ?? cachedCommanderRaidPlayer;
+            if (mm == null || mm.Disposed || mm.GroupPlayers == null) return serverPlayers;
+            var currentPlayer = Gfl2Cast.As<RaidPlayer>(ControllerCurrentPlayerField?.GetValue(mm));
+            if (currentPlayer == null) return serverPlayers;
 
             var merged = new List<GroupPlayer>(5);
             if (serverPlayers != null)
@@ -832,6 +987,14 @@ namespace Gfl2.Destroyer
                 }
             }
 
+            // An incomplete network reply cannot establish a solo group. Keep the
+            // server's rows unchanged while a known human is missing from the reply.
+            if ((merged.Count > 0 && !merged.Any(p => p.AccountId == currentPlayer.AccountId)) ||
+                mm.GroupPlayers.Any(p => p != null && p.AccountId != currentPlayer.AccountId &&
+                    !TryParseEchelonAid(p.AccountId, out _) && !merged.Any(q => q.AccountId == p.AccountId)))
+                return serverPlayers;
+            int limit = LobbyGroupLimit50(mm);
+            if (merged.Count >= limit) return merged.ToArray();
             if (merged.Count == 0 && currentPlayer != null)
             {
                 merged.Add(new GroupPlayer
@@ -845,13 +1008,8 @@ namespace Gfl2.Destroyer
                     PlayerVisualRepresentation = currentPlayer.PlayerVisualRepresentation
                 });
             }
-            else if (merged.Count > 0 && !merged.Any(p => p.IsLeader))
-            {
-                merged[0].IsLeader = true;
-                merged[0].IsReady = true;
-            }
 
-            for (int i = 0; i < activeEntries.Count && merged.Count < 5; i++)
+            for (int i = 0; i < activeEntries.Count && merged.Count < limit; i++)
             {
                 var gm = activeEntries[i].GroupMember;
                 if (gm == null) continue;
@@ -921,11 +1079,13 @@ namespace Gfl2.Destroyer
             if (bridge == null || callback == null) return;
 
             var orig = callback;
+            if (!bridge.CanInjectLobby50()) return;
+            int generation = bridge.lobbyGeneration50;
             callback = (Action<Result<MatchmakerGroupStatus<RaidSettings>>>)(res =>
             {
                 try
                 {
-                    if (res.Succeed && res.Value != null)
+                    if (generation == bridge.lobbyGeneration50 && bridge.CanInjectLobby50() && res.Succeed && res.Value != null)
                     {
                         res.Value.Players = bridge.MergeActiveEchelonIntoGroupPlayers(res.Value.Players);
                     }
@@ -941,11 +1101,13 @@ namespace Gfl2.Destroyer
             if (bridge == null || callback == null) return;
 
             var orig = callback;
+            if (!bridge.CanInjectLobby50()) return;
+            int generation = bridge.lobbyGeneration50;
             callback = (Action<Result<MatchmakerPlayersStatus>>)(res =>
             {
                 try
                 {
-                    if (res.Succeed && res.Value != null)
+                    if (generation == bridge.lobbyGeneration50 && bridge.CanInjectLobby50() && res.Succeed && res.Value != null)
                     {
                         var standby = bridge.GetStandbyInviteableEntries();
                         if (standby.Count > 0)
@@ -960,10 +1122,11 @@ namespace Gfl2.Destroyer
                                         list.Add(p);
                                 }
                             }
+                            int insertAt = 0;
                             for (int i = 0; i < standby.Count; i++)
                             {
                                 if (standby[i].ReadyListMember != null)
-                                    list.Insert(i, standby[i].ReadyListMember);
+                                    list.Insert(insertAt++, standby[i].ReadyListMember);
                             }
                             res.Value.Players = list.ToArray();
                         }
@@ -979,6 +1142,12 @@ namespace Gfl2.Destroyer
             var bridge = activeBridge;
             if (bridge == null || !TryParseEchelonAid(accountId, out int seat))
                 return true;
+            if (!bridge.CanInviteEscort50())
+            {
+                // A stale synthetic invite must never reach the server or change the saved squad.
+                callback?.Invoke(new Result<GroupInviteResponse>(new GroupInviteResponse { requestId = accountId }));
+                return false;
+            }
 
             try
             {
@@ -1009,6 +1178,11 @@ namespace Gfl2.Destroyer
             var bridge = activeBridge;
             if (bridge == null || !TryParseEchelonAid(profileAid, out int seat))
                 return true;
+            if (!bridge.CanInjectLobby50())
+            {
+                callback?.Invoke(new SuccessfulResult());
+                return false;
+            }
 
             try
             {
@@ -1032,7 +1206,7 @@ namespace Gfl2.Destroyer
         private static bool OnDisbandRaidGroupPrefix(Callback callback)
         {
             var bridge = activeBridge;
-            if (bridge?.currentLobbyScreen == null)
+            if (bridge == null || !bridge.CanInjectLobby50())
                 return true;
 
             var mm = Gfl2Cast.As<MatchmakerPlayersController>(ScreenMatchmakerField?.GetValue(bridge.currentLobbyScreen));
@@ -1066,54 +1240,6 @@ namespace Gfl2.Destroyer
             return false;
         }
 
-        private static void OnMatchingAvailabilityChangedPrefix(MatchMakerAcceptScreen __instance, ref EMatchingStatus matchingStatus)
-        {
-            if (matchingStatus == EMatchingStatus.Ready)
-                return;
-            var bridge = activeBridge;
-            if (bridge == null || __instance == null || !IsNativeAcceptButtonActive(__instance))
-                return;
-
-            try
-            {
-                var mm = Gfl2Cast.As<MatchmakerPlayersController>(ScreenMatchmakerField?.GetValue(__instance));
-                if (mm?.GroupPlayers == null || mm.GroupPlayers.Count <= 1)
-                    return;
-
-                bool hasEchelon = mm.GroupPlayers.Any(p => p != null && TryParseEchelonAid(p.AccountId, out _));
-                if (!hasEchelon)
-                    return;
-
-                var cur = Gfl2Cast.As<RaidPlayer>(ControllerCurrentPlayerField?.GetValue(mm));
-                bool anyUnreadyHuman = mm.GroupPlayers.Any(p =>
-                    p != null &&
-                    !TryParseEchelonAid(p.AccountId, out _) &&
-                    (cur == null || p.AccountId != cur.AccountId) &&
-                    !p.IsReady);
-
-                if (!anyUnreadyHuman)
-                    matchingStatus = EMatchingStatus.Ready;
-            }
-            catch { }
-        }
-
-        private static void OnMatchingAvailabilityChangedPostfix(MatchMakerAcceptScreen __instance)
-        {
-            if (__instance == null || IsNativeAcceptButtonActive(__instance))
-                return;
-
-            try
-            {
-                var btn = Gfl2Cast.As<DefaultUIButton>(ScreenAcceptButtonField?.GetValue(__instance));
-                if (btn != null)
-                {
-                    btn.Interactable = false;
-                    btn.enabled = false;
-                }
-            }
-            catch { }
-        }
-
         private static bool OnRaidReadyStatusChangedPrefix(RaidPlayer player, bool status)
         {
             if (player != null && TryParseEchelonAid(player.AccountId, out _) && !status)
@@ -1128,9 +1254,12 @@ namespace Gfl2.Destroyer
         {
             try
             {
-                var mm = __instance != null ? Gfl2Cast.As<MatchmakerPlayersController>(ScreenMatchmakerField?.GetValue(__instance)) : null;
-                var rs = __instance != null ? Gfl2Cast.As<RaidSettings>(ScreenRaidSettingsField?.GetValue(__instance)) : null;
-                ForceLocalSoloIfNoHumans50(null, mm, rs, null, logRoute: false);
+                // A delayed button click can arrive after Back. Direct Ready has
+                // separate operation and application hooks and needs no live screen.
+                if (__instance == null || activeBridge?.currentLobbyScreen == null ||
+                    !Gfl2Ref.Same(activeBridge.currentLobbyScreen, __instance)) return;
+                ForceLocalSoloIfNoHumans50(null, __instance?.MatchmakerPlayersController,
+                    __instance?._raidSettings, __instance?._offlineRaidSettings, logRoute: false);
             }
             catch (Exception e)
             {
@@ -1145,6 +1274,10 @@ namespace Gfl2.Destroyer
                 var bridge = activeBridge;
                 if (bridge != null)
                 {
+                    if (__instance == null || !Gfl2Ref.Same(bridge.currentLobbyScreen, __instance)) return;
+                    ++bridge.lobbyGeneration50;
+                    if (!bridge.matchingStarted50) bridge.loadingAsPmc50 = false;
+                    bridge.currentSession = null;
                     bridge.suppressLobbyGroupInjection = true;
                     bridge.CancelLobbyPrep();
                     if (Gfl2Ref.Same(bridge.currentLobbyScreen, __instance))
@@ -1164,17 +1297,59 @@ namespace Gfl2.Destroyer
             RaidSettings secondarySettings,
             bool logRoute)
         {
+            // The application and the active operation can expose distinct controllers
+            // during the final handoff. Neither is allowed to discard a known party.
+            var operationController = mo?.MatchmakerPlayersController;
+            mm = mm ?? operationController;
+            bool separate = operationController != null && !Gfl2Ref.Same(mm, operationController);
+            var offlineSettings = mo?._offlineRaidSettings;
+            bool transit = primarySettings?.isInTransition == true || secondarySettings?.isInTransition == true ||
+                offlineSettings?.isInTransition == true;
+            bool follower = mo?.MatchingType == EMatchingType.GroupPlayer || IsPartyFollower50(mm) ||
+                (separate && IsPartyFollower50(operationController));
+            bool unknownParty = !string.IsNullOrEmpty(mo?.GroupId) && (mm == null || mm.Disposed || mm.GroupPlayers == null ||
+                (separate && (operationController.Disposed || operationController.GroupPlayers == null)));
             var bridge = activeBridge;
             if (bridge != null)
             {
                 bridge.suppressLobbyGroupInjection = true;
+                bridge.matchingStarted50 = primarySettings != null && !transit && !follower && !unknownParty;
+                bridge.loadingAsPmc50 = bridge.matchingStarted50 && primarySettings.Side == ESideType.Pmc &&
+                    !EchelonRaidManager.IsRemoteFikaClient();
+                bridge.loadingGroupLimit50 = LobbyGroupLimit50(mm);
+                bridge.loadingHumanCount50 = CountLobbyHumans50(mm);
+                if (separate)
+                {
+                    bridge.loadingGroupLimit50 = Math.Min(bridge.loadingGroupLimit50, LobbyGroupLimit50(operationController));
+                    bridge.loadingHumanCount50 = Math.Max(bridge.loadingHumanCount50, CountLobbyHumans50(operationController));
+                }
                 bridge.CancelLobbyPrep();
             }
 
-            mm = mm ?? mo?.MatchmakerPlayersController;
             bool soloNoHumanGroup = StripSyntheticEchelonFromController(mm);
-            if (!soloNoHumanGroup || EchelonRaidManager.IsRemoteFikaClient())
+            if (separate)
+                soloNoHumanGroup &= StripSyntheticEchelonFromController(operationController);
+            if (!soloNoHumanGroup || follower || transit || unknownParty || primarySettings == null || EchelonRaidManager.IsRemoteFikaClient())
                 return;
+
+            // Scav skips the offline setup page. Local Ready clears IsPveOffline
+            // and applies the offline copy (including Side) back to the main one.
+            // Synchronize just the selection, leaving map/time/bots to EFT.
+            var chosenSide = primarySettings.Side;
+
+            // Only an actual local departure can normalize the commander's state.
+            // Closing a screen, browsing Scav or visiting a remote lobby is read-only.
+            if (mm != null && !mm.Disposed && mm.GroupPlayers != null)
+            {
+                var self = Gfl2Cast.As<RaidPlayer>(ControllerCurrentPlayerField?.GetValue(mm));
+                if (self != null)
+                {
+                    self.IsLeader = false;
+                    self.IsReady = true;
+                    if (mm.GroupPlayers.Count == 0)
+                        mm.GroupPlayers.Add(self);
+                }
+            }
 
             try
             {
@@ -1193,6 +1368,9 @@ namespace Gfl2.Destroyer
             void Normalize(RaidSettings rs)
             {
                 if (rs == null) return;
+                // OnlinePveRaid uses a location key specific to the current side.
+                if ((chosenSide == ESideType.Savage || chosenSide == ESideType.Pmc) && rs.Side != chosenSide)
+                    rs.Side = chosenSide;
                 if (!rs.Local || !rs.IsPveOffline || rs.OnlinePveRaid)
                     rerouted = true;
                 rs.RaidMode = ERaidMode.Local;
@@ -1202,6 +1380,9 @@ namespace Gfl2.Destroyer
             Normalize(primarySettings);
             if (!Gfl2Ref.Same(secondarySettings, primarySettings))
                 Normalize(secondarySettings);
+            if (offlineSettings != null && !Gfl2Ref.Same(offlineSettings, primarySettings) &&
+                !Gfl2Ref.Same(offlineSettings, secondarySettings))
+                Normalize(offlineSettings);
 
             if (logRoute && rerouted)
                 Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Routed raid start to LocalGameMatching (prevented BSG NetworkGameMatching fallback).");
@@ -1269,10 +1450,19 @@ namespace Gfl2.Destroyer
             if (__instance == null) return;
             try
             {
-                var menuOp = __instance._menuOperation;
-                var mo = __instance.MatchmakerOperation ?? menuOp?.Matchmaker;
+                var mo = __instance.MatchmakerOperation;
+                var appSettings = __instance._raidSettings;
+                if (mo == null && appSettings != null)
+                {
+                    // A menu operation may outlive a cancelled selection.
+                    var menuMatchmaker = __instance._menuOperation?.Matchmaker;
+                    if (Gfl2Ref.Same(menuMatchmaker?._raidSettings, appSettings))
+                        mo = menuMatchmaker;
+                }
                 var mm = __instance.Matchmaker ?? mo?.MatchmakerPlayersController;
-                ForceLocalSoloIfNoHumans50(mo, mm, __instance._raidSettings, mo?._raidSettings, logRoute: true);
+                // The application can hold a separate copy at the final handoff.
+                // The live operation owns the selection, including map-page Ready.
+                ForceLocalSoloIfNoHumans50(mo, mm, mo?._raidSettings ?? appSettings, appSettings, logRoute: true);
             }
             catch (Exception e)
             {
@@ -1283,27 +1473,43 @@ namespace Gfl2.Destroyer
         private static void OnPartyInfoPanelShowPrefix(ref BindableList<RaidPlayer> groupPlayers, Profile profile)
         {
             var bridge = activeBridge;
-            if (bridge == null || profile == null || profile.Side == EPlayerSide.Savage)
+            if (bridge == null)
                 return;
 
             try
             {
-                var activeEntries = bridge.GetActiveDeployedEntries();
-                if (activeEntries.Count == 0)
+                int limit = bridge.loadingGroupLimit50;
+                bool showEscorts = bridge.loadingAsPmc50 && profile != null && limit > 0 &&
+                    (bridge.currentLobbyScreen == null || bridge.matchingStarted50 || bridge.CanInjectLobby50()) &&
+                    profile.Side != EPlayerSide.Savage && !EchelonRaidManager.IsRemoteFikaClient();
+                var activeEntries = showEscorts ? bridge.GetActiveDeployedEntries() : null;
+                if (showEscorts && activeEntries?.Count == 0 && (groupPlayers?.Count ?? 0) <= 1)
+                    bridge.QueueQuickHudText(profile);
+                bool hasCachedSeats = groupPlayers != null && groupPlayers.Any(p =>
+                    p != null && TryParseEchelonAid(p.AccountId, out _));
+                if (!hasCachedSeats && (activeEntries == null || activeEntries.Count == 0 || groupPlayers?.Count >= limit))
                     return;
 
-                if (groupPlayers == null)
-                    groupPlayers = new BindableList<RaidPlayer>();
+                // The native list also backs the next lobby. Overlay only this loading view.
+                var visible = new BindableList<RaidPlayer>();
+                if (groupPlayers != null)
+                    foreach (var p in groupPlayers)
+                        if (p != null && !TryParseEchelonAid(p.AccountId, out _))
+                            visible.Add(p);
+                groupPlayers = visible;
+                // A partial loading reply cannot establish that a human's seat is free.
+                if (activeEntries == null || activeEntries.Count == 0 ||
+                    (bridge.loadingHumanCount50 > 1 && visible.Count < bridge.loadingHumanCount50))
+                    return;
 
                 if (groupPlayers.Count == 0 && bridge.cachedCommanderRaidPlayer != null)
                 {
-                    bridge.cachedCommanderRaidPlayer.IsLeader = true;
-                    bridge.cachedCommanderRaidPlayer.IsReady = true;
                     groupPlayers.Add(bridge.cachedCommanderRaidPlayer);
                 }
 
                 for (int i = 0; i < activeEntries.Count; i++)
                 {
+                    if (groupPlayers.Count >= limit) break;
                     var entry = activeEntries[i];
                     var rp = entry?.RaidMember;
                     if (rp == null) continue;
@@ -1315,7 +1521,18 @@ namespace Gfl2.Destroyer
                         entry.Seat);
 
                     if (!groupPlayers.Any(existing => existing != null && existing.AccountId == rp.AccountId))
+                    {
                         groupPlayers.Add(rp);
+                        if (!bridge.queuedLoadingText && bridge.matchingStarted50 && showEscorts)
+                        {
+                            bridge.loadingText ??= new EchelonTacticalHud.LoadingText();
+                            bridge.loadingText.Add(entry.Seat, entry.Dto?.nickname, entry.Dto?.dollId);
+                        }
+                    }
+                }
+                if (!bridge.queuedLoadingText && bridge.loadingText != null)
+                {
+                    bridge.queuedLoadingText = true;
                 }
             }
             catch (Exception e)

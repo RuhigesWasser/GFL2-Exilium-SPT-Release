@@ -9,6 +9,7 @@ using HarmonyLib;
 using Newtonsoft.Json;
 using UnityEngine;
 
+#pragma warning disable 0649
 namespace Gfl2.Destroyer
 {
     [Serializable]

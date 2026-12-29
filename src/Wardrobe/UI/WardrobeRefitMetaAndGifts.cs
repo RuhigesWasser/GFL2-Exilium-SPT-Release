@@ -14,6 +14,7 @@ using UnityEngine.UI;
 using Object = UnityEngine.Object;
 using static Gfl2.Destroyer.LockerDraw;
 
+#pragma warning disable 0649
 namespace Gfl2.Destroyer
 {
     [Serializable]
@@ -496,6 +497,7 @@ namespace Gfl2.Destroyer
             return box;
         }
 
+        // Prototype-faithful `.squad-index-tab` warm-ceramic beveled section header (`prototype_v38_clean.html` lines 1581-1596)
         internal float BuildSquadIndexSectionHeader(RectTransform parent, float x, float y, float w, string squadName, string logoKey, int count)
         {
             const float h = 30f;

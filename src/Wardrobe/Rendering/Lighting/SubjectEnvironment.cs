@@ -10,7 +10,8 @@ namespace Gfl2.Destroyer.Rendering
     internal sealed class SubjectEnvironment : IDisposable
     {
         private readonly SourceEnvironments set;
-
+        // Reuse native IL2CPP arrays for SphericalHarmonicsL2.Evaluate so output colors are written
+        // back directly instead of discarded in a temporary implicit-conversion copy.
         private static readonly Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3> ProbeDirections =
             new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(new[]{Vector3.right,Vector3.left,Vector3.up,Vector3.down,Vector3.forward,Vector3.back});
         private readonly Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Color> sampledAmbient =
@@ -123,9 +124,13 @@ namespace Gfl2.Destroyer.Rendering
             int mask=0;
             foreach(var pair in receivers){
                 var r=pair.Key;
-                if(r==null || !r.enabled || r.forceRenderingOff || !r.gameObject.activeInHierarchy ||
-                   r.shadowCastingMode==ShadowCastingMode.ShadowsOnly)continue;
-                mask|=1<<r.gameObject.layer;
+                if(r==null || !r.enabled || r.forceRenderingOff)continue;
+                var go=r.gameObject;
+                int bit=1<<go.layer;
+                // A live receiver already contributes this bit. Still re-read each
+                // renderer's layer and rebuild the union on every pass.
+                if((mask&bit)!=0 || !go.activeInHierarchy || r.shadowCastingMode==ShadowCastingMode.ShadowsOnly)continue;
+                mask|=bit;
             }
             if(mask!=0)ReceiverMask=mask;
         }
@@ -269,8 +274,10 @@ namespace Gfl2.Destroyer.Rendering
                         // 室外/半室外（Sky > 0.15）但地图静态探针未烘焙天空光时，按天空开阔度平滑补齐至 AmbientLight 球谐
                         if(Sky>0.15f && skyDcLum>0.01f && probeLum<skyDcLum*Sky*0.65f){
                             float blend=Mathf.Clamp01((Sky-0.15f)/0.65f)*0.85f;
+                            var targetSHBlend=new ProbeRows501(ref targetSH);
+                            var actualBlend=new ProbeRows501(ref actual);
                             for(int c=0;c<3;c++)for(int j=0;j<9;j++)
-                                targetSH[c,j]=Mathf.LerpUnclamped(targetSH[c,j],actual[c,j]*Sky,blend);
+                                targetSHBlend[c,j]=Mathf.LerpUnclamped(targetSHBlend[c,j],actualBlend[c,j]*Sky,blend);
                             probeLum=Mathf.Max(0f,targetSH[0,0]*.2126f+targetSH[1,0]*.7152f+targetSH[2,0]*.0722f);
                         }
                         // 室内未烘焙黑探针（如工厂/实验室靠延迟 _AmbientIBL 照明）的温和底光兜底，随实际天空亮度在夜间自动归零
@@ -300,7 +307,9 @@ namespace Gfl2.Destroyer.Rendering
                     // Baked local probes already include shelter. Only the unlocalized
                     // sky field needs visibility from the receiver's own position.
                     var bounce=measured?SkyBounce(targetSH):default;
-                    for(int c=0;c<3;c++)for(int j=0;j<9;j++)targetSH[c,j]=Mathf.LerpUnclamped(bounce[c,j],targetSH[c,j],Sky);
+                    var targetSHBounce=new ProbeRows501(ref targetSH);
+                    var bounceBounce=new ProbeRows501(ref bounce);
+                    for(int c=0;c<3;c++)for(int j=0;j<9;j++)targetSHBounce[c,j]=Mathf.LerpUnclamped(bounceBounce[c,j],targetSHBounce[c,j],Sky);
                     // Preserve the measured, occluded sky bounce on maps without baked probes.
                     // Only use the fallback when neither the host nor Unity supplies a sky.
                     if(!measured){
@@ -312,16 +321,17 @@ namespace Gfl2.Destroyer.Rendering
                 // Harmonize EFT's near-zero ground hemisphere with GFL2's character bounce floor
                 // only when upper-hemisphere irradiance isn't already bright daylight.
                 float liftCeil=Mathf.Max(0.05f,ReferenceWhite*0.46f);
+                var targetSHGround=new ProbeRows501(ref targetSH);
                 for(int c=0;c<3;c++){
-                    float dc=targetSH[c,0]-targetSH[c,6];
-                    float l1y=targetSH[c,1];
+                    float dc=targetSHGround[c,0]-targetSHGround[c,6];
+                    float l1y=targetSHGround[c,1];
                     float zenith=dc+l1y;
                     float nadir=dc-l1y;
                     if(zenith>0.0001f && zenith<liftCeil && nadir<zenith*0.50f){
                         float gate=1f-zenith/liftCeil;
                         float groundLift=(zenith*0.50f-Mathf.Max(0f,nadir))*gate;
-                        targetSH[c,0]+=groundLift*0.44f;
-                        targetSH[c,1]-=groundLift*0.40f;
+                        targetSHGround[c,0]+=groundLift*0.44f;
+                        targetSHGround[c,1]-=groundLift*0.40f;
                     }
                 }
                 // Soft-knee compress overly bright outdoor ambient probes before SH smoothing
@@ -332,7 +342,8 @@ namespace Gfl2.Destroyer.Rendering
                     float headroom=ReferenceWhite*0.20f;
                     float compressedAmb=ambKnee+(excess*headroom)/(excess+headroom);
                     float ambScale=compressedAmb/ambLum;
-                    for(int c=0;c<3;c++)for(int j=0;j<9;j++)targetSH[c,j]*=ambScale;
+                    var targetSHAmbient=new ProbeRows501(ref targetSH);
+                    for(int c=0;c<3;c++)for(int j=0;j<9;j++)targetSHAmbient[c,j]*=ambScale;
                 }
                 if(sourceLighting){
                     // Only transfer luminance. The lamp terms below retain their
@@ -362,13 +373,17 @@ namespace Gfl2.Destroyer.Rendering
                 for(int c=0;c<3;c++)for(int j=0;j<9;j++)local[c,j]=saved.irradiance[c*9+j];
                 targetSH=RaidLightMemory.Rotate(local,basis);DirectVisibility=saved.visibility;
             }
+            var targetSHTemporal=new ProbeRows501(ref targetSH);
+            var measuredSHTemporal=new ProbeRows501(ref measuredSH);
+            var sensorSHTemporal=new ProbeRows501(ref sensorSH);
+            var removedTemporal=new ProbeRows501(ref removed);
             for(int c=0;c<3;c++)for(int j=0;j<9;j++){
-                float tsh=targetSH[c,j];
+                float tsh=targetSHTemporal[c,j];
                 if(float.IsNaN(tsh)||float.IsInfinity(tsh))tsh=0f;
-                float msh=measuredSH[c,j];
+                float msh=measuredSHTemporal[c,j];
                 if(float.IsNaN(msh)||float.IsInfinity(msh))msh=tsh;
-                measuredSH[c,j]=Mathf.LerpUnclamped(msh,tsh,follow);
-                if(sourceLighting)sensorSH[c,j]=Mathf.LerpUnclamped(sensorSH[c,j],tsh+removed[c,j],follow);
+                measuredSHTemporal[c,j]=Mathf.LerpUnclamped(msh,tsh,follow);
+                if(sourceLighting)sensorSHTemporal[c,j]=Mathf.LerpUnclamped(sensorSHTemporal[c,j],tsh+removedTemporal[c,j],follow);
             }
             SH=measuredSH;
             key=SanitizeColor(key);key.a=1;measuredSun=first?key:Color.LerpUnclamped(SanitizeColor(measuredSun),key,follow);MainColor=SanitizeColor(measuredSun);ShadowStrength=SanitizeUnit(strength);
@@ -490,9 +505,10 @@ namespace Gfl2.Destroyer.Rendering
         }
         private static float SanitizeUnit(float v){return (float.IsNaN(v)||float.IsInfinity(v))?0f:Mathf.Clamp01(v);}
         private static void AddLinearAmbient(ref SphericalHarmonicsL2 sh,Color linearColor){
-            sh[0,0]+=Mathf.Max(0f,linearColor.r);
-            sh[1,0]+=Mathf.Max(0f,linearColor.g);
-            sh[2,0]+=Mathf.Max(0f,linearColor.b);
+            var shRows=new ProbeRows501(ref sh);
+            shRows[0,0]+=Mathf.Max(0f,linearColor.r);
+            shRows[1,0]+=Mathf.Max(0f,linearColor.g);
+            shRows[2,0]+=Mathf.Max(0f,linearColor.b);
         }
         private static Color SanitizeColor(Color c){
             float r=(float.IsNaN(c.r)||float.IsInfinity(c.r))?0f:Mathf.Max(0f,c.r);
@@ -541,7 +557,8 @@ namespace Gfl2.Destroyer.Rendering
             bool hasMeasurement=hasSky || Gfl2Ambient.Luminance(targetSH)>0f;
             var initialSky=targetSH;
             if(indoor){
-                for(int c=0;c<3;c++)for(int j=0;j<9;j++)targetSH[c,j]*=0.35f;
+                var targetSHRows=new ProbeRows501(ref targetSH);
+                for(int c=0;c<3;c++)for(int j=0;j<9;j++)targetSHRows[c,j]*=0.35f;
             }
             float probeLum=Mathf.Max(0f,targetSH[0,0]*.2126f+targetSH[1,0]*.7152f+targetSH[2,0]*.0722f);
             float minFloor=Mathf.Max(0.065f,ReferenceWhite*0.13f);

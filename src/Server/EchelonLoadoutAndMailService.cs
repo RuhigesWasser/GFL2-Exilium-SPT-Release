@@ -19,11 +19,13 @@ using SPTarkov.Server.Core.Services;
 using SPTarkov.Server.Core.Services.Bot;
 using SPTarkov.Server.Core.Services.Commerce;
 using SPTarkov.Server.Core.Utils;
+#pragma warning disable 0649
 
 namespace Gfl2.CharacterAppearance.Server
 {
     public sealed partial class EchelonServerService
     {
+
         public string CapturePlayerCurrentLoadout(MongoId session, EchelonCaptureRequest request)
         {
             try
@@ -174,6 +176,67 @@ namespace Gfl2.CharacterAppearance.Server
             return $"【艾莫号·整备室】指挥官，外勤小队（{names}）携行的 {rootCount} 件物资，美玲已经帮您清点入库啦，请查收附件~";
         }
 
+        // A top-level item may still reference the carrier's bag, which is not
+        // being returned. A parent present in this batch must survive validation.
+        private List<Item> SelectLootAttachments(List<Item> parsed)
+        {
+            var db = templates.Items;
+            var present = new HashSet<string>(StringComparer.Ordinal);
+            var hadChildren = new HashSet<string>(StringComparer.Ordinal);
+            var unique = new Dictionary<string, Item>(StringComparer.Ordinal);
+            foreach (var item in parsed)
+            {
+                if (item == null) continue;
+                string id = item.Id.ToString();
+                present.Add(id);
+                if (!string.IsNullOrEmpty(item.ParentId)) hadChildren.Add(item.ParentId);
+                if (db.ContainsKey(item.Template)) unique.TryAdd(id, item);
+            }
+
+            // Each ID has one parent. Walk from external roots so cycles and the
+            // descendants of discarded items can never turn into new rewards.
+            var children = unique.Values.ToLookup(it => it.ParentId ?? "", StringComparer.Ordinal);
+            var roots = unique.Values.Where(it => string.IsNullOrEmpty(it.ParentId) || !present.Contains(it.ParentId));
+            var pending = new Stack<Item>(roots.Reverse());
+            var accepted = new List<Item>(unique.Count);
+            var next = new List<Item>();
+            while (pending.TryPop(out var parent))
+            {
+                string parentId = parent.Id.ToString();
+                var template = db[parent.Template];
+                var props = template?.Properties;
+                HashSet<string>? occupied = null;
+                next.Clear();
+                foreach (var child in children[parentId])
+                {
+                    // SPT treats these as mail roots even when a parent is set.
+                    string? slot = child.SlotId;
+                    if (string.IsNullOrWhiteSpace(slot) || slot == "hideout") continue;
+                    // Grids and indexed ammo stacks can share a name. Only a
+                    // single attachment slot on this exact parent is exclusive.
+                    if (child.Location == null
+                        && props?.Slots?.Any(s => s?.Name == slot && s.IsPatronSlot != true
+                            && !(s.MaxCount > 1) && !(s.Properties?.MaxStackCount > 1)) == true
+                        && props.Grids?.Any(g => g?.Name == slot) != true
+                        && props.Cartridges?.Any(c => c?.Name == slot) != true
+                        && props.StackSlots?.Any(s => s?.Name == slot) != true)
+                    {
+                        occupied ??= new HashSet<string>(StringComparer.Ordinal);
+                        if (!occupied.Add(slot)) continue;
+                    }
+                    next.Add(child);
+                }
+                // The native mailer fills empty ammo boxes. Never have it
+                // regenerate a stack we just rejected.
+                if (next.Count == 0 && hadChildren.Contains(parentId)
+                    && template?.Parent == SPTarkov.Server.Core.Models.Enums.BaseClasses.AMMO_BOX) continue;
+                accepted.Add(parent);
+                // Return each parent first, keeping the original sibling order.
+                for (int i = next.Count - 1; i >= 0; --i) pending.Push(next[i]);
+            }
+            return accepted;
+        }
+
         public string SettleCarriedLoot(MongoId session, EchelonSettleRequest request)
         {
             try
@@ -181,6 +244,12 @@ namespace Gfl2.CharacterAppearance.Server
                 if (request == null || string.IsNullOrWhiteSpace(request.itemsJson))
                     return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, count = 0 });
 
+                // Do not consume the raid on a decoding error. Once delivery
+                // begins the server may have committed the mail even if it throws.
+                var parsed = jsonUtil.Deserialize<List<Item>>(request.itemsJson);
+                if (parsed == null)
+                    return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, error = "Invalid items", count = 0 });
+                var validItems = SelectLootAttachments(parsed);
                 PruneSettledRaids();
                 if (!string.IsNullOrWhiteSpace(request.raidId))
                 {
@@ -189,12 +258,6 @@ namespace Gfl2.CharacterAppearance.Server
                         return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, count = 0, duplicate = true });
                 }
 
-                var parsed = jsonUtil.Deserialize<List<Item>>(request.itemsJson);
-                if (parsed == null || parsed.Count == 0)
-                    return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, count = 0 });
-
-                var itemDb = templates.Items;
-                var validItems = parsed.Where(i => i != null && itemDb.ContainsKey(i.Template)).ToList();
                 if (validItems.Count == 0)
                     return System.Text.Json.JsonSerializer.Serialize(new { protocol = 1, count = 0 });
 

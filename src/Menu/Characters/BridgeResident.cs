@@ -174,6 +174,10 @@ namespace Gfl2.MainMenu
                 return null;
             }
 
+            // Some wardrobe heads carry only the weighted field hairstyle,
+            // while both branches are present in the dorm motion. The dormant
+            // branch is hidden by shrinking several siblings about one common
+            // anchor. Read that scale from the clip instead of editing the mesh.
             private Transform _headStyle;
             private Transform[] _styleRoots;
             private StrandPair[] _strands;
@@ -306,7 +310,7 @@ namespace Gfl2.MainMenu
             private void Expression(SpawnedDollActor actor)
             {
                 var head=actor.HeadRenderer;
-                if(!head || actor.FaceWeights==null)return;
+                if(!actor.HasCurrentFace())return;
                 int offset=_joints.Length*10;
                 for(int i=0;i<_names.Length;i++){
                     int k=_shape[i];if(k<0 || k>=actor.FaceWeights.Length)continue;

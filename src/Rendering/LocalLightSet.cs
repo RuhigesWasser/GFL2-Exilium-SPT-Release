@@ -95,7 +95,8 @@ namespace Tarkov.CharacterRendering
             float cone=Mathf.Clamp01((Mathf.Cos(angle)-outer)/Mathf.Max(.001f,inner-outer));
             return possible*cone*cone;
         }
-
+        // Opt-in for the wardrobe adapter. Other clients keep the legacy fades.
+        // A light that no longer reaches a receiver must not reserve a GPU slot.
         public bool ResponsiveSelection {get;set;}
         private readonly float[] outgoingEnergy=new float[4];
         private readonly Slot[] Slots={new Slot(),new Slot(),new Slot(),new Slot()};

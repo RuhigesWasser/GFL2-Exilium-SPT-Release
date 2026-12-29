@@ -1,8 +1,7 @@
-using System;
-using System.IO;
 using TMPro;
-using UnityEngine;
 
+// The English bridge uses the same two typefaces as the P13 reference.
+// Keep the original font as fallback for player names and untranslated text.
 internal static partial class ExiliumLanguage
 {
     private static TMP_FontAsset heading, detail;
@@ -10,34 +9,9 @@ internal static partial class ExiliumLanguage
 
     private static TMP_FontAsset BridgeFont(ref TMP_FontAsset face, ref bool failed, string file, TMP_FontAsset original)
     {
-        if (face || failed) return face;
-        Font source = null;
-        TMP_FontAsset candidate = null;
-        try
-        {
-            var path = Path.Combine(Folder, "fonts", file);
-            if (!File.Exists(path)) throw new FileNotFoundException(file);
-            source = new Font(path);
-            candidate = TMP_FontAsset.CreateFontAsset(source);
-            if (!candidate || !candidate.TryAddCharacters("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 /&.-", out _))
-                throw new InvalidDataException("Missing glyphs in " + file);
-            candidate.name = "Exilium " + file;
-            if (original)
-            {
-                candidate.fallbackFontAssetTable = new Il2CppSystem.Collections.Generic.List<TMP_FontAsset>();
-                candidate.fallbackFontAssetTable.Add(original);
-            }
-            UnityEngine.Object.DontDestroyOnLoad(source);
-            UnityEngine.Object.DontDestroyOnLoad(candidate);
-            face = candidate;
-        }
-        catch (Exception e)
-        {
-            failed = true;
-            if (candidate) UnityEngine.Object.Destroy(candidate);
-            if (source) UnityEngine.Object.Destroy(source);
-            Debug.LogWarning("[ExiliumLanguage] Keeping existing bridge font: " + e.Message);
-        }
+        if (failed || (face && original == face)) return face;
+        face = ExiliumTypography.EnglishFont(face, file, original);
+        failed = !face;
         return face;
     }
 

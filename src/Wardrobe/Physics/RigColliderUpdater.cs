@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class SecondaryPhysics
     {
+
         private void UpdateKawaiiColliders(float armedWeight, bool isVmd, bool isDead = false)
         {
             if (solver == null || solver.BoneCount == 0) return;
@@ -430,14 +432,7 @@ namespace Gfl2.Destroyer
             bool halfRateSecondary = false)
         {
             if (holder == null) return;
-
-            try
-            {
-                StepInternal(bodyId, animationTime, moveSpeed, sprintBlend, crouchBlend, fullDetail, armedWeight, isVmd, isDead, halfRateSecondary);
-            }
-            finally
-            {
-            }
+            StepInternal(bodyId, animationTime, moveSpeed, sprintBlend, crouchBlend, fullDetail, armedWeight, isVmd, isDead, halfRateSecondary);
         }
 
         private void StepInternal(
@@ -495,6 +490,8 @@ namespace Gfl2.Destroyer
                 }
             }
 
+            // 2. LAYER 1: Optional legacy GFL2 baked idle playback (default OFF — clean sculpted Rest prevents
+            //    cross-pose cloth distortion & loop wobble found across 108/172 skins when mapped onto Tarkov poses!)
             if (UseBakedSecondaryIdle && !isDead)
             {
                 UpdateLocomotionBlendAndClocks(dt, moveSpeed, sprintBlend, crouchBlend, isVmd);

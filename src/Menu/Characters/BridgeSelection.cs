@@ -74,7 +74,8 @@ namespace Gfl2.MainMenu
             foreach(var panel in _emission)panel.Sensor?.Sheet?.ResetFocus();
             _selectionOffset=Vector2.zero;_bearing=Vector3.zero;_driftRoom=1;
         }
-
+        // Only sustain a previously acquired session in the internal gutters.
+        // This never participates in hit testing. Unlit gaps cannot click.
         private bool WithinSelection(Vector2 point){
             for(int i=0;i<_emission.Count;i++){
                 var sheet=_emission[i].Sensor.Sheet;
@@ -123,7 +124,9 @@ namespace Gfl2.MainMenu
             if(sheet==null||!sheet.Ready||!sheet.Intersect(_anchorPointer,out var q))return Vector2.zero;
             q.x=Mathf.Clamp(q.x,0,sheet.Design.x);
             q.y=Mathf.Clamp(q.y,0,sheet.Design.y);
-
+            // Rotate around the original contact. At the thin lip of a
+            // shortcut leave only a fraction of a pixel of translation;
+            // the perspective motion stays live and the hit-test stays exact.
             float edge=_anchorRow<4?8:7;
             float room=Mathf.Min(q.y-edge,sheet.Design.y-edge-q.y);
             room=Mathf.Min(room,Mathf.Min(q.x-edge,sheet.Design.x-edge-q.x));

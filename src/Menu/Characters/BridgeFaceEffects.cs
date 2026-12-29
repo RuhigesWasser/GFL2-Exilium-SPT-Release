@@ -1,3 +1,4 @@
+#pragma warning disable 0649
 using System;
 using System.Collections;
 using System.Reflection;
@@ -63,15 +64,16 @@ namespace Gfl2.MainMenu
                 var token=_surfaces?[tag]?.AsObject();if(token==null)throw new InvalidDataException("Missing surface "+tag);
                 var input=Il2CppBridge.DeserializeJson(token.ToJsonString(),_surface);
                 var map=(IDictionary)_textures.GetValue(lease);
-                var mapsObj=token["maps"]?.AsObject();
-                if(mapsObj!=null){
-                    foreach(var child in mapsObj){
-                        string id=child.Value?.GetValue<string>();
-                        if(string.IsNullOrEmpty(id)||map.Contains(id))continue;
-                        map.Add(id,Asset<Texture2D>(id));
-                    }
-                }
                 try{
+                    // Clear borrowed bundle textures even if loading a later map fails.
+                    var mapsObj=token["maps"]?.AsObject();
+                    if(mapsObj!=null){
+                        foreach(var child in mapsObj){
+                            string id=child.Value?.GetValue<string>();
+                            if(string.IsNullOrEmpty(id)||map.Contains(id))continue;
+                            map.Add(id,Asset<Texture2D>(id));
+                        }
+                    }
                     bool isCustom=token["custom"]!=null && token["custom"].GetValue<bool>();
                     var mat=MainMenuCast.As<Material>(_make.Invoke(null,new object[]{input,lease,isCustom}));
                     if(!mat||!mat.shader||!mat.shader.isSupported)
@@ -235,7 +237,9 @@ namespace Gfl2.MainMenu
                     foreach(var e in info.curves){
                         var root=Child(_world[e.asset],e.route);
                         var clip=library.Asset<AnimationClip>(e.clip);
-
+                        // These directorial clips are non-legacy. Only their
+                        // own VFX root can receive the authored curves. Using
+                        // the resident animator would advance the body twice.
                         if(!clip.legacy&&!root.GetComponent<Animator>()){
                             var animator=root.gameObject.AddComponent<Animator>();
                             animator.cullingMode=AnimatorCullingMode.AlwaysAnimate;
@@ -291,8 +295,16 @@ namespace Gfl2.MainMenu
                 }
             }
             public void Dispose(){
-                _receiver?.Dispose();
-                foreach(var marker in _mounted)if(marker){marker.SetActive(false);Object.Destroy(marker);}
+                // Socket objects belong to the persistent actor, outside the take's frame.
+                try{_receiver?.Dispose();}
+                catch(Exception ex){Plugin.Log?.LogWarning("[Contact] Receiver cleanup: "+ex.GetBaseException().Message);}
+                foreach(var marker in _mounted){
+                    if(!marker)continue;
+                    try{
+                        try{marker.SetActive(false);}
+                        finally{Object.Destroy(marker);}
+                    }catch(Exception ex){Plugin.Log?.LogWarning("[Contact] Socket cleanup: "+ex.GetBaseException().Message);}
+                }
                 _mounted.Clear();
             }
         }

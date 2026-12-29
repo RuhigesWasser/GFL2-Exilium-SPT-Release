@@ -1,3 +1,4 @@
+#pragma warning disable 0649
 using System;
 using System.IO;
 using System.IO.Compression;

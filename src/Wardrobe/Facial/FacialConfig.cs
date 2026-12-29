@@ -3,6 +3,10 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// BepInEx F12 Configuration entries for the Facial Expression, 20Hz Lip-Sync, Micro Eye-Gaze,
+    /// Isolated Lounge Experiment, and Live Debug Audition panel.
+    /// </summary>
     internal static class FacialConfig
     {
         private static ConfigEntry<bool> enableMaster;
@@ -13,6 +17,7 @@ namespace Gfl2.Destroyer
         private static ConfigEntry<bool> enableEyeGaze;
         private static ConfigEntry<float> intensityScale;
         private static ConfigEntry<bool> experimentalLounge;
+
 
         internal static bool Enabled => enableMaster == null || enableMaster.Value;
         internal static bool RaidPerformance => Enabled && (raidPerformance == null || raidPerformance.Value);
@@ -76,6 +81,7 @@ namespace Gfl2.Destroyer
                 "ExperimentalLoungeExpressions",
                 true,
                 "【实验性 · 随时可关】在整备室/休息室预览中启用语音试听/赠礼联动表情与口型（若观感违和，关闭此项立即恢复原厂静默待机）。");
+
         }
     }
 }

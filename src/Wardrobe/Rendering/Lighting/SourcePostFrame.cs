@@ -391,7 +391,7 @@ namespace Gfl2.Destroyer.Rendering
             bool useScissor=CanUseScissor(scissorRects);
             Target(ref Straight,w,h,RenderTextureFormat.ARGBHalf,"straight foreground");
             Target(ref Graded,w,h,RenderTextureFormat.ARGBHalf,"original UberPost");
-
+            // P1-4: In raids Straight is never read after GradeWorld, so Output safely aliases Straight (saves 1 full-screen HDR RT/camera!)
             if(isRaidCam){
                 if(!Gfl2Ref.Same(Output,Straight)){Drop(ref Output);Output=Straight;}
             }else{

@@ -29,7 +29,7 @@ namespace Gfl2.Destroyer.Rendering
         internal void Configure(LocalLightSet lights,bool enable,float limit){
             enable&=slotPolicy!=null;
             if(enable!=responsive){
-
+                // Optional additive API. Mixed installations stay on the old path.
                 slotPolicy.SetValue(lights,enable,null);
                 responsive=enable;
                 estimates.Clear();
@@ -64,7 +64,6 @@ namespace Gfl2.Destroyer.Rendering
             if(length<=.04f)return true;
             Vector3 dir=delta.normalized;
             int count=Physics.RaycastNonAlloc(p+dir*.012f,dir,hits,length-.032f,GetEnvBlockerMask(),QueryTriggerInteraction.Ignore);
-
             if(count==0)return true;
             Transform emitter=distant?null:responsive?lamp.transform:lamp.transform.root;
             for(int i=0;i<count;i++){
@@ -113,9 +112,52 @@ namespace Gfl2.Destroyer.Rendering
             var side=anchor.LightHead.right*Mathf.Clamp(Vector3.Distance(head,center)*.27f,.10f,.23f);
             samples[0]=head;samples[1]=Vector3.Lerp(head,center,.45f);samples[2]=samples[1]+side;samples[3]=samples[1]-side;samples[4]=center;samples[5]=center+(center-head)*.4f;samples[6]=center+(center-head)*.8f;
         }
+        // Mirrors LocalLightSet.Falloff without requiring a new shared DLL API.
+        // Never reuse beyond a single, synchronous loop over one light's samples.
+        private ref struct FalloffBatch
+        {
+            private readonly LightType type;
+            private readonly Light lamp;
+            private readonly Transform emitter;
+            private readonly Vector3 position;
+            private readonly float rangeSq;
+            private bool coneReady;
+            private Vector3 forward;
+            private float outer, spread;
+
+            internal FalloffBatch(Light source)
+            {
+                this=default;
+                type=source.type;
+                if(type==LightType.Directional)return;
+                lamp=source;
+                emitter=source.transform;
+                position=emitter.position;
+                float range=source.range;
+                rangeSq=Mathf.Max(.0001f,range*range);
+            }
+
+            internal float At(Vector3 point)
+            {
+                if(type==LightType.Directional)return 1f;
+                var v=point-position;
+                float d=v.sqrMagnitude;
+                float k=d/rangeSq;
+                float attenuation=Mathf.Clamp01((1-k)/.36f)/(1+25*k);
+                if(type!=LightType.Spot||d<.000001f)return attenuation;
+                if(!coneReady){
+                    outer=Mathf.Cos(lamp.spotAngle*.5f*Mathf.Deg2Rad);
+                    float inner=Mathf.Cos(lamp.innerSpotAngle*.5f*Mathf.Deg2Rad);
+                    forward=emitter.forward;
+                    spread=Mathf.Max(.001f,inner-outer);
+                    coneReady=true;
+                }
+                float cone=Mathf.Clamp01((Vector3.Dot(forward,v/Mathf.Sqrt(d))-outer)/spread);
+                return attenuation*cone*cone;
+            }
+        }
         internal float Reach(Light lamp) => Evaluate(lamp).Reach;
         private Sample Evaluate(Light lamp){
-
             int id=lamp.GetInstanceID();var lt=lamp.transform;var pos=lt.position;var turn=lt.rotation;
             bool narrow=lamp.type==LightType.Spot && lamp.spotAngle<=90f;
             bool close=responsive && sampleCount>=7 && (samples[0]-pos).sqrMagnitude<16f;
@@ -125,10 +167,10 @@ namespace Gfl2.Destroyer.Rendering
             if(estimates.TryGetValue(id,out var old) && (close ? clock==old.At : clock-old.At<cacheWindow) &&
                (samples[0]-old.Position).sqrMagnitude<.012f && (pos-old.Lamp).sqrMagnitude<.012f &&
                Quaternion.Angle(turn,old.Turn)<1f){return old;}
-
             float open=0,total=0,peak=0;int clear=0;
+            var batch=new FalloffBatch(lamp);
             for(int i=0;i<sampleCount;i++){
-                float power=LocalLightSet.Falloff(lamp,samples[i]);
+                float power=batch.At(samples[i]);
                 incident[i]=power;total+=power;peak=Mathf.Max(peak,power);
             }
             for(int i=0;i<sampleCount;i++){
@@ -141,7 +183,6 @@ namespace Gfl2.Destroyer.Rendering
                 Head=incident[0],Body=incident[sampleCount==2?1:4],
                 Reach=total>.0001f?open/total:clear/(float)sampleCount};
             estimates[id]=result;
-
             return result;
         }
         internal void Update(LocalLightSet set,ICharacterRenderAnchor anchor,Transform self,float white,double now){
@@ -164,8 +205,9 @@ namespace Gfl2.Destroyer.Rendering
                 atBody[i]=sample.Body;
                 if(sample.At!=clock){
                     peak=0;
+                    var batch=new FalloffBatch(lamp);
                     for(int s=0;s<sampleCount;s++){
-                        float a=LocalLightSet.Falloff(lamp,samples[s]);
+                        float a=batch.At(samples[s]);
                         peak=Mathf.Max(peak,a);
                         if(s==0)atHead[i]=a;
                         if(s==(sampleCount==2?1:4))atBody[i]=a;

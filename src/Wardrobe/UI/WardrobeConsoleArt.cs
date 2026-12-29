@@ -270,7 +270,7 @@ namespace Gfl2.Destroyer
             ConsoleButton(deck,"LoungeEntry","bay_lounge",7,39,80,35,"hanger","休息室",()=>OpenDollHub(slot,choice,DollHubTab.Outfit,RefitScreen.L1_Friendly),13);
             ConsoleButton(deck,"PackEntry","bay_pack",91,39,80,35,"pack","携行包",()=>{PlayUiSfx(ElmoSfx.PickerTick,.55f);EnqueueSystemToast("整备室携行包","暂未实装","战局内近身按 F 可正常使用战局背包","muted");},13);
             BuildAppearanceShelf(deck,choice,slot);
-            ConsoleButton(deck,"GrowthEntry","bay_train",7,136,164,39,"grow","人形养成",()=>{PlayUiSfx(ElmoSfx.PickerTick,.55f);EnqueueSystemToast("人形养成","暂未实装","Demo 版暂未开放独立养成与职业技能","muted");},16);
+            ConsoleButton(deck,"GrowthEntry","bay_train",7,136,164,39,"grow","人形养成",()=>OpenGrowthDesk(slot,rt.SeatIndex,choice),16);
         }
     }
 }

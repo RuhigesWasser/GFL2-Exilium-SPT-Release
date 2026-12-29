@@ -121,7 +121,8 @@ namespace Gfl2.MainMenu
         private float _opticRoll,_opticYaw;
         internal Vector4 ProjectionDrive { get; private set; }
         private Vector3 _beamFocus;
-
+        // The first two components locate the housing. The last two are
+        // retained for the previous framing study and never resize the UI.
         private Vector4 _companionFraming=new Vector4(.094f,-.146f,87f,39f);
         internal Vector2 ReceiverScale=new Vector2(1.36f,1.35f);
         internal float CompanionDistance=.702f, ReceiverDrop=17f, ReceiverTilt=0f;

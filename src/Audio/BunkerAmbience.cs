@@ -13,6 +13,7 @@ namespace Gfl2.ElmoAudio
     // mixer. Only the original bunker emitters should be quiet outside the bunker.
     internal sealed class BunkerAmbience
     {
+
         readonly AudioPlugin plugin;
         struct SavedSource { internal AudioSource Source; internal bool WasMuted; }
         readonly Dictionary<IntPtr,SavedSource> saved=new Dictionary<IntPtr,SavedSource>(320);

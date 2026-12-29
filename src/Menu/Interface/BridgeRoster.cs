@@ -32,6 +32,8 @@ namespace Gfl2.MainMenu
             return choice.GetType().GetProperty("Id",AllFlags)?.GetValue(choice) as string??raw;
         }
 
+        // The commander can wear a doll. Never admit the male model, including
+        // legacy tactical identifiers, and never write back the user's PMC choice.
         private static string ResolveAdjutant(object catalog,string raw)
         {
             var found=DollChoice(catalog,raw,out _)??DollChoice(catalog,DefaultDoll,out _);

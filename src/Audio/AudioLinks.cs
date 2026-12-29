@@ -186,14 +186,14 @@ namespace Gfl2.ElmoAudio
             try{
                 // The pool reuses the same sources for unrelated sound effects.
                 x.plugin.Speech.Forget(__result);
-                if(x.plugin.Active)x.plugin.Mix.RouteExisting(__result,true);
+                x.plugin.Mix.RouteExisting(__result,true);
                 if(x.IsDialogue(__instance,__0))x.plugin.Speech.Watch(__result);
             }catch(Exception e){x.plugin.Warn("Spatial group "+e.Message);}
         }
         static void CabinetOutput(AudioSource ___bg,AudioSource ___fx,AudioSource ___voice)
         {
             self?.plugin.Speech.Watch(___voice);
-            if(self==null||!self.plugin.Active)return;
+            if(self==null)return;
             try{
                 var m=self.plugin.Mix;
                 m.RouteExisting(___bg,false,true);m.RouteExisting(___fx);m.RouteExisting(___voice);

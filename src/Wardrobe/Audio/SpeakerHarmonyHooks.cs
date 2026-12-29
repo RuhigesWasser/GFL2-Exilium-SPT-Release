@@ -10,11 +10,13 @@ using EFT.NextObservedPlayer;
 using EFT.UI.Gestures;
 using HarmonyLib;
 using UnityEngine;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class CharacterAudio : IDisposable
     {
+
         internal CharacterAudio(DestroyerAppearance plugin, string directory)
         {
             owner = plugin;
@@ -116,6 +118,7 @@ namespace Gfl2.Destroyer
                         prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeginLocalSteps)),
                         finalizer: new HarmonyMethod(typeof(CharacterAudio), nameof(EndLocalSteps)));
 
+                PatchLocalBreath(hooks);
                 int enemyPacks = sourcePhrases.Keys.Count(k => k.StartsWith("gfl2.enemy.", StringComparison.Ordinal));
                 int playablePacks = sourcePhrases.Count - enemyPacks;
                 Rendering.Plugin.Log?.LogInfo("Modular CharacterAudio ready: " + playablePacks + " playable packs + " + enemyPacks + " enemy packs.");
@@ -1143,6 +1146,7 @@ namespace Gfl2.Destroyer
             string context = "",
             bool forceFlush = false);
 
+
         internal bool HasTriggerClip(Player player, string triggerKey)
         {
             if (player == null || string.IsNullOrEmpty(triggerKey)) return false;
@@ -1693,6 +1697,8 @@ namespace Gfl2.Destroyer
                 if (__instance == null) return true;
                 var self = active;
                 if (self == null) return true;
+                // Do not queue a squad reply or fall back to the preview player's outfit off raid.
+                if (!Rendering.RaidWorldReady.IsBattleRaid) return true;
                 if (__instance.IsYourPlayer && demand && phrase != EPhraseTrigger.OnBeingHurt && !IsDeathTrigger(phrase) && !IsNonSpeechTrigger(phrase))
                 {
                     self.RecordLocalPlayerTaunt(__instance);
@@ -1977,16 +1983,11 @@ namespace Gfl2.Destroyer
                     localDeathAudioSource.loop = false;
                     localDeathAudioSource.spatialBlend = 0f;
                     localDeathAudioSource.spatialize = false;
-                    localDeathAudioSource.bypassEffects = true;
-                    localDeathAudioSource.bypassListenerEffects = true;
                     localDeathAudioSource.bypassReverbZones = true;
-                    localDeathAudioSource.outputAudioMixerGroup = null;
                 }
-                float vol = GetOverallVolumeScale() * 0.85f;
-                if (vol <= 0.001f) return;
                 localDeathAudioSource.Stop();
                 localDeathAudioSource.clip = clip;
-                localDeathAudioSource.volume = vol;
+                BindVoiceOutput(localDeathAudioSource, VoiceBus.PlayerSpeech, 0.85f);
                 localDeathAudioSource.Play();
             }
             catch (Exception e) { Failure("local death voice", e); }
@@ -2163,18 +2164,9 @@ namespace Gfl2.Destroyer
                         self.lastEscortBreathTime[speaker] = nowBreath;
                     }
 
-                    AudioClip breathClip = self.TrySelectCustomBreathClip(disp.VoiceKey, out string breathRel);
-                    if (breathClip == null && !disp.IsEnemyPack && disp.VoiceKey != "gfl2.commandermale.cn29186")
-                    {
-                        var breathEntry = self.female?.Resolve("OnBreath", template);
-                        if (breathEntry != null)
-                        {
-                            string bKey = "pcm:breath4s:" + breathEntry.offset;
-                            breathClip = self.CachedClip(bKey) ?? self.Store(bKey, self.female.Read(breathEntry, 4));
-                            breathRel = "female_bank:OnBreath";
-                        }
-                    }
+                    AudioClip breathClip = self.ResolveBreathTake(disp.VoiceKey, disp.IsEnemyPack, template, out string breathRel);
                     if (breathClip == null) return original;
+                    if (isLocal && !IsLocalBreathReady(template, breathClip)) return original;
                     if (speaker != null)
                         self.speakerActiveTrigger[speaker] = EPhraseTrigger.OnBreath;
                     self.LogTelemetry(speaker, speakerPlayer, choice, disp, callSrc, "OnBreath", "OnBreath", "PLAYED_BREATH", breathRel ?? "", breathClip.length, "No:Breath");
@@ -2194,8 +2186,8 @@ namespace Gfl2.Destroyer
                     }
                     else
                     {
-                        outBreathVol = Mathf.Min(template.Volume > 0.05f ? template.Volume : 0.50f, 0.54f);
-                        outBreathFalloff = Mathf.Min(template.Falloff > 5 ? template.Falloff : 20, 22);
+                        outBreathVol = Mathf.Min(template.Volume, 0.54f);
+                        outBreathFalloff = LocalBreathFalloff(template);
                     }
 
                     return new TaggedClip
@@ -2229,6 +2221,10 @@ namespace Gfl2.Destroyer
                     else if (isLocal || !self.CommanderIsPresent()) nextCmdrFilter = 1;
                 }
                 commanderAddressFilterMode = nextCmdrFilter;
+                var previousAudience = squadVoiceFilter;
+                squadVoiceFilter = isLocal && !manualLocalDemandInProgress && !ExplicitEscortScriptedSay
+                    ? new SquadVoiceFilter50(self.owner, speakerPlayer)
+                    : default;
 
                 AudioClip clip;
                 string selectedRelPath;
@@ -2240,6 +2236,7 @@ namespace Gfl2.Destroyer
                 {
                     disallowActiveGlobalClip = prevDisallowDup;
                     commanderAddressFilterMode = prevCmdrFilter;
+                    squadVoiceFilter = previousAudience;
                 }
 
                 if (clip == null)
@@ -2321,6 +2318,7 @@ namespace Gfl2.Destroyer
                         speaker, choice, disp.VoiceKey, displayTrigger, selectedRelPath, clip.length,
                         speakerPlayer, actorRole, isLocal, isEscort, isFriendly, effFalloff);
                 }
+
 
                 // Notify Step-0 SquadInteractiveDirector with exact clip duration for zero-overlap replies & companion reactions
                 if (isLocal && speakerPlayer != null)
@@ -2441,6 +2439,13 @@ namespace Gfl2.Destroyer
             savedMetaXrBySourcePtr.Remove(bs.Pointer);
         }
 
+        // Issue #14 fix: EFT's CreateSpeechSource copies Head.localRotation into world transform.rotation (and
+        // TransformPositionTracker only tracks position, never rotation), while PlaySpeechFromTime applies
+        // DirectivityIntensity=0.5f + indoor MetaXR room acoustics. For close-range friendly escorts this made
+        // 1.4-5m speech sound off-axis and recessed/distant. Keep full 3D HRTF directionality (spatialBlend=1,
+        // HrtfIntensity=1) and authentic door/wall occlusion, restore exact saved MetaXR state on every reuse
+        // and OnReleased (zero pooled pollution to enemies/far lines), and apply a conservative headroom-safe
+        // direct presence boost (+4.5dB -> +1.5dB) with tamed indoor reverb only on verified playing escort speech.
         private static void AfterPlayerPlaySpeechFromTime(Player __instance, TaggedClip __0)
         {
             var self = active;

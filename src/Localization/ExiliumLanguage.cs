@@ -103,6 +103,29 @@ internal static partial class ExiliumLanguage
     public static string Choice(string original, string englishText) => Active ? englishText : original;
     public static string Term(string key, string original) =>
         Active && key != null && terms.Value.TryGetValue(key, out var text) ? text : original;
+    // The wardrobe and bridge both accept translated names, catalog names and IDs,
+    // irrespective of the current UI language. Normalize the query once per edit.
+    internal static string NormalizeDollSearch(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        try { value = value.Normalize(System.Text.NormalizationForm.FormKC); }
+        catch (ArgumentException) { } // An IME can deliver incomplete Unicode text.
+        var result = new System.Text.StringBuilder(value.Length);
+        foreach (char c in value)
+            if (char.IsLetterOrDigit(c) || char.IsSurrogate(c))
+                result.Append(char.ToLowerInvariant(c));
+        return result.ToString();
+    }
+
+    internal static bool MatchesDollSearch(string normalizedQuery, string id, string originalName, string localizedName)
+    {
+        if (string.IsNullOrEmpty(normalizedQuery)) return true;
+        bool Matches(string value) => NormalizeDollSearch(value).Contains(normalizedQuery);
+        if (Matches(originalName) || Matches(id) ||
+            (localizedName != originalName && Matches(localizedName))) return true;
+        return (!string.IsNullOrEmpty(id) && terms.Value.TryGetValue("doll/" + id, out var englishName) && Matches(englishName))
+            || (!string.IsNullOrEmpty(originalName) && UI.TryGetValue(originalName, out var alias) && Matches(alias));
+    }
     public static string Clothing(string key, string original) =>
         Active && key != null && bindings.Value.TryGetValue(key, out var id) ? Term(id, Display(original)) : Display(original);
     public static string Finish(int id, string original)
@@ -154,4 +177,5 @@ internal static partial class ExiliumLanguage
         var result=String.Concat(parts).Replace("、",", ");
         return Regex.IsMatch(result, @"[\u3400-\u9fff]") ? fallback : result;
     }
+
 }

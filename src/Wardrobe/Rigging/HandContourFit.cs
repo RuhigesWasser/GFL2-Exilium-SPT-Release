@@ -95,7 +95,10 @@ namespace Gfl2.Destroyer
     {
         private readonly Vector3[] contourOffsets=new Vector3[144];
         private readonly Vector3[] contourBases=new Vector3[144];
-
+        // Test a rotation of the actual skinned samples about the base
+        // knuckle. Partially palm-weighted vertices travel a shorter arc.
+        // This keeps each phalanx and all child offsets rigid, even when a
+        // decorated thumb is longer than the palm used by the source clip.
         private struct ContourSample
         {
             internal CommanderView Model;

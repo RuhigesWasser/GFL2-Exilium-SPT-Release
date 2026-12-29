@@ -574,11 +574,11 @@ namespace Gfl2.MainMenu
                         new GradientAlphaKey(0.84f, 0.74f),
                         new GradientAlphaKey(0f, 1f)
                     });
-                Il2CppParticleCompat.ConfigureColorOverLifetime(ps, true, grad);
+                Il2CppParticleCompat.ConfigureColorOverLifetime(ps, grad, sc);
             }
             else
             {
-                Il2CppParticleCompat.ConfigureColorOverLifetime(ps, false);
+                Il2CppParticleCompat.ConfigureColorOverLifetime(ps, null, sc);
             }
 
             if (!isPersistentMesh && Mathf.Abs(spec.SizeEnd - 1f) > 0.05f)
@@ -836,6 +836,10 @@ namespace Gfl2.MainMenu
             }
         }
 
+        // A hidden stage keeps this camera alive. Its wardrobe buffers have a
+        // separate lifetime from the floor and glass textures below.
+        internal Camera IdleCamera => _isRendering ? null : _reflCam;
+
         internal void ReleaseHiddenTargets()
         {
             SetFloorPlanarState(0f, 0f);
@@ -846,8 +850,12 @@ namespace Gfl2.MainMenu
 
         private void ReleaseRT()
         {
+            _hasRendered = false;
             if (_rt != null)
             {
+                foreach (var entry in _floorMaterials)
+                    if (entry.Mat != null && entry.Mat.GetTexture(DissolveTexId) == _rt)
+                        entry.Mat.SetTexture(DissolveTexId, null);
                 _rt.Release();
                 Destroy(_rt);
                 _rt = null;
@@ -893,9 +901,9 @@ namespace Gfl2.MainMenu
         private void OnDestroy()
         {
             SetFloorPlanarState(0f, 0f);
-            _floorMaterials.Clear();
             ReleaseGlazing();
             ReleaseRT();
+            _floorMaterials.Clear();
             if (_reflCam != null)
             {
                 Destroy(_reflCam.gameObject);

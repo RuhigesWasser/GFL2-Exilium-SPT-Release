@@ -10,11 +10,13 @@ using EFT.NextObservedPlayer;
 using EFT.UI;
 using UnityEngine;
 using UnityEngine.LowLevel;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     public sealed partial class DestroyerAppearance : MonoBehaviour
     {
+
         private void SanitizeWeaponMotionVectorsUnder(Transform root)
         {
             if (root == null) return;
@@ -352,6 +354,7 @@ namespace Gfl2.Destroyer
                 EnsureFramePose(true);
                 BeginWeaponShifts();
                 PoseFirstPersonHands();
+                UpdateHeldShadow();
             }
             catch (Exception e)
             {
@@ -468,7 +471,11 @@ namespace Gfl2.Destroyer
             if (SignatureStage.IsStudioCamera(camera)) return;
             EndWorldCamera(camera);
             if (cameraDepth > 0) --cameraDepth;
-            if (cameraDepth == 0) lowerBody?.ForCamera(true);
+            if (cameraDepth == 0)
+            {
+                lowerBody?.ForCamera(true);
+                heldShadow?.ForCamera(true);
+            }
             // Weapon shifts stay active consistently across UpdateAllRenderers and all cameras in FinishFrameRendering
             // (main + optic + shadows) so Unity preserves native Object Motion Vectors on held weapons, and are
             // restored cleanly before next frame's simulation via Gfl2PreSimulationRestoreStage / EarlyWeaponShiftRestorer.
@@ -505,7 +512,6 @@ namespace Gfl2.Destroyer
             if (owner?.Body != null && !owner.WasDead)
             {
                 bool foundCorpse = owner.Body.GetComponentInParent<EFT.Interactive.Corpse>() != null;
-
                 if (foundCorpse)
                 {
                     owner.IsCorpse = true;
@@ -549,10 +555,13 @@ namespace Gfl2.Destroyer
             // Visibility belongs to each camera, never to the pre-skinning callback.
             bool mainHandCamera=EFT.CameraControl.CameraManager.Exist &&
                 ignored==EFT.CameraControl.CameraManager.Instance.Camera;
-            if (lastPreSkinningFrame!=Time.frameCount && mainHandCamera) PoseFirstPersonHands();
+            bool lateHands=mainHandCamera && lastPreSkinningFrame!=Time.frameCount;
+            if (lateHands) PoseFirstPersonHands();
             lowerBody?.ForCamera(mainHandCamera);
+            heldShadow?.ForCamera(mainHandCamera);
             BeginCommanderCamera(ignored);
             if (commanderView!=null && mainHandCamera) PoseFirstPersonHands(true);
+            if (lateHands || (commanderView!=null && mainHandCamera)) UpdateHeldShadow(ignored);
         }
 
         private void EnsureFramePose(bool force = false)
@@ -560,7 +569,6 @@ namespace Gfl2.Destroyer
             if (force || lastPose != Time.frameCount)
             {
                 lastPose = Time.frameCount;
-
                 if (hiddenSkinLods.Count > 0)
                 {
                     foreach (var sl in hiddenSkinLods)
@@ -571,45 +579,15 @@ namespace Gfl2.Destroyer
                 }
                 if (hiddenWear.Count > 0)
                 {
+                    // Only revisit weapon renderers each frame. Keep the general wear scan throttled.
+                    ReleaseExpiredWeaponMasks(null);
                     expiredWear.Clear();
-
-                    if (hiddenWeaponRenderers.Count > 0)
-                    {
-                        foreach (var wr in hiddenWeaponRenderers)
-                        {
-                            if (wr == null || !hiddenWear.TryGetValue(wr, out var wRec))
-                            {
-                                expiredWear.Add(wr);
-                                continue;
-                            }
-                            if (wRec.Body != null && bodies.TryGetValue(wRec.Body.GetInstanceID(), out var wOwn) && (wOwn.WasDead || wOwn.IsCorpse))
-                                continue;
-
-                            if (IsCurrentlyHeldWeaponRenderer(wRec.Body, wr))
-                            {
-                                wr.forceRenderingOff = wRec.SavedForceOff;
-                                expiredWear.Add(wr);
-                            }
-                        }
-                        if (expiredWear.Count > 0)
-                        {
-                            for (int i = 0; i < expiredWear.Count; i++)
-                            {
-                                var er = expiredWear[i];
-                                hiddenWeaponRenderers.Remove(er);
-                                if (er != null) hiddenWear.Remove(er);
-                            }
-                            expiredWear.Clear();
-                        }
-                    }
                     int curFrame = Time.frameCount;
                     if (lastHiddenWearScanFrame != curFrame && (hiddenWear.Count <= 64 || spawnGuardUntil.Count > 0 || (curFrame & 3) == 0))
                     {
                         lastHiddenWearScanFrame = curFrame;
-                        int wearVisits = 0, wearWrites = 0;
                         foreach (var hw in hiddenWear)
                         {
-                            wearVisits++;
                             if (hw.Key == null)
                             {
                                 expiredWear.Add(hw.Key);
@@ -618,10 +596,8 @@ namespace Gfl2.Destroyer
                             if (!hw.Key.forceRenderingOff)
                             {
                                 hw.Key.forceRenderingOff = true;
-                                wearWrites++;
                             }
                         }
-
                         if (expiredWear.Count > 0)
                         {
                             for (int i = 0; i < expiredWear.Count; i++)
@@ -633,7 +609,6 @@ namespace Gfl2.Destroyer
                         }
                     }
                 }
-
                 if (shiftedWeapons.Count > 0) EndWeaponShifts();
                 FlushImmediateBinds();
                 var gameWorld = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
@@ -663,6 +638,11 @@ namespace Gfl2.Destroyer
                 int crowd = lastVisibleAliveNpcs;
                 int visibleAliveCount = 0;
                 int enemySecondaryBudget = PerformanceProfile.EnemySecondaryBudget;
+                // All subjects are evaluated against the same camera snapshot.
+                float frameFovScale = hasOpticCam && cmOptic != null
+                    ? Mathf.Clamp(60f / Mathf.Max(4f, cmOptic.fieldOfView), 1f, 12f)
+                    : (hasRaidCam ? Mathf.Clamp(60f / Mathf.Max(4f, raidCam.fieldOfView), 1f, 12f) : 1f);
+                float frameFovSq = frameFovScale * frameFovScale;
 
                 foreach (var pair in originals)
                 {
@@ -709,13 +689,11 @@ namespace Gfl2.Destroyer
                             catch (Exception ge) { WarnOnce("gear-sync-own:" + bid, "Local gear mesh sync warning: " + ge.Message); }
                         }
                         SyncLocalFeetMeshForPov(player.PlayerBody, skipOwnSecondary && !dead);
-
                         ReleaseWorldDollPose(bid);
                         r.Pose(inspecting, false, !player.FirstPersonPointOfView || inspecting || externalThirdPerson, dead, skipOwnSecondary, false);
                         r.WorldBodyFrame = Time.frameCount;
                         if (!dead) PoseWorldDoll(bid,r);
                         PoseLowerBody(player, r, skipOwnSecondary && !dead);
-
                         int mLayer = bodyRenderers.TryGetValue(bid, out var mrList) && mrList.Count > 0 && mrList[0] != null
                             ? mrList[0].gameObject.layer
                             : player.PlayerBody.gameObject.layer;
@@ -734,7 +712,7 @@ namespace Gfl2.Destroyer
                         inView = distSqr <= 12.25f || GeometryUtility.TestPlanesAABB(poseFrustum, b) ||
                                  (hasOpticCam && GeometryUtility.TestPlanesAABB(opticPoseFrustum, b));
                     }
-
+                    // P0-2: Read cached friendliness updated in 0.65s Refresh() instead of calling Equipment?.Id.ToString() every frame
                     bool isFriendlyNpc = bOwner != null && bOwner.CachedIsFriendly;
                     bool activeView = worldDolls.TryGetValue(bid, out var view) && bOwner != null &&
                         view.Owner == bOwner && view.Rig == r && view.Character == bOwner.BoundCharacterId &&
@@ -784,7 +762,8 @@ namespace Gfl2.Destroyer
                                     }
                                 }
                             }
-                            else if (Time.unscaledTime - bOwner.DeadSince > 2.8f && ++bOwner.StationaryFrames >= 24)
+                            else if (bOwner.CorpseSettled ? bOwner.CorpseRenderersDirty :
+                                Time.unscaledTime - bOwner.DeadSince > 2.8f && ++bOwner.StationaryFrames >= 24)
                             {
                                 bOwner.CorpseSettled = true;
                                 if (bodyRenderers.TryGetValue(bid, out var corpseRList))
@@ -799,6 +778,7 @@ namespace Gfl2.Destroyer
                                         }
                                     }
                                 }
+                                bOwner.CorpseRenderersDirty = false;
                             }
                             if (bOwner.CorpseSettled) continue;
                         }
@@ -807,23 +787,19 @@ namespace Gfl2.Destroyer
                         continue;
                     }
                     visibleAliveCount++;
-                    float fovScalePose = hasOpticCam && cmOptic != null
-                        ? Mathf.Clamp(60f / Mathf.Max(4f, cmOptic.fieldOfView), 1f, 12f)
-                        : (hasRaidCam ? Mathf.Clamp(60f / Mathf.Max(4f, raidCam.fieldOfView), 1f, 12f) : 1f);
-                    float opticalDistSqrPose = distSqr / (fovScalePose * fovScalePose);
+                    float opticalDistSqrPose = distSqr / frameFovSq;
                     bool hasBodyRList = bodyRenderers.TryGetValue(bid, out var lodRList);
-                    if (Rendering.EftSceneBridge.EnemyCrowdLod && hasBodyRList)
+                    bool updateQuality = Rendering.EftSceneBridge.EnemyCrowdLod && hasBodyRList;
+                    SkinQuality targetQual = default;
+                    if (updateQuality)
                     {
+                        // P2-2: Escort Dolls > 22m optical distance also safely switch to Bone2 skinning (enemies > 14m);
+                        // Low/Balanced further downgrade far NPCs to Bone1 per PerformanceProfile.
                         float bone4Thresh = isFriendlyNpc ? 484f : 196f;
                         float bone2Max = isFriendlyNpc ? PerformanceProfile.Bone2MaxDistSqEscort : PerformanceProfile.Bone2MaxDistSqEnemy;
-                        var targetQual = opticalDistSqrPose <= bone4Thresh
+                        targetQual = opticalDistSqrPose <= bone4Thresh
                             ? SkinQuality.Bone4
                             : (bone2Max > 0f && opticalDistSqrPose > bone2Max ? SkinQuality.Bone1 : SkinQuality.Bone2);
-                        for (int ri = 0; ri < lodRList.Count; ri++)
-                        {
-                            var sr = lodRList[ri];
-                            if (sr != null && sr.quality != targetQual) sr.quality = targetQual;
-                        }
                     }
                     int interval = 1;
                     if (isFriendlyNpc)
@@ -856,6 +832,8 @@ namespace Gfl2.Destroyer
                         {
                             var sr = lodRList[ri];
                             if (sr == null) continue;
+                            // Apply both live settings before any distance-based pose skip.
+                            if (updateQuality && sr.quality != targetQual) sr.quality = targetQual;
                             if (Gfl2Bool.SkinnedMotionVectors(sr) != wantSkinnedMv) sr.skinnedMotionVectors = wantSkinnedMv;
                             if (sr.motionVectorGenerationMode != MotionVectorGenerationMode.Object)
                                 sr.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
@@ -885,12 +863,10 @@ namespace Gfl2.Destroyer
                         try { EnsureCommanderHeadGearPreCullSync(bOwner.Body, npcPack); }
                         catch (Exception ge) { WarnOnce("gear-sync-npc:" + bid, "NPC gear mesh sync warning: " + ge.Message); }
                     }
-
                     ReleaseWorldDollPose(bid);
                     r.Pose(false, false, fullDetail, false, skipSecondary, skipWeaponShift, halfRateSecondary, opticalDistSqrPose);
                     r.WorldBodyFrame = Time.frameCount;
                     PoseWorldDoll(bid,r);
-
                     if (isFriendlyNpc && bOwner?.Body != null)
                     {
                         bool npcVis = bodyRenderers.TryGetValue(bid, out var nrList) && nrList.Count > 0 && nrList[0] != null && !nrList[0].forceRenderingOff;
@@ -903,10 +879,7 @@ namespace Gfl2.Destroyer
                     }
                 }
                 lastVisibleAliveNpcs = visibleAliveCount;
-                float fovScaleFace = hasOpticCam && cmOptic != null
-                    ? Mathf.Clamp(60f / Mathf.Max(4f, cmOptic.fieldOfView), 1f, 12f)
-                    : (hasRaidCam ? Mathf.Clamp(60f / Mathf.Max(4f, raidCam.fieldOfView), 1f, 12f) : 1f);
-                float invFovFaceSq = 1f / (fovScaleFace * fovScaleFace);
+                float invFovFaceSq = 1f / frameFovSq;
                 foreach (var c in changed.Values)
                 {
                     if (c.Pack.Motion == null || c.FaceWeights == null || c.Renderer == null || !c.Pack.IsValidSlotMesh(c.Slot, c.Renderer.sharedMesh) || c.SourceRig == null || !c.SourceRig.Alive) continue;
@@ -1379,6 +1352,7 @@ namespace Gfl2.Destroyer
                 }
                 if (skinsMasked || cameraDepth != 0) edit.Dedicated.BeginCamera(); else edit.Dedicated.SyncVisibility();
                 changed.Add(key, edit); seen.Add(key); owner?.FastSeenKeys.Add(key);
+                if (owner != null && owner.CorpseSettled) owner.CorpseRenderersDirty = true;
                 return renderer;
             }
             catch
@@ -1464,6 +1438,7 @@ namespace Gfl2.Destroyer
                     if (skinsMasked || cameraDepth != 0) edit.Dedicated.BeginCamera(); else edit.Dedicated.SyncVisibility();
                 }
                 changed.Add(key, edit); seen.Add(key); owner?.FastSeenKeys.Add(key);
+                if (owner != null && owner.CorpseSettled) owner.CorpseRenderersDirty = true;
                 return renderer;
             }
             catch { RestoreChange(edit); throw; }
@@ -1471,6 +1446,7 @@ namespace Gfl2.Destroyer
 
         private void OnDestroy()
         {
+            RaidProfilePump.Dispose();
             RestoreVisibleDrivers();
             ClearWorldAppearances();
             EndWeaponShifts();
@@ -1495,6 +1471,8 @@ namespace Gfl2.Destroyer
             PreviewResources.Reset();
             AppearanceLifecycle.Reset();
             bodies.Clear(); pendingImmediateBodies.Clear(); spawnGuardUntil.Clear(); bodyRenderers.Clear(); bodyPlayers.Clear(); bodyVisibleFrame.Clear();
+            bodyObserved.Clear();
+            expiredBodyIds.Clear();
             foreach (var edit in changed.Values) RestoreChange(edit);
             changed.Clear();
             ReleaseLowerBody();

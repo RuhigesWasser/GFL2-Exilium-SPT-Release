@@ -9,6 +9,8 @@ namespace Gfl2.Destroyer
 {
     internal sealed partial class KawaiiPhysicsSolver
     {
+        // Indexed by the measured rig, never by a character, costume or camera.
+        // A shared profile must pass the contact check for the entire layout.
         private readonly struct SeamFit
         {
             internal readonly float Gap, Taper, From, To;

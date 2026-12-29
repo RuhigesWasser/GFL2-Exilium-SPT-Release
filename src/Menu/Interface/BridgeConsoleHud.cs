@@ -5,8 +5,11 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
+
 namespace Gfl2.MainMenu
 {
+    // Layout inside an authored plate in its design units. The parent keeps
+    // the original anchors, so the text, hit test and aperture move together.
     internal sealed class PlateSpace : MonoBehaviour
     {
         public PlateSpace(IntPtr ptr) : base(ptr) { }
@@ -141,8 +144,7 @@ namespace Gfl2.MainMenu
         }
     }
 
-    // Part of the fourth inscription links directly to the native market.
-    // Both hit tests take place in the same unprojected space as the lettering.
+    // Projected captions use the same design coordinates for lettering and picking.
     internal sealed class MarketLegend : MonoBehaviour,ICanvasRaycastFilter,IPointerEnterHandler,
         IPointerExitHandler,IPointerDownHandler,IPointerUpHandler
     {
@@ -153,16 +155,17 @@ namespace Gfl2.MainMenu
         internal Color Cold;
         public bool IsRaycastLocationValid(Vector2 p,Camera ui)
         {
-            if(!Surface)return false;
+            if(!Surface||!Owner||!Text)return false;
             var sheet=Surface.Sheet;
             var link=GetComponent<RectTransform>();
+            if(!link)return false;
             if(sheet==null||!sheet.Ready)return RectTransformUtility.RectangleContainsScreenPoint(link,p,ui);
             if(!sheet.Intersect(p,out var q))return false;
             return new Rect(link.anchoredPosition.x,-link.anchoredPosition.y,link.rect.width,link.rect.height).Contains(q);
         }
-        public void OnPointerEnter(PointerEventData e){if(Owner && Owner.IsInteractable())Text.color=new Color(1,.81f,.48f);}
+        public void OnPointerEnter(PointerEventData e){if(Text && Owner && Owner.IsInteractable())Text.color=new Color(1,.81f,.48f);}
         public void OnPointerExit(PointerEventData e){if(Text)Text.color=Cold;}
-        public void OnPointerDown(PointerEventData e){if(Owner && Owner.IsInteractable())Surface.OnPointerDown(e);}
+        public void OnPointerDown(PointerEventData e){if(Surface && Owner && Owner.IsInteractable())Surface.OnPointerDown(e);}
         public void OnPointerUp(PointerEventData e){if(Surface)Surface.OnPointerUp(e);}
         private void OnDisable(){if(Text)Text.color=Cold;}
     }
@@ -193,7 +196,7 @@ namespace Gfl2.MainMenu
             float size,Color color,TextAlignmentOptions anchor=TextAlignmentOptions.MidlineLeft,bool bold=false){
             var t=CreateModernTmp(name,p,text,size,anchor);
             Box(t.rectTransform,x,y,w,h);
-            t.color=color;t.fontStyle=bold?FontStyles.Bold:FontStyles.Normal;
+            t.color=color;t.fontStyle=ExiliumTypography.Style(t.font,bold);
             t.enableWordWrapping=false;t.enableAutoSizing=true;
             t.fontSizeMax=size;t.fontSizeMin=Mathf.Max(9.5f,size*.73f);
             t.overflowMode=TextOverflowModes.Ellipsis;
@@ -255,7 +258,8 @@ namespace Gfl2.MainMenu
             }
         }
         private void BuildIdentity(Transform parent){
-
+            // A partial asset update can leave an older UI folder beside
+            // this DLL. In that case keep the previous, complete layout.
             if(!Master("nbe_plate")||!Master("nbe_mark")){
                 BuildClassicIdentity(parent);
                 return;
@@ -320,7 +324,7 @@ namespace Gfl2.MainMenu
             if(!_adjutantBtnTmp || !_stage)return;
             var id=_stage.CurrentPortraitId;
             var label=_stage.ActiveAdjutantDisplayName;
-            _adjutantBtnTmp.text=string.IsNullOrWhiteSpace(label)?ExiliumLanguage.Choice("更换看板","Change Doll"):ExiliumLanguage.Display(label);
+            _adjutantBtnTmp.text=string.IsNullOrWhiteSpace(label)?ExiliumLanguage.Choice("更换看板","Change Doll"):ExiliumTypography.Display(label);
             if(!_operatorBust || (_operatorChoice==id && _operatorBust.texture))return;
             _operatorChoice=id;
             int cut=string.IsNullOrEmpty(id)?-1:id.LastIndexOf('.');
@@ -369,7 +373,7 @@ namespace Gfl2.MainMenu
         {
             string[] keys={"Stash","Wardrobe","Hideout","Traders"};
             string[] titles={"角色仓库","整备室","艾莫号基地","联络商网"};
-            string[] subtitles={"装备　任务　技能","护航编队",ExiliumLanguage.Choice("藏身处　原版入口","Hideout   EFT Menu"),"跳蚤市场"};
+            string[] subtitles={null,"护航编队",ExiliumLanguage.Choice("藏身处　原版入口","Hideout   EFT Menu"),"跳蚤市场"};
             Action[] actions={ ()=>TriggerMenuType(EMenuType.Player), OpenElmoWardrobeDirectly,
                 ShowPort, ()=>TriggerMenuType(EMenuType.Trade) };
             float[] x={115,140,164,189}, y={270,390,510,629};
@@ -388,16 +392,22 @@ namespace Gfl2.MainMenu
                 ExiliumLanguage.MenuFace(title,true);
                 title.characterSpacing=ExiliumLanguage.Active?.35f:2.1f;
                 var labelColor=new Color(.768f,.916f,.939f);
-                var sub=Ink(space,"Description",subtitles[i],144,58,i==3?80:247,29,17.4f,labelColor);
-                ExiliumLanguage.MenuFace(sub);
-                if(i==1)_slotReadout=sub;
-                TextMeshProUGUI merchant=null;
-                if(i==3)merchant=Ink(space,"Visit","商人拜访",232,58,118,29,17.4f,labelColor);
-                if(merchant)ExiliumLanguage.MenuFace(merchant);
                 var fx=go.AddComponent<OpticalButton>();
                 fx.Init(button,hot,icon,fin);_sensors[i]=fx;
-                LayFilm(fx,plate,hot,icon,fin,title,sub,merchant);
-                if(i==3)MarketShortcut(space,fx,sub);
+                if(i==0){
+                    LayFilm(fx,plate,hot,icon,fin,title);
+                    StashShortcuts(space,fx,labelColor);
+                }else
+                {
+                    var sub=Ink(space,"Description",subtitles[i],144,58,i==3?80:247,29,17.4f,labelColor);
+                    ExiliumLanguage.MenuFace(sub);
+                    if(i==1)_slotReadout=sub;
+                    TextMeshProUGUI merchant=null;
+                    if(i==3)merchant=Ink(space,"Visit","商人拜访",232,58,118,29,17.4f,labelColor);
+                    if(merchant)ExiliumLanguage.MenuFace(merchant);
+                    LayFilm(fx,plate,hot,icon,fin,title,sub,merchant);
+                    if(i==3)CaptionShortcut(space,fx,sub,"Merchant_Flea",136,86,()=>TriggerMenuType(EMenuType.RagFair));
+                }
                 _projectedPlates[i]=RegisterHoverSlide(go.GetComponent<RectTransform>(),Vector2.zero,plate,
                     plate.sprite,plate.sprite,fin,blur,uv);
             }
@@ -410,13 +420,30 @@ namespace Gfl2.MainMenu
             BuildProjectionSurface(parent.parent);
         }
 
-        private void MarketShortcut(Transform space,OpticalButton receiver,TextMeshProUGUI caption)
+        private void StashShortcuts(Transform space,OpticalButton receiver,Color color)
         {
-            var holder=CreatePanel("Merchant_Flea",space,Color.clear);
+            var film=_emission[_emission.Count-1];
+            void Add(int index,string id,string text,EInventoryTab tab){
+                const float width=54f;
+                float x=134f+index*width;
+                var caption=Ink(space,id+"_Label",text,x,58,width,29,17.4f,color,TextAlignmentOptions.Midline);
+                ExiliumLanguage.MenuFace(caption);
+                film.Add(caption,4);
+                CaptionShortcut(space,receiver,caption,id,x,width,
+                    ()=>BridgeNavigation.Open(_menuScreen,EMenuType.Player,stashTab:tab));
+            }
+            Add(0,"Stash_Gear",ExiliumLanguage.Choice("装备","Gear"),EInventoryTab.Gear);
+            Add(1,"Stash_Tasks",ExiliumLanguage.Choice("任务","Tasks"),EInventoryTab.Quests);
+            Add(2,"Stash_Skills",ExiliumLanguage.Choice("技能","Skills"),EInventoryTab.Skills);
+        }
+        private void CaptionShortcut(Transform space,OpticalButton receiver,TextMeshProUGUI caption,
+            string id,float x,float width,Action action)
+        {
+            var holder=CreatePanel(id,space,Color.clear);
             var hit=holder.GetComponent<Image>();
-            Box(hit.rectTransform,136,56,86,35);
+            Box(hit.rectTransform,x,56,width,35);
             hit.raycastPadding=Vector4.one*(-180f);
-            var key=ActionButton(holder,hit,()=>TriggerMenuType(EMenuType.RagFair));
+            var key=ActionButton(holder,hit,action);
             var link=holder.AddComponent<MarketLegend>();
             link.Surface=receiver;link.Owner=key;link.Text=caption;link.Cold=caption.color;
         }
@@ -445,5 +472,6 @@ namespace Gfl2.MainMenu
             }
             RegisterHoverSlide(go.GetComponent<RectTransform>(),Vector2.zero,art,art.sprite,art.sprite,null,blur,uv);
         }
+
     }
 }

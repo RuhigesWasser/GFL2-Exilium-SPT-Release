@@ -34,6 +34,7 @@ namespace Gfl2.Destroyer
             {
                 perfStatusStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     wordWrap = true,
                     fontSize = 11,
                     richText = false
@@ -75,6 +76,7 @@ namespace Gfl2.Destroyer
                 Logger.LogInfo("[PerfGuard] AdaptiveMemoryGuard -> " + adaptiveGuardModeConfig.Value);
             };
 
+            // Internal schema/migration versions (hidden from standard F12 list)
             customSchemaVersionConfig = Config.BindLocalized("Performance", "CustomSchemaVersion", 0, new ConfigDescription(
                 "内部 Custom 显式快照版本号（请勿手动修改）。",
                 null,
@@ -163,11 +165,13 @@ namespace Gfl2.Destroyer
                 "[仅 Custom 生效][即时生效] 远距敌人降级为 Bone1 蒙皮的光学等效距离（米，0=不降级）。",
                 new AcceptableValueRange<float>(0f, 100f), MakeCustomAttr(41, true)));
 
+            // Legacy entry retained to avoid BepInEx orphaned-entry warning; never overrides runtime tiers after migration.
             teammateTex1024Config = Config.BindLocalized("Performance", "TeammateTexture1024", false, new ConfigDescription(
                 "[已弃用/仅用于一次性迁移] 旧版 8GB 省显存上限。升级时若原为 Auto+开启，已一次性迁移为 Custom（自机/护航 1024）；此后切回 Auto/High/Ultra 不再被此项暗中封顶。",
                 null,
                 new ConfigurationManagerAttributes { Order = 10, ReadOnly = true, IsAdvanced = true, HideDefaultButton = true }));
 
+            // Attempt early DXGI adapter probe so Auto migration and boot snapshot see real dedicated VRAM / UMA.
             NativeMemoryProbe.EnsureInitializedOnMainThread(false);
             lastSettledHadDxgi = NativeMemoryProbe.HasAdapterDesc;
 

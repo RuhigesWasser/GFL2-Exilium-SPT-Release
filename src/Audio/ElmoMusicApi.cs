@@ -52,6 +52,9 @@ namespace Gfl2.ElmoAudio
             var albums=Owner.Library.AlbumsFor(area);
             return area==Bridge?Owner.Tarkov.WithMenuDisc(albums):albums;
         }
+        // Borrowed sprite. The audio plugin owns its lifetime, including across menu rebuilds.
+        public static UnityEngine.Sprite GetAlbumArt(string key)
+            => Ready && key == TarkovDisc.Key ? Owner.Tarkov?.Art() : null;
         public static string GetCatalogJson(string area)=>JsonSerializer.Serialize(GetAlbums(area), JsonOpts);
         public static PlaybackState GetState(string area)=>Ready && Valid(area)?Owner.Snapshot(area):null;
         public static string GetStateJson(string area)=>JsonSerializer.Serialize(GetState(area), JsonOpts);
@@ -75,6 +78,7 @@ namespace Gfl2.ElmoAudio
         internal static void Detach(){Owner=null;Changed=null;}
     }
 
+#pragma warning disable 0649
     internal sealed class Position {public int SourceId,Order,Slot,UnlockType,UnlockId;}
     internal sealed class Song {public int AudioId,CdId;public string Title;public Position Bridge,Lounge;}
     internal sealed class Asset
@@ -158,4 +162,5 @@ namespace Gfl2.ElmoAudio
             }).ToArray();
         }
     }
+#pragma warning restore 0649
 }

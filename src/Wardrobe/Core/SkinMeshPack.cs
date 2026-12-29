@@ -8,6 +8,13 @@ using System.Threading.Tasks;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Reads deduplicated Deflate-compressed per-skin geometry archives (`skin.meshpack`):
+    /// - `DSTMPK02`: 100% bit-exact FP32 vertices (used for Male Commander & legacy packs).
+    /// - `DSTMPK03`: 100% bit-exact FP32 Position + BoneIndices with columnar FP16/UInt16 attributes,
+    ///   reconstructing standard `DSTPMC04`/`DSTPMC05` streams in memory for zero-regression compatibility
+    ///   with facial blendshapes (`face-motion.bin`) and gear fitting (`gear-fit.bin`).
+    /// </summary>
     internal sealed class SkinMeshPack
     {
         public const string FileName = "skin.meshpack";
@@ -324,7 +331,8 @@ namespace Gfl2.Destroyer
                             inFlightLoads.Remove(fullPackPath);
                         if (myEpoch == cacheEpoch && result != null)
                             StoreCacheEntryLocked(fullPackPath, result);
-
+                        // PruneCache discarded the old queue, not the workers. Their slots
+                        // can now be used by requests submitted after the reset.
                         PumpPrefetchQueueLocked();
                     }
                 }

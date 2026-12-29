@@ -28,7 +28,7 @@ namespace Gfl2.MainMenu
         private bool IsLegacyTableEffect(BridgeVfxSpec s)
         {
             if (_tableLayers == null || s == null || string.IsNullOrEmpty(s.Name)) return false;
-
+            // The old command-room file also has a particle named "Particle System" at the window.
             if (Mathf.Abs(s.Pos.x + 14.37f) > 0.65f || Mathf.Abs(s.Pos.z) > 0.55f
                 || Mathf.Abs(s.Pos.y + 0.14f) > 0.55f) return false;
             switch (s.Name.Trim().ToLowerInvariant())
@@ -207,7 +207,8 @@ namespace Gfl2.MainMenu
         {
             var a=_tableLayers;
             float phase=t+284.070282f;
-
+            // Original 15-second pan, reveal and intensity curves drive the new
+            // relief. Neither of the old perpendicular scan planes is spawned.
             float pan=Mathf.Repeat(t / 3f + 3.95828f,5f);
             float age=pan*.2f;
             float cutoff=Mathf.Clamp01(Mathf.Max(1f-age/.0839f,(age-.853f)/.097f));

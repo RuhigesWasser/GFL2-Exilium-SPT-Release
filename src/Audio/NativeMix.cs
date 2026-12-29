@@ -27,11 +27,12 @@ namespace Gfl2.ElmoAudio
         bool ownsMenu;
         AudioMixer lastMaster;
         AudioMixerGroup ambient;
-        sealed class Route {internal AudioSource Source;internal AudioMixerGroup Group;internal bool Spatial,Music;}
+        sealed class Route {internal AudioSource Source;internal AudioMixerGroup Group;internal bool Spatial,Music,Held;}
         readonly Dictionary<IntPtr,Route> linked=new Dictionary<IntPtr,Route>();
         readonly List<IntPtr> gone=new List<IntPtr>();
         float nextPrune;
         bool restoreOnResolve;
+        internal bool HasRoutes=>linked.Count>0;
         readonly Dictionary<int,AudioClip> cues=new Dictionary<int,AudioClip>();
         readonly Dictionary<int,float> gain=new Dictionary<int,float>();
         readonly AudioSource[] fx=new AudioSource[4];
@@ -42,9 +43,10 @@ namespace Gfl2.ElmoAudio
         internal AudioMixerGroup Music,UI;
         internal AudioMixerGroup MenuAmbient;
         internal bool MenuAmbientZero=true;
-        internal float MusicScale=>owner?.MusicLoudnessScale!=null?Mathf.Clamp(owner.MusicLoudnessScale.Value,0.5f,6.0f):4.5f;
-        internal float BedScale=>owner?.CabinAmbienceScale!=null?Mathf.Clamp(owner.CabinAmbienceScale.Value,0.5f,5.0f):2.0f;
+        internal float MusicScale=>owner?.MusicLoudnessScale!=null?Mathf.Clamp(owner.MusicLoudnessScale.Value,0f,6.0f):4.5f;
+        internal float BedScale=>owner?.CabinAmbienceScale!=null?Mathf.Clamp(owner.CabinAmbienceScale.Value,0f,5.0f):2.0f;
         bool loggedMix,loggedNativeReady;
+        float nextAmbientRetry;
         internal bool MusicZero=true,InterfaceZero=true,Results;
         bool hideoutZero;
         internal bool Valid=>Music && lastGui;
@@ -89,39 +91,32 @@ namespace Gfl2.ElmoAudio
             var gui=Singleton<GUISounds>.Instantiated?Singleton<GUISounds>.Instance:null;
             var master=SoundSettingsController.MasterMixer;
             var settings=Singleton<SettingsManager>.Instantiated?Singleton<SettingsManager>.Instance?.Sound?.Settings:null;
-            MusicZero=settings==null||settings.OverallVolume.Value==0||settings.MusicVolume.Value==0;
+            bool wasMusicZero=MusicZero,wasUiZero=InterfaceZero,wasHideoutZero=hideoutZero;
+            MusicZero=settings==null||settings.OverallVolume.Value<=0||settings.MusicVolume.Value<=0;
+            MusicZero|=MusicScale<=0f;
             InterfaceZero=settings==null||settings.OverallVolume.Value==0||settings.InterfaceVolume.Value==0;
             MenuAmbientZero=settings==null||settings.OverallVolume.Value==0||settings.MenuAmbientVolume.Value==0;
             hideoutZero=settings==null||settings.OverallVolume.Value==0||settings.HideoutVolume.Value==0;
+            restoreOnResolve|=wasMusicZero!=MusicZero||wasUiZero!=InterfaceZero||wasHideoutZero!=hideoutZero;
             Results=settings!=null&&settings.MusicOnRaidEnd.Value;
             bool change=false;
-            if(gui!=lastGui||master!=lastMaster||!Valid||!UI){
+            if(gui!=lastGui||master!=lastMaster||!Valid||!UI||(!MenuAmbient&&Time.unscaledTime>=nextAmbientRetry)){
                 var prev=native;
                 var prevMusic=Music;var prevUi=UI;
                 var prevMenuAmb=MenuAmbient;
-                if(lastMaster!=master){ReleaseExisting();ambient=null;}
+                if(lastMaster!=master){restoreOnResolve=true;ambient=null;}
                 native=gui?gui._backgroundMusicAudioSource:null;
                 Music=gui?gui.MusicMixerGroup:null;
-                if(!Music && native)Music=native.outputAudioMixerGroup;
-                if(!Music && master)foreach(var g in master.FindMatchingGroups("Music"))
-                    if(g&&g.name=="Music"){Music=g;break;}
-                if(!Music||Music.audioMixer!=master)Music=null;
+                if(!Matches(Music,master,"Music")&&native)Music=native.outputAudioMixerGroup;
+                if(!Matches(Music,master,"Music"))Music=FindGroup(master,"Music");
 
                 UI=gui?gui.UIMixerGroup:null;
-                if(!UI && gui)UI=gui.GetCommonSoundsMixerGroup();
-                if(!UI||UI.name!="UI"||UI.audioMixer!=master){
-                    UI=null;
-                    if(master)foreach(var g in master.FindMatchingGroups("UI"))
-                        if(g&&g.name=="UI"){UI=g;break;}
-                }
+                if(!Matches(UI,master,"UI")&&gui)UI=gui.GetCommonSoundsMixerGroup();
+                if(!Matches(UI,master,"UI"))UI=FindGroup(master,"UI");
 
                 MenuAmbient=gui?gui._menuAmbientMixerGroup:null;
-                if((!MenuAmbient||MenuAmbient.audioMixer!=master)&&master){
-                    MenuAmbient=null;
-                    foreach(var g in master.FindMatchingGroups("MenuAmbient"))
-                        if(g&&g.name=="MenuAmbient"){MenuAmbient=g;break;}
-                }
-                if(!MenuAmbient||MenuAmbient.audioMixer!=master)MenuAmbient=null;
+                if(!Matches(MenuAmbient,master,"MenuAmbient"))MenuAmbient=FindGroup(master,"MenuAmbient");
+                if(!MenuAmbient)nextAmbientRetry=Time.unscaledTime+.25f;
                 if(prev!=native||prevMusic!=Music){
                     // The boot prefix can already own this very source before
                     // the first LateUpdate resolves the mixer.
@@ -130,7 +125,7 @@ namespace Gfl2.ElmoAudio
                 }
                 if(prevUi!=UI||prevMenuAmb!=MenuAmbient){
                     Silence();
-                    if(cabin)cabin.outputAudioMixerGroup=MenuAmbient?MenuAmbient:UI;
+                    if(cabin&&MenuAmbient)cabin.outputAudioMixerGroup=MenuAmbient;
                     foreach(var s in fx)if(s)s.outputAudioMixerGroup=UI;
                     if(hoverFx)hoverFx.outputAudioMixerGroup=UI;
                 }
@@ -140,6 +135,7 @@ namespace Gfl2.ElmoAudio
                     try{if(master){master.GetFloat("MusicVolume",out mDb);master.GetFloat("UIVolume",out uDb);master.GetFloat("MenuAmbientVolume",out aDb);}}catch{}
                     owner.LoggerNote($"Mix resolved: music={Music.name} ui={UI.name} menuAmb={(MenuAmbient?MenuAmbient.name:"none")} musicScale={MusicScale:F2} bedScale={BedScale:F2} nativeVol={(native?native.volume:-1f):F2} dB=({mDb:F1}/{uDb:F1}/{aDb:F1})");
                 }
+                restoreOnResolve|=prevMusic!=Music||prevUi!=UI;
                 lastGui=gui;lastMaster=master;
             }
             // GUISounds.Init() populates _backgroundMusicAudioSource asynchronously after Awake.
@@ -162,13 +158,18 @@ namespace Gfl2.ElmoAudio
                 foreach(var pair in linked){
                     var src=pair.Value.Source;var r=pair.Value;
                     if(!src){gone.Add(pair.Key);continue;}
-                    if(!src.outputAudioMixerGroup&&lastMaster)Bind(src,r);
+                    var current=src.outputAudioMixerGroup;
+                    if(current&&current!=r.Group){
+                        // The owning module explicitly moved this source. Leave it alone.
+                        HoldRoute(src,r,false);gone.Add(pair.Key);continue;
+                    }
+                    Bind(src,r);
                 }
                 foreach(var src in gone)linked.Remove(src);
                 gone.Clear();
             }
             bool muted=InterfaceZero||!UI;
-            bool bedMuted=MenuAmbient?(MenuAmbientZero||!MenuAmbient):muted;
+            bool bedMuted=BedScale<=0f||!MenuAmbient||MenuAmbientZero;
             if(cabin&&cabin.mute!=bedMuted)cabin.mute=bedMuted;
             for(int i=0;i<fx.Length;i++)if(fx[i]&&fx[i].mute!=muted)fx[i].mute=muted;
             if(hoverFx&&hoverFx.mute!=muted)hoverFx.mute=muted;
@@ -177,7 +178,7 @@ namespace Gfl2.ElmoAudio
         internal bool SilentGroup(AudioSource src)
         {
             var group=src.outputAudioMixerGroup;
-            return group&&((InterfaceZero&&group==UI)||(hideoutZero&&group==ambient&&group.name=="Hideout"));
+            return group&&((InterfaceZero&&group==UI)||(hideoutZero&&Matches(group,lastMaster,"Hideout")));
         }
         // Only attach otherwise ungrouped emitters created by the existing
         // lounge/arcade. Keep their clips, attenuation, timing and volume intact.
@@ -186,32 +187,47 @@ namespace Gfl2.ElmoAudio
             if(!source||source.outputAudioMixerGroup)return;
             if(!linked.TryGetValue(source.Pointer,out var route))linked.Add(source.Pointer,route=new Route{Source=source});
             route.Music=music;route.Spatial=spatial;
-            if(lastMaster)Bind(source,route);
-            else restoreOnResolve=true;
+            Bind(source,route);
+        }
+        static bool Matches(AudioMixerGroup group,AudioMixer master,string name)
+            =>master&&group&&group.audioMixer==master&&group.name==name;
+        static AudioMixerGroup FindGroup(AudioMixer master,string name)
+        {
+            if(!master)return null;
+            var matches=master.FindMatchingGroups(name);
+            if(matches!=null)foreach(var group in matches)
+                if(Matches(group,master,name))return group;
+            return null;
+        }
+        static void HoldRoute(AudioSource source,Route route,bool hold)
+        {
+            if(hold){
+                if(!source.mute){source.mute=true;route.Held=true;}
+            }else if(route.Held){
+                source.mute=false;route.Held=false;
+            }
         }
         void Bind(AudioSource source,Route route)
         {
-            if(route.Spatial&&!ambient){
-                foreach(var g in lastMaster.FindMatchingGroups("Hideout"))
-                    if(g&&g.name=="Hideout"){ambient=g;break;}
-                if(!ambient)foreach(var g in lastMaster.FindMatchingGroups("Master"))
-                    if(g&&g.name=="Master"){ambient=g;break;}
+            // These two 5.0 pools still create ungrouped sources. Keep a valid
+            // group while EFT replaces the mixer, never route a live clip to null.
+            if(route.Spatial&&!ambient)ambient=FindGroup(lastMaster,"Hideout");
+            var group=route.Music?Music:route.Spatial?ambient:UI;
+            if(!group||!lastMaster||group.audioMixer!=lastMaster){
+                HoldRoute(source,route,true);
+                nextPrune=Mathf.Min(nextPrune,Time.unscaledTime+.1f);
+                return;
             }
-            var group=route.Music?Music:route.Spatial&&ambient?ambient:UI;
-            if(!group)return;
-            source.outputAudioMixerGroup=group;
+            if(source.outputAudioMixerGroup!=group)source.outputAudioMixerGroup=group;
             route.Group=group;
-        }
-        internal void ReleaseExisting()
-        {
-            foreach(var kv in linked)if(kv.Value.Source&&kv.Value.Source.outputAudioMixerGroup==kv.Value.Group)
-                kv.Value.Source.outputAudioMixerGroup=null;
-            restoreOnResolve=true;
+            bool pending=source.outputAudioMixerGroup!=group;
+            if(pending)nextPrune=Mathf.Min(nextPrune,Time.unscaledTime+.1f);
+            HoldRoute(source,route,pending||(route.Music?MusicZero:route.Spatial?hideoutZero:InterfaceZero));
         }
         internal void DeviceReset(bool keepClaim=false)
         {
             if(!keepClaim)Release();
-            ReleaseExisting();Silence();ambient=null;
+            restoreOnResolve=true;Silence();ambient=null;
             if(cabin)Object.Destroy(cabin);
             cabin=null;
             for(int i=0;i<fx.Length;i++){if(fx[i])Object.Destroy(fx[i]);fx[i]=null;}
@@ -278,9 +294,10 @@ namespace Gfl2.ElmoAudio
             const int id=90022;
             if(!on&&(!cabin||!cabin.isPlaying))return;
             if(on&&!cut)EnsureCues();
-            var bedGroup=MenuAmbient?MenuAmbient:UI;
-            bool bedZero=MenuAmbient?MenuAmbientZero:InterfaceZero;
-            if(!bedGroup||!cues.TryGetValue(id,out var clip)||cut){
+            // Never let a device reset put the cabin onto the 5.0 UI slider.
+            var bedGroup=MenuAmbient;
+            bool bedZero=MenuAmbientZero;
+            if(!bedGroup||!cues.TryGetValue(id,out var clip)||cut||BedScale<=0f){
                 if(cabin){cabin.Stop();cabin.volume=0;}
                 return;
             }
@@ -294,7 +311,7 @@ namespace Gfl2.ElmoAudio
             // Half the music reduction in dB, only for our own 90022 bed.
             float baseGain=Mathf.Clamp01(gain[id]*BedScale);
             float wanted=on?baseGain*(dim ? .5f:1f)*Mathf.Sqrt(owner.Speech.Gain):0;
-            float step=baseGain*Time.unscaledDeltaTime/(on ? .62f:.22f);
+            float step=Mathf.Max(gain[id],baseGain)*Time.unscaledDeltaTime/(on ? .62f:.22f);
             cabin.volume=Mathf.MoveTowards(cabin.volume,wanted,step);
             if(!on&&cabin.volume==0)cabin.Stop();
         }
@@ -332,6 +349,10 @@ namespace Gfl2.ElmoAudio
         }
         public void Dispose()
         {
+            foreach(var pair in linked){
+                var source=pair.Value.Source;
+                if(source&&source.outputAudioMixerGroup)HoldRoute(source,pair.Value,false);
+            }
             DeviceReset();linked.Clear();
         }
     }

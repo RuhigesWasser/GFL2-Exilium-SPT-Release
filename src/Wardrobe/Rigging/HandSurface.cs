@@ -88,7 +88,9 @@ namespace Gfl2.Destroyer
             }
             return canopy;
         }
-
+        // The old view was fitted to the host's stretched arms. Give the
+        // shorter source fingers room in the idle view. A constant shift in
+        // view-rig space keeps the original sway; the lens path is unchanged.
         private void FrameOriginalHands(Camera camera)
         {
             if(!camera || !Root || !anchor || Type<1 || Type>6 || lensMix>=.9999f)return;
@@ -247,6 +249,31 @@ namespace Gfl2.Destroyer
         private readonly List<LODGroup> levels=new List<LODGroup>(32);
         private readonly HashSet<Renderer> lowerDetail=new HashSet<Renderer>();
         private int detailKey;
+        // Classify once per topology change. An enabled bolt can have the
+        // dimensions of a fore-end and may even use a sibling gun's LOD.
+        // It can never carry a hand. Nested rails have their own slots.
+        private readonly HashSet<MeshRenderer> foreEnds=new HashSet<MeshRenderer>();
+        private readonly HashSet<MeshRenderer> movingParts=new HashSet<MeshRenderer>();
+        private readonly HashSet<MeshRenderer> gasTubes=new HashSet<MeshRenderer>();
+        private void RegisterContactRole(MeshRenderer mesh,Transform root)
+        {
+            for(var node=mesh.transform;node && node!=root;node=node.parent)
+            {
+                var name=node.name;
+                if(name=="weapon_bolt" || name.StartsWith("weapon_bolt_",StringComparison.Ordinal) ||
+                   name=="weapon_slide" || name=="weapon_charging_handle" || name=="weapon_charge_handle")
+                {
+                    movingParts.Add(mesh);
+                    return;
+                }
+                if(!name.StartsWith("mod_",StringComparison.Ordinal))continue;
+                if(name=="mod_handguard" || name.StartsWith("mod_handguard_",StringComparison.Ordinal))
+                    foreEnds.Add(mesh);
+                else if(name=="mod_gas_block" || name.StartsWith("mod_gas_block_",StringComparison.Ordinal))
+                    gasTubes.Add(mesh);
+                return;
+            }
+        }
         internal static void FindDistantSurfaces(Transform root,List<LODGroup> levels,HashSet<Renderer> lower,IList<MeshRenderer> all=null)
         {
             lower.Clear();
@@ -364,6 +391,45 @@ namespace Gfl2.Destroyer
             catch{drawGeometry=null;}
         }
 
+        // Some wooden fore-ends and their vertical handle are a single
+        // mesh with no separate grip slot. A full-mesh bounding box would
+        // put the fingers on the upper cover. Locate the lower column
+        // from the animated hand, then let the measured cuts refine it.
+        private bool IntegratedForegrip(Matrix4x4 toRig,Vector3 hand,out int found,out Vector3 at,out Vector3 extent)
+        {
+            found=-1;at=extent=default;
+            if(foreEnds.Count==0)return false;
+            var spread=toRig.MultiplyVector(driver[11].position-driver[20].position);
+            if(spread.z<.042f || spread.z<Mathf.Abs(spread.y)*1.45f)return false;
+            var middle=toRig.MultiplyPoint3x4((driver[14].position+driver[17].position)*.5f);
+            var curl=toRig.MultiplyPoint3x4((driver[15].position+driver[18].position)*.5f);
+            if(curl.x-middle.x<.018f || Mathf.Abs(curl.x)>.035f)return false;
+            float best=float.MaxValue;
+            for(int k=0;k<surfaces.Count;k++)
+            {
+                var v=surfaces[k];
+                if(!v || !foreEnds.Contains(v) || !v.enabled || !v.gameObject.activeInHierarchy ||
+                    !v.transform.IsChildOf(referenceFrame))continue;
+                var m=toRig*v.transform.localToWorldMatrix;
+                var b=v.localBounds;
+                var c=m.MultiplyPoint3x4(b.center);
+                var e=b.extents;
+                float Ext(int i)=>Mathf.Abs(m[i,0])*e.x+Mathf.Abs(m[i,1])*e.y+Mathf.Abs(m[i,2])*e.z;
+                float half=Ext(2),width=Ext(0),length=Ext(1);
+                if(half<=.055f || width<.01f || width>.035f || length<.032f ||
+                   Mathf.Abs(c.x)>.018f || Mathf.Abs(c.y-hand.y)>length+.01f ||
+                   middle.z>c.z || middle.z-(c.z-half)<.020f || middle.z>-.04f)continue;
+                float radius=Mathf.Clamp(width*.80f,.011f,.021f);
+                float seat=Mathf.Clamp(curl.y+radius*2f,c.y-length+radius,c.y+length-radius);
+                float error=Mathf.Abs(seat-c.y)+Mathf.Abs(c.x);
+                if(error>=best)continue;
+                best=error;found=k;
+                at=new Vector3(c.x,middle.z,-seat);
+                extent=new Vector3(width,half,radius);
+            }
+            return found>=0;
+        }
+
         private bool ReferenceContact(bool left,bool pair,out HandSurface result,bool capture=false,bool drawing=false,bool arriving=false,bool supportApproach=false)
         {
             result=default;
@@ -408,10 +474,17 @@ namespace Gfl2.Destroyer
             }
             float score=float.MaxValue;
             int best=-1;
+            // A normal cradle belongs to the installed guard at the palm,
+            // not to whichever long part happens to be closest to the thumb.
+            bool onGuard=false;
             Vector3 pick=default,ext=default;
             for(int k=0;k<surfaces.Count;k++)
             {
                 var v=surfaces[k];if(!v || !v.enabled || !v.gameObject.activeInHierarchy)continue;
+                // During a draw the animated knuckles can pass the gas tube
+                // before reaching an integral handle. Wait for a real bearing.
+                if(!vertical && (movingParts.Contains(v) ||
+                   (!over && foreEnds.Count!=0 && gasTubes.Contains(v))))continue;
                 var tr=v.transform;
                 if(!tr.IsChildOf(root))continue;
                 var b=v.localBounds;
@@ -440,16 +513,40 @@ namespace Gfl2.Destroyer
                     cost=Mathf.Abs(y-y0)+1.25f*Mathf.Abs(width-.026f)+.72f*Mathf.Abs(height-.03f)+
                          Mathf.Max(0,Mathf.Abs(z-z0)-length+.02f);
                 }
-                if(!capture && k==chosen[index])cost-=.004f;
-                if(cost>=score)continue;
+                bool guard=!vertical && !over && foreEnds.Contains(v) &&
+                    Mathf.Abs(z0-z)<=length+.006f && Mathf.Abs(x0)<.026f;
+                // A previous cover must not displace the actual load face.
+                // Retain only a tie-break on parts in the handguard slot.
+                if(!capture && k==chosen[index])cost-=guard?.0005f:.004f;
+                if(guard)
+                {
+                    // On a split guard the vented cover is directly above
+                    // the thumb. Prefer the load face nearest the knuckles.
+                    float low=y0-height;
+                    cost+=Mathf.Clamp(low-center.z,0f,.085f)*.60f;
+                }
+                if(guard==onGuard ? cost>=score : !guard)continue;
+                onGuard=guard;
                 pick=new Vector3(x0,y0,z0);
                 ext=new Vector3(width,height,length);
                 score=cost;best=k;
             }
             int selectedHandle=-1;
             Vector3 hit=default,span=default;
-            bool handle=left && !pair && !over && FindSupportGeometry(toRig,center,out selectedHandle,out hit,out span);
-            if(handle)
+            bool canted=left && !pair && b25Surface>=0;
+            bool handle=canted || left && !pair && !over && FindSupportGeometry(toRig,center,out selectedHandle,out hit,out span);
+            bool builtIn=!handle && left && !pair && !over &&
+                IntegratedForegrip(toRig,center,out selectedHandle,out hit,out span);
+            handle|=builtIn;
+            if(canted)
+            {
+                if(!ActiveB25(root))return false;
+                best=b25Surface;vertical=true;over=false;
+                var mount=toRig*surfaces[best].transform.parent.localToWorldMatrix;
+                pick=B25Seat(mount,ref toRig,out right,out up,out front);
+                ext=new Vector3(.01874f,.0331f,.01874f);
+            }
+            else if(handle)
             {
                 best=selectedHandle;pick=hit;ext=span;vertical=true;
             }
@@ -474,7 +571,8 @@ namespace Gfl2.Destroyer
                 float outer=ext.x;
                 foreach(var v in surfaces)
                 {
-                    if(!v || !v.enabled || !v.gameObject.activeInHierarchy || !v.transform.IsChildOf(root))continue;
+                    if(!v || !v.enabled || !v.gameObject.activeInHierarchy || !v.transform.IsChildOf(root) ||
+                       movingParts.Contains(v))continue;
                     var bounds=v.localBounds;
                     var m=toRig*v.transform.localToWorldMatrix;
                     var ctr=m.MultiplyPoint3x4(bounds.center);
@@ -484,6 +582,9 @@ namespace Gfl2.Destroyer
                     float height=Mathf.Abs(m.m20)*e.x+Mathf.Abs(m.m21)*e.y+Mathf.Abs(m.m22)*e.z;
                     if(over)
                     {
+                        // The inside edge under a raised loop is separate
+                        // from its upper surface. Include it in the pad test,
+                        // without enclosing the empty middle in a solid oval.
                         float rise=pick.y-ctr.z;
                         if(rise>.012f && rise<.068f && height>.009f && height<.042f &&
                            width>.010f && width<.034f && Mathf.Abs(ctr.x-pick.x)<.007f &&
@@ -494,7 +595,10 @@ namespace Gfl2.Destroyer
                         }
                         continue;
                     }
-                    if(width<=outer || width>.033f || length<.045f || height<.016f || height>.063f ||
+                    // Do not compare a renderer with itself. A sub-tenth-mm
+                    // roundoff in the projected bounds cannot create a second
+                    // contact layer and invalidate a ready GPU section.
+                    if(v==surfaces[best] || width<=outer+.0001f || width>.033f || length<.045f || height<.016f || height>.063f ||
                        Mathf.Abs(ctr.x-pick.x)>.006f || Mathf.Abs(ctr.z-pick.y)>height*.92f ||
                        Mathf.Abs(-ctr.y-pick.z)>length-.021f)continue;
                     outer=Mathf.Max(outer,width+Mathf.Max(0,pick.x-ctr.x));
@@ -524,7 +628,7 @@ namespace Gfl2.Destroyer
             nativeLocal[index]=basis;
             nativePivots[index]=pivot;
             result=FromNative(basis,pivot);
-            bool usable=result.Horizontal<.0368f && (offsetLoop || Mathf.Abs(basis.Center.x)<.029f) &&
+            bool usable=result.Horizontal<.0368f && (canted || offsetLoop || Mathf.Abs(basis.Center.x)<.029f) &&
                 (result.Center-root.position).sqrMagnitude<1.35f*1.35f;
             bool commit=capture && consecutive[index]>=4 && usable;
             if(pair)
@@ -538,12 +642,15 @@ namespace Gfl2.Destroyer
             // an asynchronous mesh read and start over on the next frame.
             var samplingFrame=basis;
             var sample=pick;
-            if(handle && (supportApproach || candidate.Section?.DuringDraw==true))
+            if(handle && !builtIn && (supportApproach || candidate.Section?.DuringDraw==true))
             {
-                var mesh=surfaces[best];
-                var centre=(toRig*mesh.transform.localToWorldMatrix).MultiplyPoint3x4(mesh.localBounds.center);
-                sample.y=centre.z;
-                samplingFrame.Center+=samplingFrame.Axis*(sample.y-pick.y);
+                if(!canted)
+                {
+                    var mesh=surfaces[best];
+                    var centre=(toRig*mesh.transform.localToWorldMatrix).MultiplyPoint3x4(mesh.localBounds.center);
+                    sample.y=centre.z;
+                    samplingFrame.Center+=samplingFrame.Axis*(sample.y-pick.y);
+                }
                 if(supportApproach){drawing=true;arriving=true;}
             }
             bool matches=candidate.Same(surfaces[best],outerShell,pivot,samplingFrame);
@@ -586,6 +693,30 @@ namespace Gfl2.Destroyer
             }
             return true;
         }
+        private bool ActiveB25(Transform root)
+        {
+            if(!root || b25Surface<0 || b25Surface>=surfaces.Count)return false;
+            var part=surfaces[b25Surface];
+            return part && part.enabled && part.gameObject.activeInHierarchy && part.transform.IsChildOf(root);
+        }
+
+        // A reload or an attachment change can reorder the renderer list
+        // without changing either grip. Preserve identity, never the slot.
+        private MeshRenderer SelectedSurface(int side)
+        {
+            int index=chosen[side];
+            return (uint)index<(uint)surfaces.Count ? surfaces[index] : null;
+        }
+        private void RestoreSurfaceIndex(int side,MeshRenderer prior)
+        {
+            int index=-1;
+            if(prior && prior.enabled && prior.gameObject.activeInHierarchy)
+                for(int i=0;i<surfaces.Count;i++)
+                    if(Gfl2Ref.Same(surfaces[i],prior)){index=i;break;}
+            chosen[side]=index;
+            if(index<0 || !Gfl2Ref.Same(retainedSurface[side],prior))retainedSurface[side]=null;
+        }
+
         private void RefreshContact()
         {
             if(!player)return;
@@ -593,10 +724,13 @@ namespace Gfl2.Destroyer
             var root=hands?.WeaponRoot;
             if(drawGeometry!=null && (Time.unscaledTime-drawGeometry.TimeStarted>2.4f || neutralTime>.18f))
                 drawGeometry=null;
-            if(referenceFrame==root && Gfl2Ref.Same(item,hands?.Item) && Time.unscaledTime<scan)return;
+            // The same weapon can lose the adapter or switch LOD mid-scan.
+            if(referenceFrame==root && Gfl2Ref.Same(item,hands?.Item) && Time.unscaledTime<scan &&
+               (b25Surface<0 || ActiveB25(root)))return;
             if(referenceFrame!=root || !Gfl2Ref.Same(item,hands?.Item))
             {
-                handleKey=0;drawGeometry=null;drawArrival=priorDrawArrival=1;drawGripSeated=false;
+                supportParts.Clear();nextSupportParts.Clear();hasHandle=false;
+                b25Surface=-1;drawGeometry=null;drawArrival=priorDrawArrival=1;drawGripSeated=false;
                 drawSteady=0;approachedGrip=false;drawAnchor=null;
                 neutralTime=0;handoff=0;handoffDelta=Vector3.zero;detailKey=0;
                 supportAway=spanKnown=supportClosing=false;supportReset=supportTravel=0;supportSpan=default;
@@ -626,6 +760,8 @@ namespace Gfl2.Destroyer
             referenceFrame=root;
             references=EftReflectionBindings.PlayerGripRefsField?.GetValue(player) as Transform[];
             activeMarkers=EftReflectionBindings.PlayerMarkersField?.GetValue(player) as Transform[];
+            var previousFront=SelectedSurface(0);
+            var previousRear=SelectedSurface(1);
             surfaces.Clear();
             if(root)
             {
@@ -640,13 +776,26 @@ namespace Gfl2.Destroyer
                 if(changed)
                 {
                     FindDistantSurfaces(root,levels,lowerDetail,surfaces);
+                    foreEnds.Clear();movingParts.Clear();gasTubes.Clear();
+                    foreach(var v in surfaces)
+                        if(v && v.enabled && v.gameObject.activeInHierarchy && !lowerDetail.Contains(v))
+                            RegisterContactRole(v,root);
                     detailKey=key;
                 }
                 if(lowerDetail.Count!=0)
                     for(int i=0;i<surfaces.Count;i++)if(lowerDetail.Contains(surfaces[i]))surfaces[i]=null;
-                if(changed)TrackSupportGeometry(root);
+                if(changed)
+                {
+                    RestoreSurfaceIndex(0,previousFront);
+                    RestoreSurfaceIndex(1,previousRear);
+                    TrackSupportGeometry(root);
+                }
             }
-            else{lowerDetail.Clear();levels.Clear();}
+            else
+            {
+                lowerDetail.Clear();levels.Clear();
+                foreEnds.Clear();movingParts.Clear();gasTubes.Clear();
+            }
         }
     }
 }

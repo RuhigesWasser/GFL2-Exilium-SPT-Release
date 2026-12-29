@@ -107,6 +107,7 @@ namespace Gfl2.Destroyer
         // 0 unrestricted, 1 no Commander in party, 2 hostile using a playable voice.
         // Neither restricted mode may retry with the wrong form of address.
         [ThreadStatic] private static int commanderAddressFilterMode;
+        [ThreadStatic] private static SquadVoiceFilter50 squadVoiceFilter;
         [ThreadStatic] private static bool lastMapVoicePlayed;
         [ThreadStatic] private static float lastMapVoiceDuration;
         [ThreadStatic] private static BaseSpeaker activeVoiceSpeaker;
@@ -126,24 +127,9 @@ namespace Gfl2.Destroyer
             public TaggedClip DirectSwapOrig;
         }
 
-        private static bool stepFieldRefsInit;
-        private static AccessTools.FieldRef<object, object> refSurface;
-        private static AccessTools.FieldRef<object, object> refObsStepSource;
-        private static AccessTools.FieldRef<object, object> refObsView;
-        private static AccessTools.FieldRef<object, object> refObsSurface;
-        private static AccessTools.FieldRef<ObservedPlayerAudioController, BaseBallistic.ESurfaceSound> refObsGround;
         private static readonly Dictionary<int, string> surfaceNameCache = new Dictionary<int, string>(32);
         private static readonly Dictionary<BetterSource, Player> knownStepSources = new Dictionary<BetterSource, Player>(64);
 
-        private static AccessTools.FieldRef<object, object> TryRefObj(EftFieldBinding binding)
-        {
-            return null;
-        }
-        private static void EnsureStepFieldRefs()
-        {
-            if (stepFieldRefsInit) return;
-            stepFieldRefsInit = true;
-        }
         private static string GetSurfaceName(BaseBallistic.ESurfaceSound s)
         {
             int key = (int)s;
@@ -162,6 +148,7 @@ namespace Gfl2.Destroyer
         private struct StepContext
         {
             internal SoundBank Bank;
+            internal AudioClip PersonalClip;
             internal string BucketKey;
             internal string Footwear;
             internal string Surface;
@@ -573,25 +560,6 @@ namespace Gfl2.Destroyer
             speakerActiveTrigger.Remove(speaker);
         }
 
-        private float GetOverallVolumeScale()
-        {
-            float scale = 1f;
-            try
-            {
-                if (Singleton<EFT.Settings.SettingsManager>.Instantiated)
-                {
-                    var snd = Singleton<EFT.Settings.SettingsManager>.Instance?.Sound?.Settings;
-                    if (snd?.OverallVolume != null)
-                    {
-                        int idx = Mathf.Clamp((int)snd.OverallVolume, 0, 10);
-                        scale = idx == 0 ? 0f : Mathf.Clamp01(idx / 10f);
-                    }
-                }
-            }
-            catch { }
-            return scale;
-        }
-
         private void StopLocalDirectVoice()
         {
             if (localSpeechAudioSource != null)
@@ -614,17 +582,12 @@ namespace Gfl2.Destroyer
                     localSpeechAudioSource.loop = false;
                     localSpeechAudioSource.spatialBlend = 0f;
                     localSpeechAudioSource.spatialize = false;
-                    localSpeechAudioSource.bypassEffects = true;
-                    localSpeechAudioSource.bypassListenerEffects = true;
                     localSpeechAudioSource.bypassReverbZones = true;
-                    localSpeechAudioSource.outputAudioMixerGroup = null;
                     localSpeechAudioSource.priority = 32;
                 }
-                float vol = GetOverallVolumeScale() * 0.85f;
                 localSpeechAudioSource.Stop();
-                if (vol <= 0.001f) { localSpeechAudioSource.clip = null; return; }
                 localSpeechAudioSource.clip = clip;
-                localSpeechAudioSource.volume = vol;
+                BindVoiceOutput(localSpeechAudioSource, VoiceBus.PlayerSpeech, 0.85f);
                 localSpeechAudioSource.Play();
             }
             catch (Exception e) { Failure("local direct voice", e); }
@@ -686,10 +649,7 @@ namespace Gfl2.Destroyer
                 src.loop = false;
                 src.spatialBlend = 0f;
                 src.spatialize = false;
-                src.bypassEffects = true;
-                src.bypassListenerEffects = true;
                 src.bypassReverbZones = true;
-                src.outputAudioMixerGroup = null;
                 src.priority = 48;
                 squadRadioAudioSources[i] = src;
             }
@@ -703,13 +663,11 @@ namespace Gfl2.Destroyer
             if (distMeters <= 8.0f || distMeters >= 125.0f) return;
             try
             {
-                float overallScale = GetOverallVolumeScale();
-                if (overallScale <= 0.001f) return;
                 // Continuous zero-start fade-in (8m -> 32m) and tail fade-out (115m -> 125m) to avoid any
                 // loudness step across 9m vs 11m or 125m boundaries while keeping <8m speech purely 3D directional.
                 float fadeIn = Mathf.Clamp01((distMeters - 8.0f) / 24.0f);
                 float fadeOut = distMeters > 115.0f ? Mathf.Clamp01((125.0f - distMeters) / 10.0f) : 1.0f;
-                float gain = 0.48f * fadeIn * fadeOut * overallScale;
+                float gain = 0.48f * fadeIn * fadeOut;
                 if (gain <= 0.001f) return;
                 EnsureSquadRadioPool();
 
@@ -739,7 +697,7 @@ namespace Gfl2.Destroyer
                 var src = squadRadioAudioSources[slotIdx];
                 src.Stop();
                 src.clip = clip;
-                src.volume = gain;
+                BindVoiceOutput(src, VoiceBus.Earpiece, gain);
                 src.Play();
                 squadRadioSlotSpeakers[slotIdx] = speaker;
                 squadRadioSlotStartTimes[slotIdx] = Time.unscaledTime;
@@ -968,8 +926,8 @@ namespace Gfl2.Destroyer
         private WardrobeChoice LocalVoiceChoice()
         {
             var world = CurrentWorld();
-            if (world == null)
-                return owner != null && owner.AppearanceEnabled ? owner.Catalog?.Find(owner.PreviewOrSelectedId) : null;
+            // Gestures are populated again on Show. Leave menu samples and hideout speech native.
+            if (world == null || !Rendering.RaidWorldReady.IsBattleRaid) return null;
             var main = world.MainPlayer;
             if (main == null) return null;
             return SpeakerChoice(main.Speaker) ?? owner?.AudioChoice(main);
@@ -978,6 +936,8 @@ namespace Gfl2.Destroyer
         private sealed class SpeakerOwner { internal Player Player; internal string Profile, Equipment; internal bool Own; internal EPlayerSide Side; }
         private readonly Dictionary<BaseSpeaker, SpeakerOwner> speakers = new Dictionary<BaseSpeaker, SpeakerOwner>();
         private GameWorld speakerWorld;
+
+        internal void SyncSpeechWorld() => CurrentWorld();
 
         private GameWorld CurrentWorld()
         {
@@ -1074,8 +1034,9 @@ namespace Gfl2.Destroyer
         {
             if (speaker == null) return null;
             var world = CurrentWorld();
-            if (world == null)
-                return owner.AppearanceEnabled ? owner.Catalog?.Find(owner.PreviewOrSelectedId) : null;
+            // Native menu speakers (including traders) have no raid owner. The bridge and
+            // refitting room already play their explicit previews on dedicated sources.
+            if (world == null || !Rendering.RaidWorldReady.IsBattleRaid) return null;
             if (!speakers.TryGetValue(speaker, out var record))
             {
                 foreach (var player in world.RegisteredPlayers.OfType<Player>())
@@ -1161,6 +1122,7 @@ namespace Gfl2.Destroyer
                     continue;
                 if (rejectCmdrAddr && VoiceSubtitleOverlay.MentionsCommanderAddress(rel))
                     continue;
+                if (squadVoiceFilter.Reject(rel)) continue;
                 if (!HasAudioFile(rel))
                     continue;
                 if (disallowActiveGlobalClip && IsGlobalClipCurrentlyPlaying(rel, now))
@@ -1246,6 +1208,22 @@ namespace Gfl2.Destroyer
             return null;
         }
 
+        private AudioClip ResolveBreathTake(string voiceKey, bool enemyPack, TaggedClip template, out string breathRel)
+        {
+            AudioClip breathClip = TrySelectCustomBreathClip(voiceKey, out breathRel);
+            if (breathClip == null && !enemyPack && voiceKey != "gfl2.commandermale.cn29186")
+            {
+                var breathEntry = female?.Resolve("OnBreath", template);
+                if (breathEntry != null)
+                {
+                    string bKey = "pcm:breath4s:" + breathEntry.offset;
+                    breathClip = CachedClip(bKey) ?? Store(bKey, female.Read(breathEntry, 4));
+                    breathRel = "female_bank:OnBreath";
+                }
+            }
+            return breathClip;
+        }
+
         private struct RecentActorDeath
         {
             public string ProfileId;
@@ -1319,6 +1297,7 @@ namespace Gfl2.Destroyer
             {
                 string exactRel = exactRelativeClipOverride;
                 if (commanderAddressFilterMode != 0 && !AllowsExactAddress(exactRel)) return null;
+                if (squadVoiceFilter.Reject(exactRel)) return null;
                 if (!HasAudioFile(exactRel))
                     return null;
                 try
@@ -1378,7 +1357,9 @@ namespace Gfl2.Destroyer
                     var mutClip = TryLoadFromDualPool(character + "/CalmMutter", mutPhrase?.files, mumPhrase?.files, out selectedRelative);
                     if (mutClip != null) return mutClip;
                 }
-
+                // The historical storage slot OnEnemyShot contains *incoming* fire for
+                // dolls but *confirmed hits* for the male Commander. EFT's hit callback
+                // and the sniper warning must never borrow one another's recordings.
                 bool commander = character == DollAffinityStore.CommanderCharId;
                 if (trigger == "OnEnemyShot" || trigger == "EnemyHit")
                 {
@@ -1453,7 +1434,6 @@ namespace Gfl2.Destroyer
                 }
                 return null;
             }
-
             using (var stream = File.OpenRead(file))
             using (var r = new BinaryReader(stream))
             {
@@ -1479,7 +1459,6 @@ namespace Gfl2.Destroyer
                 if (data == null || bits != 16 || channels < 1 || channels > 2 || rate < 8000 || rate > 96000 || data.Length > rate * channels * 2 * 60)
                     throw new InvalidDataException("Invalid source PCM");
                 var wavClip = CreatePcm("GF2 " + relative, data, channels, rate, relative);
-
                 return Store(relative, wavClip);
             }
         }
@@ -1667,6 +1646,7 @@ namespace Gfl2.Destroyer
 
         public void Dispose()
         {
+            DisposeVoiceOutputs();
             hooks.UnpatchSelf();
             if (active == this) active = null;
             step = default;

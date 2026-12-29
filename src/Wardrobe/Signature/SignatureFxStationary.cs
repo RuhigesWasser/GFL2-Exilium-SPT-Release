@@ -44,6 +44,8 @@ namespace Gfl2.Destroyer
         // alive through changes of the off-screen camera's culling state.
         private static bool TryFixedEmitter(Transform node, Effect e, Material mat, SignatureVisualLease lease, bool surface)
         {
+            // Capture 51640 has twelve steady mesh layers authored as a
+            // one-slot pool with very fast refill instead of a single burst.
             bool filled = e.bursts != null && e.bursts.Length == 1 && e.bursts[0][0] == 0 &&
                 e.bursts[0][1] >= e.capacity && e.bursts[0][4] == 1;
             bool continuous = e.capacity == 1 && e.loop && (e.prewarm || filled) &&
@@ -150,6 +152,7 @@ namespace Gfl2.Destroyer
             Apply(0);
         }
         private void OnEnable() { started = Time.unscaledTime; }
+        internal void ResetGradient501() { if (material && gradient!=null) Apply(0); }
         private void Apply(float f)
         {
             var c = initial*gradient.Evaluate(f);

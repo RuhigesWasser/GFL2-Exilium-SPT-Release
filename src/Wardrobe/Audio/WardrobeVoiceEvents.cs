@@ -15,6 +15,19 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    // Comprehensive, well-calibrated local-player voice trigger system:
+    // - Activates missing EFT player callouts (ExitLocated, StartHeal, OnWeaponReload, OnGrenade,
+    //   OnWeaponJammed, OnOutOfAmmo, LegBroken, HandBroken, Dehydrated, Exhausted, Frozen, Greetings,
+    //   LootKey/Money/Weapon, KnifeKill, OnGoodWork, SniperPhrase, OnSwitchToMeleeWeapon)
+    // - Unlocks all previously unused GFL2 manifest keys (Boss, Follower, Cultist, Zombie, Btr,
+    //   LightBleeding, HeavyBleeding, NeedArmor, Killederdeaf, Mandown, Alone, Attention)
+    // - Evaluates damage severity strictly AFTER ActiveHealthController.ApplyDamage completes
+    //   (after blacked-limb overflow, bleeding/fracture, KeepMeAlive downed interception, and Kill)
+    //   so heavy/critical/downed hits never falsely play light hurt lines.
+    // - Tracks extraction point arrival via SetExfiltrationPoint + ExfiltrationPoint.Proceed + Tick poll
+    //   and plays via BaseSpeaker.PlayDirect so sprinting/heavy-breathing never swallows ExitLocated.
+    // - Never touches or throttles enemy AI voices.
+    // - Live F12 rollback toggle: "Audio / EnhancedVoiceEvents".
     internal sealed class WardrobeVoiceEvents : IDisposable
     {
         private static WardrobeVoiceEvents instance;
@@ -535,12 +548,16 @@ namespace Gfl2.Destroyer
 
         internal void Tick()
         {
+            // Menu auditions and already playing clips outlive individual event toggles.
+            owner?.Audio?.TickVoiceOutputs();
             if (!Enabled) return;
 
             if (!checkedFieldCare) BindFieldCareIfInstalled();
             var world = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
             if (!Gfl2Ref.Same(world, trackedWorld))
             {
+                // The last raid line can outlive the world. Do not wait for another speaker.
+                owner?.Audio?.SyncSpeechWorld();
                 trackedWorld = world;
                 raidEnterTime = Time.unscaledTime;
                 raidStableSince = -1f;
@@ -1387,6 +1404,8 @@ namespace Gfl2.Destroyer
             // Check friendly death FIRST so an accidental teamkill NEVER celebrates as an enemy kill!
             if (victimIsFriendly)
             {
+                // A non-hostile passer-by is neither a squad casualty nor an enemy kill.
+                if (!SquadVoiceFilter50.IsCompanion(self.owner, main, __instance)) return;
                 self.lastCombatOrDamageTime = now;
                 int remainingFriendlies = 0;
                 Player closestAvenger = null;
@@ -1396,28 +1415,30 @@ namespace Gfl2.Destroyer
                 {
                     for (int i = 0; i < players.Count; i++)
                     {
-                        var p = Gfl2Cast.As<Player>(players[i]);
-                        if (p == null || Gfl2Ref.Same(p, main) || Gfl2Ref.Same(p, __instance)) continue;
-                        if (p.HealthController == null || !p.HealthController.IsAlive) continue;
-                        if (self.owner.IsFriendlyActor(p.ProfileId, p.PlayerBody?.Equipment?.Id.ToString(), p))
+                        var member = players[i];
+                        if (!SquadVoiceFilter50.IsCompanion(self.owner, main, member) ||
+                            Gfl2Ref.Same(member, __instance) || member.HealthController?.IsAlive != true) continue;
+                        // Remote humans count as survivors, but never speak through a local AI source.
+                        var p = Gfl2Cast.As<Player>(member);
+                        remainingFriendlies++;
+                        if (p == null) continue;
+                        float dSq = (p.Position - __instance.Position).sqrMagnitude;
+                        if (dSq < bestAvengerSqr && !CharacterAudio.IsPlayerDowned(p))
                         {
-                            remainingFriendlies++;
-                            float dSq = (p.Position - __instance.Position).sqrMagnitude;
-                            if (dSq < bestAvengerSqr && !CharacterAudio.IsPlayerDowned(p))
-                            {
-                                bestAvengerSqr = dSq;
-                                closestAvenger = p;
-                            }
+                            bestAvengerSqr = dSq;
+                            closestAvenger = p;
                         }
                     }
                 }
 
                 // TeamKill manifest lines are furious anti-enemy vengeance cries ("统统给我下地狱！"):
                 // ONLY allow a surviving doll to shout TeamKill when a HOSTILE enemy killed a teammate (NEVER on Commander friendly fire!)
+                aggressor = SquadVoiceFilter50.ResolveAggressor(world, aggressor);
                 Player aggPlayer = Gfl2Cast.As<Player>(aggressor);
                 bool killedByHostileEnemy = aggressor != null &&
                                             !string.IsNullOrEmpty(aggressor.ProfileId) &&
                                             aggressor.ProfileId != main.ProfileId &&
+                                            !SquadVoiceFilter50.IsCompanion(self.owner, main, aggressor) &&
                                             !self.owner.IsFriendlyActor(aggressor.ProfileId, aggPlayer?.PlayerBody?.Equipment?.Id.ToString(), aggPlayer);
 
                 if (aggressor != null && aggressor.ProfileId == main.ProfileId &&
@@ -1475,7 +1496,7 @@ namespace Gfl2.Destroyer
                     const string streakKey = "OnGoodWork";
                     if (self.TryPlay(main, streakKey, 30f, 0.72f, false, "GoodWork"))
                         return;
-
+                    // If ScavDown from the previous kill is still finishing (<= 3.8s left), defer briefly instead of dropping!
                     if (self.owner?.Audio != null && self.owner.Audio.TryGetLocalSpeechRemaining(out float rem) && rem > 0.05f && rem <= 3.8f)
                     {
                         self.pendingStreakKey = streakKey;

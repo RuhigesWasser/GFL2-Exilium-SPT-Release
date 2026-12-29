@@ -613,6 +613,7 @@ namespace Gfl2.MainMenu
                 Vector3 p=_antBody.localPosition+_antBody.localRotation*pivot;
                 _antShadow.localPosition=p-_antShadowDirection*(p.y-.7032f);
             }
+
         }
 
         public Vector2 DinergateEyeViewport()
@@ -621,5 +622,6 @@ namespace Gfl2.MainMenu
             Vector3 p=StageCamera.WorldToViewportPoint(_antEye.position);
             return p.z>StageCamera.nearClipPlane ? new Vector2(p.x,p.y) : new Vector2(-1,-1);
         }
+
     }
 }

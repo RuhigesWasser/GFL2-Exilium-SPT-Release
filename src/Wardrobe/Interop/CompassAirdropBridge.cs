@@ -23,6 +23,8 @@ namespace Gfl2.Destroyer
 
         internal static void InstallFor(Harmony harmony, Type compass)
         {
+            // KmyTarkovReflection supplies null for the old field name on EFT 4.1.6.
+            // Leave versions with a working binding alone.
             var callback = AccessTools.DeclaredMethod(compass, "RaycastGround", new[] { typeof(AirdropSynchronizableObject) });
             if (callback == null || !callback.IsStatic ||
                 callback.GetParameters()[0].Name != "___airdropSynchronizableObject_0" ||

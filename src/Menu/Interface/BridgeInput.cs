@@ -18,6 +18,11 @@ namespace Gfl2.MainMenu
         internal static bool Held=>_owner&&_owner.isActiveAndEnabled&&Plugin.IsBridgeActive&&_owner.HasScreenLease;
         private static bool AllowDispatch()=>!Held;
         private static bool MenuCommand(ECommand __0,ref InputNode.ETranslateResult __result){
+            var menu=Plugin.ActiveHud;
+            if(menu && Plugin.IsBridgeActive && menu.EditingDutySearch){
+                __result=InputNode.ETranslateResult.BlockAll;
+                return false;
+            }
             // Native Tab is dispatched underneath a bridge overlay even
             // when its canvas has captured every pointer. Consume just the
             // inventory command here so explicit buttons, chat editing and

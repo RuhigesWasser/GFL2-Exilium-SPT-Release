@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('Check','Assets','Modules','Build')][string]$Mode,
     [string]$GameRoot,
     [string]$AssetRoot,
-    [string]$Output
+    [string]$Output,
+    [string]$ServerReferenceRoot
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/build/References.ps1"
@@ -28,7 +29,7 @@ if ($Mode -ne 'Check') {
     $missing = Test-InputGroup 'Generated' "$AssetRoot/Generated" $tables
     $missing += Test-InputGroup 'Embedded' "$AssetRoot/Embedded" $art
     if ($Mode -ne 'Modules') {
-        $runtime = @(Read-InputList 'runtime.txt' 10065)
+        $runtime = @(Read-InputList 'runtime.txt' 10231)
         $missing += Test-InputGroup 'Runtime' "$AssetRoot/Runtime" $runtime
     }
     if ($missing) { throw "$missing required inputs missing or empty. See docs/assets.md." }
@@ -36,9 +37,10 @@ if ($Mode -ne 'Check') {
 }
 if (!$GameRoot -or !$Output) { throw "Pass -GameRoot and a new -Output directory for $Mode." }
 $GameRoot = Resolve-Folder $GameRoot
+if ($ServerReferenceRoot) { $ServerReferenceRoot = Resolve-Folder $ServerReferenceRoot }
 $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output).TrimEnd('\')
 if (Test-Path -LiteralPath $Output) { throw 'Select a new output directory.' }
-foreach ($parent in @($GameRoot,$PSScriptRoot,$AssetRoot)) {
+foreach ($parent in @($GameRoot,$PSScriptRoot,$AssetRoot,$ServerReferenceRoot)) {
     if (!$parent) { continue }
     if (("$Output\").StartsWith($parent.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) {
         throw 'Output must be separate from the source, game and supplied assets.'
@@ -54,6 +56,7 @@ $arguments = @{
     Tools = $tools
     GeneratedFiles = $tables
 }
+if ($ServerReferenceRoot) { $arguments.ServerReferenceRoot = $ServerReferenceRoot }
 if ($Mode -eq 'Check') {
     $arguments.Tables = "$PSScriptRoot/build/contracts"
     Build-Modules @arguments -AuditOnly

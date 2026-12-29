@@ -55,8 +55,9 @@ namespace Gfl2.Destroyer
                 var w = part.Mesh.boneWeights;
                 for (int i = 0; i < v.Length; i++)
                 {
-                    int index = selection[part.Bones[w[i].boneIndex0]];
-                    if (index > 0 && w[i].weight0 >= .43f) build[index - 1].Include(v[i]);
+                    var bw = w[i];
+                    int index = selection[part.Bones[bw.m_BoneIndex0]];
+                    if (index > 0 && bw.m_Weight0 >= .43f) build[index - 1].Include(v[i]);
                 }
             }
             build.RemoveAll(p => !p.Ready());
@@ -97,11 +98,22 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Interop Vector3 lacks System.IEquatable<Vector3>. Preserve the CLR field-wise
+        // equality used by List.Contains, including signed zero and NaN, without boxing.
+        private static bool ContainsPoint(List<Vector3> support, Vector3 point)
+        {
+            for (int j = 0; j < support.Count; j++)
+            {
+                var p = support[j];
+                if (p.x.Equals(point.x) && p.y.Equals(point.y) && p.z.Equals(point.z)) return true;
+            }
+            return false;
+        }
         internal bool Ready()
         {
             var support = new List<Vector3>(26);
             for (int i = 0; i < points.Length; i++)
-                if (extents[i] > .001f && !support.Contains(points[i])) support.Add(points[i]);
+                if (extents[i] > .001f && !ContainsPoint(support, points[i])) support.Add(points[i]);
             points = support.ToArray();
             extents = null;
             return points.Length > 0;

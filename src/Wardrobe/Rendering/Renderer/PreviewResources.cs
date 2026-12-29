@@ -28,6 +28,7 @@ namespace Gfl2.Destroyer
             internal int Aniso;
             internal bool Changed, Pending, Blocked;
             internal int NextWidth, NextHeight, NextAA;
+            internal RenderTextureDescriptor PendingDescriptor;
             internal bool HasMips,AutoMips,HiRes,NextHi;
             internal float MipBias;
             internal CameraWindow Window;
@@ -68,7 +69,8 @@ namespace Gfl2.Destroyer
         private static readonly Dictionary<Camera,View> views=new Dictionary<Camera,View>();
         private static readonly Dictionary<Camera,StudioState> studioStates=new Dictionary<Camera,StudioState>();
         private static readonly HashSet<Camera> known=new HashSet<Camera>();
-
+        // Legacy stage plugins write to MaxEdge when registering their own camera.
+        // Keep those writes local to legacy views, never to EFT's CameraImage budget.
         internal static int MaxEdge=PortraitSampling.Automatic;
         private static int menuMaxEdge=PortraitSampling.Automatic;
         internal static void Configure(int limit){
@@ -203,7 +205,10 @@ namespace Gfl2.Destroyer
                 cam.targetTexture = null;
                 cam.targetTexture = rt;
             }
-
+            // Only normalize PrismEffects and stage lights on PlayerMVObjectLights rigs
+            // (such as MenuOverhaul's cloned MainMenuPlayerModelView). Other preview stages
+            // (Matchmaker, AcceptScreen, TimeHasCome, Reconnection) author their own high-key
+            // Lights + RomB tonemapper and must keep their paired weapon exposure intact.
             if (!s.HasInventoryStudioRig) return;
             if (s.Prism != null)
             {
@@ -286,7 +291,13 @@ namespace Gfl2.Destroyer
             var cam=image.targetCamera;RegisterCamera(cam);var rt=cam.targetTexture;if(rt==null)return;
             if(!views.TryGetValue(cam,out var v))views[cam]=v=new View();
             if(v.Texture!=rt){v.StopWindow(cam);v.Capture(image,rt);}
-            else if(v.Image!=image){v.Image=image;v.Raw=image.GetComponent<RawImage>();}
+            else if(v.Image!=image){
+                // A new owner needs its own measurement, even on the same RT.
+                // Keep the original texture settings for eventual restoration.
+                v.Pending=false;
+                v.StopWindow(cam);
+                v.Image=image;v.Raw=image.GetComponent<RawImage>();
+            }
         }
         internal static void Unregister(CameraImage image){
             if(image!=null)UnregisterCamera(image.targetCamera);
@@ -299,6 +310,7 @@ namespace Gfl2.Destroyer
             v.NextHi=hi;
             v.Pending=!v.Blocked && (v.Texture.width!=w || v.Texture.height!=h || v.Texture.antiAliasing!=aa || v.HiRes!=hi);
             if(!v.Pending)return;
+            v.PendingDescriptor=v.Texture.descriptor;
             v.NextWidth=w;v.NextHeight=h;v.NextAA=aa;hasPending=true;
         }
         internal static void CommitPending(){
@@ -310,8 +322,16 @@ namespace Gfl2.Destroyer
                 v.Pending=false;
                 var cam=pair.Key;
                 var rt=v.Texture;
-                if(!cam || !v.Image || !v.Image.isActiveAndEnabled || !rt || cam.targetTexture!=rt ||
+                if(!cam || !v.Image || !v.Image.isActiveAndEnabled || v.Image.targetCamera!=cam || !rt || cam.targetTexture!=rt ||
                     !v.Raw || v.Raw.texture!=rt || Rendering.RaidWorldReady.IsBattleRaid)continue;
+                // EFT can recreate the same texture in place after pre-cull.
+                // Discard the stale plan before detaching or releasing its target.
+                if(!rt.descriptor.Equals(v.PendingDescriptor)){
+                    // Do not restore the old owner's size on close, either.
+                    v.StopWindow(cam);
+                    v.Capture(v.Image,rt);
+                    continue;
+                }
                 int w=rt.width,h=rt.height,aa=rt.antiAliasing;
                 cam.targetTexture=null;
                 try{
@@ -319,7 +339,7 @@ namespace Gfl2.Destroyer
                         v.Changed=true;
                         v.HiRes=v.NextHi;
                     }else{
-
+                        // Keep the previous working size instead of retrying every frame.
                         v.Blocked=true;
                         CreateSurface(v,w,h,aa,v.HiRes);
                         Rendering.Plugin.Log?.LogWarning("Keeping previous preview resolution on "+cam.name);

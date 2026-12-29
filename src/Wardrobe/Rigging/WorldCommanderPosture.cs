@@ -43,9 +43,39 @@ namespace Gfl2.Destroyer
         private float unladenGroundBlend;
         private float unladenKneel;
         private float lowLeft, lowRight;
-        private bool gearEvaluated, hasTorsoKit, lightArms;
+        private bool gearEvaluated, hasTorsoKit, lightArms, commanderBodyActive;
         private bool restoreSpineNodes;
         private Vector3 restLumbarOffset;
+        private bool hasNativeLumbarRest;
+        private Vector3 nativeLumbarRestLocal;
+
+        private Vector3 ResolveNativeSpine1Shift(int mid, out Vector3 undisturbedLumbar)
+        {
+            if (!hasNativeLumbarRest && mid >= 0 && pelvis >= 0 && pelvis < native.Length &&
+                source[mid].Driver >= 0 && source[mid].Driver < native.Length)
+            {
+                nativeLumbarRestLocal = native[pelvis].Bind.MultiplyPoint3x4(
+                    Position(native[source[mid].Driver].Bind.inverse));
+                hasNativeLumbarRest = true;
+            }
+
+            Vector3 pelPos = driver[sourceRoot].position;
+            Vector3 midPos = driver[mid].position;
+            if (hasNativeLumbarRest)
+            {
+                Vector3 expectedMid = driver[sourceRoot].TransformPoint(nativeLumbarRestLocal);
+                Vector3 lumbar = expectedMid - pelPos;
+                if (lumbar.sqrMagnitude >= 1e-5f)
+                {
+                    undisturbedLumbar = lumbar;
+                    return midPos - expectedMid;
+                }
+            }
+
+            undisturbedLumbar = midPos - pelPos;
+            return Vector3.zero;
+        }
+
         internal void SetTorsoKit(bool loaded)
         {
             gearEvaluated = true;
@@ -118,8 +148,10 @@ namespace Gfl2.Destroyer
                 var toSide = Vector3.ProjectOnPlane(nativeLink, stage.forward);
                 if (fromSide.sqrMagnitude > .006f && toSide.sqrMagnitude > .006f)
                 {
+                    int midLean = source[spine2Index].Parent;
+                    Vector3 leanShift = midLean >= 0 && driver[midLean] ? ResolveNativeSpine1Shift(midLean, out _) : Vector3.zero;
                     var body = Vector3.ProjectOnPlane(chest.position - proxy[sourceRoot].position, stage.forward);
-                    var refBody = Vector3.ProjectOnPlane(driver[chestIndex].position - driver[sourceRoot].position, stage.forward);
+                    var refBody = Vector3.ProjectOnPlane((driver[chestIndex].position - leanShift) - driver[sourceRoot].position, stage.forward);
                     float mismatch = Vector3.SignedAngle(refBody, body, stage.forward);
                     float turnGoal = Mathf.Clamp(Vector3.SignedAngle(fromSide, toSide, stage.forward) * 1.12f, -8f, 8f);
                     float gain = GlslSmoothStep(0f, 8f, mismatch * Mathf.Sign(turnGoal));
@@ -153,23 +185,31 @@ namespace Gfl2.Destroyer
 
             float dt = Time.deltaTime;
             Vector3 origin = stage.position;
-            bool continuous = commanderTravelFrame >= 0 && frame == commanderTravelFrame + 1 &&
-                dt > .0001f && dt <= .125f && (origin - commanderLastOrigin).sqrMagnitude < 1.44f;
-            Vector3 velocity = continuous ? (origin - commanderLastOrigin) / dt :
+            bool teleported = commanderTravelFrame < 0 || frame < commanderTravelFrame ||
+                (frame - commanderTravelFrame) > 10 || (origin - commanderLastOrigin).sqrMagnitude >= 1.44f;
+            bool canDiffPos = !teleported && frame == commanderTravelFrame + 1 && dt > .0001f && dt <= .25f;
+            Vector3 velocity = canDiffPos ? (origin - commanderLastOrigin) / dt :
                 (ownerPlayer != null ? ownerPlayer.Velocity : Vector3.zero);
             commanderLastOrigin = origin;
             commanderTravelFrame = frame;
+            if (teleported) walkWaistFrame = -10;
             if (dt <= .0001f) return;
 
             float speed = Vector3.ProjectOnPlane(velocity, stage.up).magnitude;
             float now = Time.time;
-            if (!continuous) commanderMovingUntil = now;
+            if (teleported) commanderMovingUntil = now;
+            bool sprintingNow = sprintBlend > .01f;
+            if (!sprintingNow && ownerPlayer != null)
+            {
+                try { sprintingNow = ownerPlayer.MovementContext != null && ownerPlayer.IsSprintEnabled; }
+                catch { }
+            }
             // A short hold bridges individual frames without a movement tick.
-            if (speed > .12f || sprintBlend > .01f)
+            if (speed > .12f || sprintingNow)
                 commanderMovingUntil = now + .10f;
             bool travelling = now < commanderMovingUntil || speed > .055f;
             float target = travelling ? 1f : 0f;
-            commanderTravel = continuous
+            commanderTravel = !teleported
                 ? Mathf.MoveTowards(commanderTravel, target, (travelling ? 8f : 5f) * Mathf.Min(dt, .05f))
                 : target;
         }
@@ -198,6 +238,7 @@ namespace Gfl2.Destroyer
         private void ReleaseSpineNodes()
         {
             lightArms = false;
+            commanderBodyActive = false;
             lowLeft = lowRight = 0f;
             stanceLock = feetPlanted = leanSupport = 0f;
             unladenGroundBlend = 0f;
@@ -638,11 +679,12 @@ namespace Gfl2.Destroyer
             var up = holder.transform.up;
             var root = proxy[sourceRoot];
             var chest = proxy[chestIndex];
-            Vector3 pinned = chest.position;
+            Vector3 spine1Shift = driver[first] ? ResolveNativeSpine1Shift(first, out _) : Vector3.zero;
+            Vector3 pinned = chest.position - spine1Shift;
             Vector3 lower = (proxy[first].position - root.position).normalized;
             float flat = 1f - GlslSmoothStep(.24f, .85f, Vector3.Dot(lower, up));
             float pelvisHeight = Vector3.Dot(driver[sourceRoot].position - holder.transform.position, up);
-            unladenKneel = (1f - flat) * (1f - GlslSmoothStep(.41f, .79f, pelvisHeight));
+            unladenKneel = (1f - flat) * (1f - GlslSmoothStep(.41f, .79f, pelvisHeight)) * (1f - sprintBlend);
             var move = -up * Mathf.Max(drop, unladenKneel * .077f * modelScale);
             float foldForward = Vector3.Dot(pinned - root.position, holder.transform.forward);
             float low = Mathf.Max(lowLeft, lowRight);
@@ -762,31 +804,40 @@ namespace Gfl2.Destroyer
                 preferredHip = Vector3.Lerp(preferredHip, goal, neutral);
             }
 
+            Vector3 spine1Shift = ResolveNativeSpine1Shift(mid, out Vector3 v0);
             float lateralBias = 0f;
             if (leanSupport > .001f)
             {
                 var stage = holder.transform;
-                var nativeSpan = driver[headIndex].position - driver[sourceRoot].position;
-                var targetSpan = headAim - preferredHip;
+                var nativeSpan = (driver[headIndex].position - spine1Shift) - driver[sourceRoot].position;
+                var targetSpan = (headAim - spine1Shift) - preferredHip;
                 float ratio = Mathf.Clamp(Vector3.Dot(targetSpan, stage.up) / Mathf.Max(.18f, Vector3.Dot(nativeSpan, stage.up)), .65f, 1f);
                 var sideMistake = Vector3.Dot(targetSpan - ratio * nativeSpan, stage.right);
                 lateralBias = Mathf.Clamp(sideMistake, -0.042f, 0.050f) * leanSupport;
                 preferredHip += stage.right * lateralBias;
             }
 
-            var chord = top - preferredHip;
-            var v0 = driver[mid].position - driver[sourceRoot].position;
+            var chord = (top - spine1Shift) - preferredHip;
             var v1 = driver[spine2Index].position - driver[mid].position;
             var v2 = driver[chestIndex].position - driver[spine2Index].position;
-            if (v0.sqrMagnitude < 1e-5f || v1.sqrMagnitude < 1e-5f || v2.sqrMagnitude < 1e-5f)
-                return;
+            if (v0.sqrMagnitude < 1e-5f) v0 = holder.transform.up * .0473f;
+            if (v1.sqrMagnitude < 1e-5f) v1 = holder.transform.up * .16f;
+            if (v2.sqrMagnitude < 1e-5f) v2 = holder.transform.up * .18f;
             var chestLocal = Position(source[spine2Index].Bind * source[chestIndex].Rest);
             var a = v0.normalized * (first.localPosition.magnitude * modelScale);
             var b = v1.normalized * (second.localPosition.magnitude * modelScale);
             var c = v2.normalized * (chestLocal.magnitude * modelScale);
             var sum = a + b + c;
-            if (sum.sqrMagnitude < .005f || chord.sqrMagnitude < .005f)
-                return;
+            if (sum.sqrMagnitude < .005f)
+            {
+                var upFallback = holder.transform.up;
+                a = upFallback * a.magnitude;
+                b = upFallback * b.magnitude;
+                c = upFallback * c.magnitude;
+                sum = a + b + c;
+            }
+            if (chord.sqrMagnitude < .005f)
+                chord = sum;
             var fit = Quaternion.FromToRotation(sum, chord);
             var axis0 = first.position - root.position;
             var axis1 = second.position - first.position;
@@ -879,7 +930,7 @@ namespace Gfl2.Destroyer
             p2 -= bracing * .72f;
             // While the stock shoulders counter-rotate, guide the lumbar
             // arc inside the planted pelvis and chest. Never push a boot.
-            var stock = driver[chestIndex].position - driver[sourceRoot].position;
+            var stock = (driver[chestIndex].position - spine1Shift) - driver[sourceRoot].position;
             float twist = Vector3.Dot(stock, holder.transform.right);
             float guide = stanceLock * (1f - leanSupport) * GlslSmoothStep(.018f, .057f, twist);
             var inside = (holder.transform.right * .011f - holder.transform.forward * .014f) * guide;
@@ -898,7 +949,7 @@ namespace Gfl2.Destroyer
                 low = align * low;
                 middle = align * middle;
                 upper = align * upper;
-                var target = preferredHip - (top - upper - middle - low);
+                var target = (preferredHip + spine1Shift) - (top - upper - middle - low);
                 seat = Vector3.ClampMagnitude(target, .028f) * stanceLock;
                 seat *= Mathf.Min(TranslationRoom(limbs[0], seat), TranslationRoom(limbs[1], seat));
                 top += seat;
@@ -908,13 +959,14 @@ namespace Gfl2.Destroyer
             }
 
             // During walking and sprinting, keep a transient leg-reach or
-            // belt correction from folding the shorter waist.
-            if (lightArms && commanderTravel > 0f && !ownerPlayer.IsInPronePose)
+            // belt correction from folding the shorter waist. Applies to both
+            // unladen and geared Commander so worn torso kits stay just as steady.
+            if (commanderTravel > 0f && !ownerPlayer.IsInPronePose)
             {
                 float gaitWeight = commanderTravel *
                     GlslSmoothStep(.55f, .93f, ownerPlayer.PoseLevel);
                 if (gaitWeight > .001f)
-                    GuideWalkingWaist(top, hinge, a, b, c, gaitWeight, ref low, ref middle, ref upper, ref rock);
+                    GuideWalkingWaist(top, hinge, spine1Shift, a, b, c, gaitWeight, ref low, ref middle, ref upper, ref rock);
             }
 
             chest.localPosition = chestLocal;
@@ -954,14 +1006,14 @@ namespace Gfl2.Destroyer
         // Work in the player's moving frame. Only the relative bend and roll
         // are bounded. A step up, a turn or a change of floor still travels
         // with the actor. No delay or scaling is applied to the gun or the feet.
-        private void GuideWalkingWaist(Vector3 top, Vector3 hinge, Vector3 a, Vector3 b, Vector3 c,
+        private void GuideWalkingWaist(Vector3 top, Vector3 hinge, Vector3 spine1Shift, Vector3 a, Vector3 b, Vector3 c,
             float amount, ref Vector3 low, ref Vector3 middle, ref Vector3 upper, ref Quaternion rock)
         {
             var stage = holder.transform;
             var turn = stage.rotation;
             var inv = Quaternion.Inverse(turn);
             var up = stage.up;
-            var origin = driver[sourceRoot].position;
+            var origin = driver[sourceRoot].position + spine1Shift;
             float rise = sourcePelvisRest.y * modelScale - nativePelvisRest.y;
             var hips = origin + up * (rise - .018f * modelScale) + stage.forward * (.036f * modelScale);
             var desired = top - hips;
@@ -990,7 +1042,7 @@ namespace Gfl2.Destroyer
             var fit = Quaternion.FromToRotation(a + b + c, center);
             int frame = Time.frameCount;
             bool same = frame == walkWaistFrame;
-            bool follow = (same || frame == walkWaistFrame + 1) && walkLower.sqrMagnitude > .5f;
+            bool follow = frame >= walkWaistFrame && (frame - walkWaistFrame) <= 4 && walkLower.sqrMagnitude > .5f;
             float dt = same ? 0f : Mathf.Clamp(Time.deltaTime, 0f, .06f);
             Vector3 Guide(Vector3 section, Vector3 original, ref Vector3 last)
             {

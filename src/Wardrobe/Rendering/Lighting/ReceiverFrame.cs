@@ -165,7 +165,8 @@ namespace Gfl2.Destroyer.Rendering
                 float rotation=Vector3.Angle(pos.Forward,p.Forward);
                 float bodyWeight=Limit((pos.Body-p.Body).magnitude,.05f,.30f)*Limit(rotation,2f,18f);
                 float headWeight=Limit((pos.Head-p.Head).magnitude,.05f,.28f)*Limit(Quaternion.Angle(pos.HeadRotation,p.HeadRotation),1.5f,14f);
-
+                // A rapid change between the two old observations must not
+                // reappear in the first stationary frame after a turn.
                 if((p.Body-o.Body).sqrMagnitude>.30f*.30f || Vector3.Angle(p.Forward,o.Forward)>18)bodyWeight=0;
                 if((p.Head-o.Head).sqrMagnitude>.28f*.28f || Quaternion.Angle(p.HeadRotation,o.HeadRotation)>14)headWeight=0;
                 Pair(i0+1,pos.Body,p.Body,o.Body,bodyWeight);

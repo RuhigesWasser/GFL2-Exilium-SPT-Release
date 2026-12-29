@@ -243,6 +243,7 @@ namespace Gfl2.Destroyer
             return true;
         }
 
+
         // Only the central strip of the solid body matters here. A fork on
         // either side, a glow mesh or a separate decoration is not a ceiling.
         // Clip triangle edges to this strip while the imported vertices exist.
@@ -279,38 +280,123 @@ namespace Gfl2.Destroyer
             return Mathf.Max(high,a+(b-a)*((bound-x)/(y-x)));
         }
 
+        // Keep the raw span out of Stream.Read(Span)'s implicit, uncleared pool fallback.
+        private static void ReadSignatureBytes(BinaryReader r, byte[] data, int count, string error)
+        {
+            for (int offset=0;offset<count;)
+            {
+                int n=r.Read(data,offset,count-offset);
+                if (n<=0 || n>count-offset) throw new InvalidDataException(error);
+                offset+=n;
+            }
+        }
+
+        // One reclaimable exact-length scratch per size class, never a cached asset.
+        [ThreadStatic] private static WeakReference<byte[]>[] uploadScratch;
+        private static void ReadSignatureTexture(BinaryReader r, Texture2D tex)
+        {
+            long size=r.BaseStream.Length-24;
+            if (size<=0 || size>67108864-24) throw new InvalidDataException("Truncated texture payload");
+            int length=(int)size;
+            WeakReference<byte[]> slot=null;
+            byte[] bytes=null;
+            if (length>=65536 && length<8388608)
+            {
+                int bucket=System.Numerics.BitOperations.Log2((uint)length)-16;
+                var cache=uploadScratch ??= new WeakReference<byte[]>[7];
+                slot=cache[bucket] ??= new WeakReference<byte[]>(null);
+                if (slot.TryGetTarget(out bytes)) slot.SetTarget(null); // Nested loads cannot borrow our buffer.
+            }
+            if (bytes==null || bytes.Length!=length) bytes=GC.AllocateUninitializedArray<byte>(length);
+            try
+            {
+                ReadSignatureBytes(r,bytes,length,"Truncated texture payload");
+                Gfl2Bool.LoadRawTextureData(tex,bytes); // Pins precisely bytes.Length for the synchronous call.
+            }
+            finally
+            {
+                Array.Clear(bytes,0,length);
+                slot?.SetTarget(bytes);
+            }
+        }
+
+        private static void ReadSignatureVertices(BinaryReader r, int stride, Vector3[] positions, Vector3[] normals,
+            Vector2[] uv, Vector4[] tangents, Vector2[] uv2, Color[] colors)
+        {
+            int width=stride*4, block=Math.Min(positions.Length,65536/width);
+            var bytes=System.Buffers.ArrayPool<byte>.Shared.Rent(block*width);
+            try
+            {
+                for (int start=0;start<positions.Length;start+=block)
+                {
+                    int end=Math.Min(start+block,positions.Length), length=(end-start)*width;
+                    ReadSignatureBytes(r,bytes,length,"Truncated mesh vertices");
+                    var f=System.Runtime.InteropServices.MemoryMarshal.Cast<byte,float>(new ReadOnlySpan<byte>(bytes,0,length));
+                    for (int i=start,j=0;i<end;i++,j+=stride)
+                    {
+                        positions[i] = new Vector3(f[j],f[j+1],f[j+2]);
+                        normals[i] = new Vector3(f[j+3],f[j+4],f[j+5]);
+                        uv[i] = new Vector2(f[j+6],f[j+7]);
+                        tangents[i] = new Vector4(f[j+8],f[j+9],f[j+10],f[j+11]);
+                        if (uv2!=null)
+                        {
+                            uv2[i] = new Vector2(f[j+12], f[j+13]);
+                            colors[i] = new Color(f[j+14],f[j+15],f[j+16],f[j+17]);
+                        }
+                    }
+                }
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(bytes,clearArray:true); }
+        }
+
+        private static void ReadSignatureIndices(BinaryReader r, int[] indices)
+        {
+            const string error="Truncated mesh indices";
+            if (indices.Length==0) return;
+            var streamType=r.BaseStream.GetType();
+            if (r.GetType()==typeof(BinaryReader) && (streamType==typeof(FileStream) || streamType==typeof(MemoryStream)))
+            {
+                var remaining=System.Runtime.InteropServices.MemoryMarshal.AsBytes(indices.AsSpan());
+                while (!remaining.IsEmpty)
+                {
+                    int n=r.Read(remaining);
+                    if (n<=0 || n>remaining.Length) throw new InvalidDataException(error);
+                    remaining=remaining.Slice(n);
+                }
+                return;
+            }
+            int length=indices.Length*4;
+            var bytes=System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Min(65536,length));
+            try
+            {
+                for (int offset=0;offset<length;)
+                {
+                    int count=Math.Min(65536,length-offset);
+                    ReadSignatureBytes(r,bytes,count,error);
+                    Buffer.BlockCopy(bytes,0,indices,offset,count);
+                    offset+=count;
+                }
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(bytes,clearArray:true); }
+        }
         private static Mesh MeshAsset(string id, SignatureVisualLease lease, bool keepReadable = false,bool pane=false,string owner=null,Transform contactPart=null,bool separate=false)
         {
             string cacheKey = keepReadable ? "fx:" + id : id;
             if (lease.Meshes.TryGetValue(cacheKey,out Mesh cached)) return cached;
-            using (var r = Open("meshes",id))
+            using (var r = lease.SceneTextures == null ? Open("meshes",id) : SceneTexture(lease.SceneTextures,id, true))
             {
                 int version = r.ReadInt32(), count = r.ReadInt32(), groups = r.ReadInt32();
                 int stride = version == 2 ? 18 : 12;
                 if ((version != 1 && version != 2) || count < 1 || count > 1000000 || groups < 1 || groups > 256 ||
                     count * stride * 4L > r.BaseStream.Length - 12) throw new InvalidDataException("Bad mesh");
+                if (lease.World && !lease.FirstPerson) lease.PayloadBytes501+=r.BaseStream.Length;
                 var positions = new Vector3[count];
                 var normals = new Vector3[count];
                 var uv = new Vector2[count];
                 var tangents = new Vector4[count];
                 var uv2 = version == 2 ? new Vector2[count] : null;
                 var colors = version == 2 ? new Color[count] : null;
-                var f = new float[count * stride];
-                var vBytes = r.ReadBytes(f.Length * 4);
-                if (vBytes.Length != f.Length * 4) throw new InvalidDataException("Truncated mesh vertices");
-                Buffer.BlockCopy(vBytes, 0, f, 0, vBytes.Length);
-                for (int i=0,j=0;i<count;i++,j+=stride)
-                {
-                    positions[i] = new Vector3(f[j],f[j+1],f[j+2]);
-                    normals[i] = new Vector3(f[j+3],f[j+4],f[j+5]);
-                    uv[i] = new Vector2(f[j+6],f[j+7]);
-                    tangents[i] = new Vector4(f[j+8],f[j+9],f[j+10],f[j+11]);
-                    if (version == 2)
-                    {
-                        uv2[i] = new Vector2(f[j+12], f[j+13]);
-                        colors[i] = new Color(f[j+14],f[j+15],f[j+16],f[j+17]);
-                    }
-                }
+                ReadSignatureVertices(r,stride,positions,normals,uv,tangents,uv2,colors);
                 var mesh = new Mesh { name = "Signature_" + id.Substring(0,12) };
                 lease.Meshes.Add(cacheKey,mesh);
                 if (count > 65535) mesh.indexFormat = IndexFormat.UInt32;
@@ -349,9 +435,7 @@ namespace Gfl2.Destroyer
                     if (n<0 || n%3!=0 || n>6000000 || n*4L > r.BaseStream.Length-r.BaseStream.Position)
                         throw new InvalidDataException("Bad indices");
                     var indices = new int[n];
-                    var iBytes = r.ReadBytes(n * 4);
-                    if (iBytes.Length != n * 4) throw new InvalidDataException("Truncated mesh indices");
-                    Buffer.BlockCopy(iBytes, 0, indices, 0, iBytes.Length);
+                    ReadSignatureIndices(r,indices);
                     for (int k = 0; k < n; k++)
                         if ((uint)indices[k] >= (uint)count)
                             throw new InvalidDataException("Mesh index out of vertex bounds");
@@ -398,7 +482,7 @@ namespace Gfl2.Destroyer
         {
             if (string.IsNullOrEmpty(id)) return null;
             if (lease.Textures.TryGetValue(id,out Texture2D cached)) return cached;
-            using (var r = Open("textures",id))
+            using (var r = lease.SceneTextures == null ? Open("textures",id) : SceneTexture(lease.SceneTextures,id))
             {
                 int version = r.ReadInt32(), w = r.ReadInt32(), h = r.ReadInt32(), format = r.ReadInt32();
                 int levels = r.ReadInt32(), linear = r.ReadInt32();
@@ -407,7 +491,8 @@ namespace Gfl2.Destroyer
                 var tex = new Texture2D(w,h,(TextureFormat)format,levels,linear!=0);
                 lease.Textures.Add(id,tex);
                 tex.name = "Signature_" + id.Substring(0,12);
-                Gfl2Bool.LoadRawTextureData(tex, r.ReadBytes((int)r.BaseStream.Length-24));
+                ReadSignatureTexture(r,tex);
+                if (lease.World && !lease.FirstPerson) lease.PayloadBytes501+=r.BaseStream.Length;
                 tex.Apply(false,true);
                 return tex;
             }
@@ -429,7 +514,7 @@ namespace Gfl2.Destroyer
             if (data.overlay) return EffectSurface(data, lease);
             var native = StudioSurface(data,lease);
             if (native != null) return native;
-
+            // Old R1 folders retain their packed Standard maps until their asset update arrives.
             var shader = Shader.Find("Standard") ?? Shader.Find(data.alpha ? "Unlit/Transparent" : "Unlit/Texture") ?? Shader.Find("Sprites/Default");
             if (!shader) throw new InvalidOperationException("No compatible preview shader");
             var mat = lease.Own(new Material(shader) { name = data.name });
@@ -466,7 +551,9 @@ namespace Gfl2.Destroyer
     internal sealed class SignatureVisualLease : MonoBehaviour
     {
         public SignatureVisualLease(IntPtr ptr) : base(ptr) { }
+        internal long PayloadBytes501;
         internal bool LinearTarget, Held, World, FirstPerson;
+        internal string SceneTextures;
         internal bool HasLayeredBody;
         internal HandEnvelope HandHull;
         internal Transform MovingSection;

@@ -25,6 +25,8 @@ namespace Gfl2.Destroyer
     internal sealed partial class WardrobePage
     {
         private const float StudioX=28f,StudioY=125f;
+        private const float FinishHeaderCenter=526f,FinishRailCenter=628f,FinishActionCenter=736f;
+        private const float FinishCardWidth=156f,FinishCardHeight=112f;
         private int browseFilter;
         private bool studioAutoHome=true;
         private readonly List<SocketWire> studioWires = new List<SocketWire>();
@@ -52,7 +54,12 @@ namespace Gfl2.Destroyer
                 Rendering.Plugin.Log?.LogError("[SignatureStudio] Failed to create SignatureViewer: " + ex);
                 signatureViewer = null;
             }
-            Surface(area,"rail",0,495,1208,305);
+            // rail.png is 2x art. Its two horizontal rules sit at logical y=76 and 226.
+            // Keep their spacing and extend only the clamped, solid bottom edge to the foot of the stage.
+            const float railTop=FinishRailCenter-152f;
+            const float railHeight=StageH-railTop,uvHeight=railHeight/305f;
+            var rail=Surface(area,"rail",0,railTop,LogicW,railHeight);
+            if(rail)rail.uvRect=new Rect(0,1f-uvHeight,1,uvHeight);
             signatureControls=Box(area,"SignatureControls",0,0,LogicW,StageH);
             RefreshSignaturePreview(true);
             DrawSignatureControls();
@@ -127,7 +134,7 @@ namespace Gfl2.Destroyer
         {
             if(type==commanderType)return;
             GuardLeaveCurrentScreen(()=>{
-
+                // Discard only the previous category's unsaved preview when navigating.
                 commanderPlan=commanderSaved.Copy();
                 commanderPreviewErrors.Clear();
                 SetCommanderCategory(type);
@@ -190,7 +197,8 @@ namespace Gfl2.Destroyer
             ConsoleText(root,"Type",person+"   /   "+group+ExiliumLanguage.Choice("幻化    ·    专武原型"," Skin    ·    Base Weapon"),127,8,452,23,13,ConsoleSoft);
             signatureTitle=ConsoleText(root,"WeaponTitle",titleSkin,126,29,460,36,25,Color.white);
             string state=!signaturePreviewReady?"预览不可用":dirty?"正在预览":!applied?"正在使用原枪":commander?"本类已启用":"已应用";
-            ConsoleText(root,"AppliedState",state,600,13,240,23,15,dirty?ConsoleAmber:applied?ConsoleTeal:ConsoleSoft,TextAnchor.MiddleRight);
+            float statusWidth=!commander && IsEscortPreview ? 578f : 240f;
+            ConsoleText(root,"AppliedState",state,600,13,statusWidth,23,15,dirty?ConsoleAmber:applied?ConsoleTeal:ConsoleSoft,TextAnchor.MiddleRight);
             if(commander)
             {
                 ConsoleText(root,"Scope",ExiliumLanguage.Choice("指挥官第一人称  /  ","First person  /  ")+ExiliumLanguage.Display(CommanderSummary()),510,36,330,23,12,ConsoleSoft,TextAnchor.MiddleRight,false);
@@ -213,18 +221,9 @@ namespace Gfl2.Destroyer
             }
             else
             {
-                ConsoleText(root,"Scope",ExiliumLanguage.Choice("仅调整 "+person+" 的专武外观","Weapon appearance for "+person+" only"),495,35,345,25,13,ConsoleSoft,TextAnchor.MiddleRight,false);
-                if(IsEscortPreview)
-                {
-                    ConsoleButton(root,"Replay","secondary",865,17,148,40,"refresh","重播出场",()=>plugin.ReplaySignature(),14);
-                    ConsoleButton(root,"Inspect","secondary",1029,17,148,40,"eye","人形检视",()=>{
-                        if(!plugin.InspectSignature())EnqueueSystemToast("人形检视","该人形暂无可用的检视动作","","muted");
-                    },14);
-                }
-                else
-                {
+                ConsoleText(root,"Scope",ExiliumLanguage.Choice("仅调整 "+person+" 的专武外观","Weapon appearance for "+person+" only"),IsEscortPreview?600:495,36,IsEscortPreview?statusWidth:345,25,13,ConsoleSoft,TextAnchor.MiddleRight,false);
+                if(!IsEscortPreview)
                     ConsoleText(root,"NativeSlot","主战席维持实际持械",866,14,311,46,16,ConsoleTeal,TextAnchor.MiddleRight);
-                }
                 if(loungeChoice!=null)RawIcon(root,"OwnerAvatar",HeadTexture(loungeChoice.Character,loungeChoice.Skin),32,80,38,38,Color.white);
                 ConsoleText(root,"Doll",person,80,79,240,40,18,ConsolePale);
                 ConsoleText(root,"Note",IsEscortPreview?"左侧同步试穿，应用后随人形保存":"仅预览该人形的专武外观",346,80,830,38,14,ConsoleSoft,TextAnchor.MiddleRight,false);
@@ -268,30 +267,36 @@ namespace Gfl2.Destroyer
             int selected=SelectedSignatureFinish;
             var chosenFinish=isPart?book.Part(selected):skin;
             string activeName=chosenFinish==null?(selected<0?"隐藏配件":"随武器显示"):CommanderTitle(chosenFinish);
-            ConsoleText(root,"ChoiceName",(isPart?SocketTitle(signatureSlot):ExiliumLanguage.Display("武器涂装"))+"   /   "+ExiliumLanguage.Display(activeName),32,509,545,36,20,ConsolePale);
+            ConsoleText(root,"ChoiceName",(isPart?SocketTitle(signatureSlot):ExiliumLanguage.Display("武器涂装"))+"   /   "+ExiliumLanguage.Display(activeName),32,FinishHeaderCenter-18,isPart?545:822,36,20,ConsolePale);
             if(isPart)
             {
-                ConsoleButton(root,"Inherit",selected==0?"sub_active":"sub",589,509,118,37,null,"随武器显示",()=>ChooseSignatureFinish(0),13);
-                ConsoleButton(root,"Hide",selected<0?"sub_active":"sub",713,509,118,37,null,"隐藏配件",()=>ChooseSignatureFinish(-1),13);
+                ConsoleButton(root,"Inherit",selected==0?"sub_active":"sub",589,FinishHeaderCenter-18.5f,118,37,null,"随武器显示",()=>ChooseSignatureFinish(0),13);
+                ConsoleButton(root,"Hide",selected<0?"sub_active":"sub",713,FinishHeaderCenter-18.5f,118,37,null,"隐藏配件",()=>ChooseSignatureFinish(-1),13);
             }
-            ConsoleButton(root,"WeaponTab",isPart?"class":"class_on",875,508,146,39,"weapon","武器涂装",()=>SelectSocket(null),14);
-            ConsoleButton(root,"PartsTab",isPart?"class_on":"class",1030,508,146,39,"scope",supported.Length==0?"无配件位":"配件涂装",()=>{
+            ConsoleButton(root,"WeaponTab",isPart?"class":"class_on",875,FinishHeaderCenter-19.5f,146,39,"weapon","武器涂装",()=>SelectSocket(null),14);
+            ConsoleButton(root,"PartsTab",isPart?"class_on":"class",1030,FinishHeaderCenter-19.5f,146,39,"scope",supported.Length==0?"无配件位":"配件涂装",()=>{
                 if(!isPart && supported.Length>0) SelectSocket(supported[0]);
             },14,supported.Length>0);
 
             commanderGrid=Box(root,"CatalogResults",0,0,LogicW,StageH);
+            // The parts catalog has no weapon filters. Use their space for the search field.
+            float searchWidth=isPart?432f:214f;
             InputField input=null;
-            input=Input(root,"按名称查找",31,704,214,37,commanderQuery,true,q=>{
+            RectTransform clear=null;
+            input=Input(root,"按名称查找",32,FinishActionCenter-20,searchWidth,40,commanderQuery,true,q=>{
                 commanderQuery=q;
                 signaturePage=0;
+                if(clear)clear.gameObject.SetActive(!string.IsNullOrEmpty(q));
                 // onValueChanged runs before InputField updates its placeholder.
                 // Settle the label before measuring titles can rebuild the font atlas.
                 if(input) input.ForceLabelUpdate();
                 RefreshSignaturePage();
             });
-            var clear=Box(root,"清空",210,706,33,33);
-            Mark(clear,"close",7,7,19,ConsoleSoft);
+            input.placeholder.color=ConsoleSoft;
+            clear=Box(root,"清空",32+searchWidth-30,FinishActionCenter-15,30,30);
+            Mark(clear,"close",6,6,18,ConsoleSoft);
             ConsoleTap(clear,()=>{if(input)input.text="";});
+            clear.gameObject.SetActive(!string.IsNullOrEmpty(commanderQuery));
             if(!isPart)
             {
                 // Keep every filter visible; a selection changes only the list, never a stored look.
@@ -300,7 +305,7 @@ namespace Gfl2.Destroyer
                 {
                     int filter=i;
                     ConsoleButton(root,"Filter_"+filter,browseFilter==filter?"sub_active":"sub",
-                        258+i*70,704,66,37,null,names[i],()=>{
+                        258+i*70,FinishActionCenter-20,66,40,null,names[i],()=>{
                             browseFilter=filter;
                             commanderPickBase=commander && browseFilter==1;
                             FocusSelectedFinish();
@@ -308,11 +313,11 @@ namespace Gfl2.Destroyer
                         },13);
                 }
             }
-            ConsoleButton(root,"ResetLook","secondary",654,704,148,40,"resetlook",commander?"还原原型":"恢复默认",()=>ResetStudio(false),13);
-            ConsoleButton(root,"Undo","secondary",813,704,148,40,"back","撤销试用",()=>ResetStudio(true),13,dirty||!signaturePreviewReady);
+            ConsoleButton(root,"ResetLook","secondary",654,FinishActionCenter-20,148,40,"resetlook",commander?"还原原型":"恢复默认",()=>ResetStudio(false),13);
+            ConsoleButton(root,"Undo","secondary",813,FinishActionCenter-20,148,40,"back","撤销试用",()=>ResetStudio(true),13,dirty||!signaturePreviewReady);
             bool canApply=signaturePreviewReady && (dirty||!applied);
             string apply=canApply?(commander?(commanderSaved.enabled?ExiliumLanguage.Choice("应用到","Apply to ")+group:commanderTypes.Any(i=>i!=commanderType&&commanderSaved.For(i).enabled)?"应用并恢复全部":"应用并启用"):ExiliumLanguage.Choice("应用到","Apply to ")+person):signaturePreviewReady?"已应用":"不可应用";
-            ConsoleButton(root,"ApplyFinish",canApply?"dispatch":signaturePreviewReady?"saved":"inactive",980,699,196,48,"check",apply,()=>{
+            ConsoleButton(root,"ApplyFinish",canApply?"dispatch":signaturePreviewReady?"saved":"inactive",980,FinishActionCenter-24,196,48,"check",apply,()=>{
                 if(SaveSignature())DrawSignatureControls();
             },16,canApply);
             var last=commander?commanderSaved.For(commanderType).look:signatureSaved;
@@ -324,11 +329,12 @@ namespace Gfl2.Destroyer
                 var prev=book.Part(v);
                 appliedName+= "    /    "+SocketTitle(signatureSlot,true)+" · "+(prev==null?ExiliumLanguage.Display(v<0?"隐藏":"随武器"):CommanderTitle(prev));
             }
-            ConsoleText(root,"Current",ExiliumLanguage.Choice("当前使用  /  ","Equipped  /  ")+appliedName,32,754,506,27,14,ConsoleTeal,TextAnchor.MiddleLeft,false);
+            ConsoleText(root,"Current",ExiliumLanguage.Choice("当前使用  /  ","Equipped  /  ")+appliedName,32,FinishActionCenter+29,680,26,14,ConsoleTeal,TextAnchor.MiddleLeft,false);
             string tip=commander?CommanderImpact():"仅改变外观，不影响出击配装与战斗属性";
-            ConsoleText(root,"ApplyScope",tip,545,754,630,27,13,ConsoleSoft,TextAnchor.MiddleRight,false);
+            ConsoleText(root,"ApplyScope",tip,730,FinishActionCenter+29,446,26,13,ConsoleSoft,TextAnchor.MiddleRight,false);
             RefreshSignaturePage();
         }
+
 
         private void RefreshSignaturePage()
         {
@@ -342,7 +348,11 @@ namespace Gfl2.Destroyer
             var saved=IsCommanderSignature?commanderSaved.For(commanderType).look:signatureSaved;
             int equipped=saved.At(signatureSlot?.slot??0);
             int home=IsCommanderSignature?CommanderEntry.baseSkin:signatureDoll.skinId;
-            var row=Box(commanderGrid,"FinishRail",32,560,1144,119);
+            const float pitch=FinishCardWidth+8f;
+            const float rowWidth=(FinishesPerPage-1)*pitch+FinishCardWidth;
+            const float side=(LogicW-rowWidth)*.5f;
+            const float top=FinishRailCenter-FinishCardHeight*.5f;
+            var row=Box(commanderGrid,"FinishRail",side,top,rowWidth,FinishCardHeight);
             var scroll=row.gameObject.AddComponent<FinishRailScroll>();
             void Flip(int step)
             {
@@ -353,7 +363,7 @@ namespace Gfl2.Destroyer
             scroll.Flip=Flip;
             if(items.Length==0)
             {
-                ConsoleText(row,"Empty",string.IsNullOrWhiteSpace(commanderQuery)?"暂无可选涂装，请切换筛选类别":"没有符合的款式，请清空或更换关键词",12,10,1120,88,18,ConsoleSoft,TextAnchor.MiddleCenter);
+                ConsoleText(row,"Empty",string.IsNullOrWhiteSpace(commanderQuery)?"暂无可选涂装，请切换筛选类别":"没有符合的款式，请清空或更换关键词",0,0,rowWidth,FinishCardHeight,18,ConsoleSoft,TextAnchor.MiddleCenter);
             }
             for(int i=0;i<FinishesPerPage;i++)
             {
@@ -362,9 +372,8 @@ namespace Gfl2.Destroyer
                 var item=items[index];
                 bool ready=plugin.Signatures.Installed(item);
                 bool chosen=item.id==selected;
-                float x=i*164;
-                var cell=Box(row,"Finish_"+item.id,x,0,156,112);
-                Surface(cell,chosen?"swatch_selected":"swatch_plain",0,0,156,112);
+                var cell=Box(row,"Finish_"+item.id,i*pitch,0,FinishCardWidth,FinishCardHeight);
+                Surface(cell,chosen?"swatch_selected":"swatch_plain",0,0,FinishCardWidth,FinishCardHeight);
                 // Keep the active check, status and title outside every thumbnail's artwork.
                 DrawFinishArt(cell,"Art",item,7,23,142,54);
                 Color rank=item.rank>=5?C(249,182,51):item.rank==4?C(194,147,240):C(123,187,218);
@@ -373,19 +382,20 @@ namespace Gfl2.Destroyer
                 string flag=!ready?"缺少资源":enabled && item.id==equipped?"使用中":signatureSlot==null && item.id==home?(IsCommanderSignature?"原型":"默认"):"";
                 if(flag!="")
                 {
-                    Image(cell,"Tag",5,4,56,17,C(9,22,28,234));
-                    ConsoleText(cell,"State",flag,5,4,56,17,11,flag=="使用中"?ConsoleTeal:ConsoleSoft,TextAnchor.MiddleCenter);
+                    float tagWidth=ready?56:94;
+                    Image(cell,"Tag",5,4,tagWidth,17,C(9,22,28,234));
+                    ConsoleText(cell,"State",flag,5,4,tagWidth,17,11,flag=="使用中"?ConsoleTeal:ConsoleSoft,TextAnchor.MiddleCenter);
                 }
                 ConsoleTap(cell,()=>ChooseSignatureFinish(item.id),ready);
             }
             for(int i=0;i<2;i++)
             {
                 bool back=i==0;
-                var turn=Box(commanderGrid,back?"上一页":"下一页",back?0:1178,562,30,106);
-                Mark(turn,back?"prev":"next",3,41,24,ConsolePale);
+                var turn=Box(commanderGrid,back?"上一页":"下一页",back?0:LogicW-side,top,side,FinishCardHeight);
+                Mark(turn,back?"prev":"next",(side-24)*.5f,(FinishCardHeight-24)*.5f,24,ConsolePale);
                 ConsoleTap(turn,()=>Flip(back?-1:1),back?signaturePage>0:signaturePage+1<pages);
             }
-            ConsoleText(commanderGrid,"Page",(signaturePage+1)+"  /  "+pages+ExiliumLanguage.Choice("     共 "+items.Length+" 款","     "+items.Length+" total"),473,703,173,40,13,ConsoleSoft,TextAnchor.MiddleCenter);
+            ConsoleText(commanderGrid,"Page",(signaturePage+1)+"  /  "+pages+ExiliumLanguage.Choice("     共 "+items.Length+" 款","     "+items.Length+" total"),473,FinishActionCenter-20,173,40,13,ConsoleSoft,TextAnchor.MiddleCenter);
             PruneImages();
         }
     }

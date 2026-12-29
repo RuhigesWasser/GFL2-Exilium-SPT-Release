@@ -20,6 +20,8 @@ namespace Gfl2.Destroyer
             internal string ProfileId;
             internal bool IsFriendly;
             internal bool IsEscort;
+            internal bool AllyFromBotGroup;
+            internal int ServiceSeat;
             internal WildSpawnType? Role;
         }
 
@@ -50,6 +52,7 @@ namespace Gfl2.Destroyer
                 byId.Clear();
                 equipment.Clear();
                 seats.Clear();
+                activeEscorts.Clear();
                 miyako.Reset();
                 world = current;
                 errorReported = false;
@@ -69,6 +72,11 @@ namespace Gfl2.Destroyer
             if (players == null) return;
             activeEscorts.Clear();
             for (int i = 0; i < players.Count; i++) Observe(players[i], current.MainPlayer);
+            ApplyEscortSeats();
+        }
+
+        private void ApplyEscortSeats()
+        {
             seats.Update(activeEscorts);
             foreach (var item in activeEscorts)
             {
@@ -86,6 +94,7 @@ namespace Gfl2.Destroyer
                 byId.Clear();
                 equipment.Clear();
                 seats.Clear();
+                activeEscorts.Clear();
                 miyako.Reset();
                 world = current;
                 errorReported = false;
@@ -101,18 +110,9 @@ namespace Gfl2.Destroyer
             }
             if (!rules.Active || main == null || Gfl2Ref.Same(player, main)) return;
             miyako.Refresh();
-            activeEscorts.Clear();
-            Observe(player, main);
-            if (activeEscorts.Count > 0)
-            {
-                seats.Update(activeEscorts);
-                foreach (var item in activeEscorts)
-                {
-                    int slot = seats.Get(item.Id);
-                    if (byId.TryGetValue(item.Id, out var rec))
-                        rec.Target = slot > 0 && slot <= WardrobeAssignments.EscortSeats ? "escort." + slot : null;
-                }
-            }
+            // This callback observes one actor, not a new roster. Keep other
+            // members' reservations until the next full RegisteredPlayers scan.
+            if (Observe(player, main, true)) ApplyEscortSeats();
         }
 
         internal bool TryResolveWithFallback(PlayerBody body, string profile, string gearId, EPlayerSide side, out string selection)
@@ -148,15 +148,27 @@ namespace Gfl2.Destroyer
             return false;
         }
 
-        private void Observe(IPlayer player, Player main)
+        private bool ForgetReservation(string id)
         {
-            if (player == null || Gfl2Ref.Same(player, main)) return;
+            bool removed = false;
+            for (int i = activeEscorts.Count - 1; i >= 0; i--)
+            {
+                if (activeEscorts[i].Id != id) continue;
+                activeEscorts.RemoveAt(i);
+                removed = true;
+            }
+            return removed;
+        }
+
+        private bool Observe(IPlayer player, Player main, bool incremental = false)
+        {
+            if (player == null || Gfl2Ref.Same(player, main)) return false;
+            string id = null;
             try
             {
-                string id = player.ProfileId;
-                if (string.IsNullOrEmpty(id) || id == main.ProfileId) return;
-                if (byId.ContainsKey(id) && player.HealthController != null && !player.HealthController.IsAlive) return;
-
+                id = player.ProfileId;
+                if (string.IsNullOrEmpty(id) || id == main.ProfileId) return false;
+                if (byId.ContainsKey(id) && player.HealthController != null && !player.HealthController.IsAlive) return false;
                 int seat;
                 var member = miyako.Relation(main.ProfileId, id, out seat);
                 var gear = player.PlayerBody?.Equipment;
@@ -171,7 +183,7 @@ namespace Gfl2.Destroyer
                 if (member == MiyakoMember.Unknown && !isBuiltInEchelon && registeredEscort == null && !isAiActor)
                 {
                     byId.Remove(id);
-                    return;
+                    return incremental && ForgetReservation(id);
                 }
 
                 string nick = player.Profile?.Nickname;
@@ -184,6 +196,9 @@ namespace Gfl2.Destroyer
                 if (nick == null && registeredEscort != null) nick = registeredEscort.nickname;
 
                 bool coOpSquadEscort = ai == null && isAiActor && !string.IsNullOrEmpty(main.GroupId) && player.GroupId == main.GroupId;
+                // A local bot can have a group before it receives its BotOwner.
+                // Only remote AI needs the ownerless co-op fallback.
+                coOpSquadEscort = coOpSquadEscort && remote != null && member == MiyakoMember.Unknown;
                 WildSpawnType? role = player.Profile?.Info?.Settings?.Role;
                 var birthRole = AppearanceLifecycle.KnownRole(id);
                 if (birthRole.HasValue && birthRole.Value != WildSpawnType.assault && (!role.HasValue || role.Value == WildSpawnType.assault))
@@ -194,19 +209,21 @@ namespace Gfl2.Destroyer
                 string target = null;
                 bool isFriendly = false;
                 bool isEscort = false;
+                bool allyFromBotGroup = false;
 
                 if (isBuiltInEchelon || member == MiyakoMember.Ours || registeredEscort != null || coOpSquadEscort || (member == MiyakoMember.Unknown && IsEscort(ai, main)))
                 {
                     isEscort = true;
                     isFriendly = true;
-                    activeEscorts.Add(new EscortSeatRequest(id, seat));
                     if (seat > 0 && seat <= WardrobeAssignments.EscortSeats)
                         target = "escort." + seat;
                 }
-                else if (member == MiyakoMember.Other)
+                else if (member == MiyakoMember.Other
+                    || (ai == null && !string.IsNullOrEmpty(main.GroupId) && player.GroupId == main.GroupId)
+                    )
                 {
                     isFriendly = true;
-                    target = null; // Another player's escort stays vanilla unless synced
+                    target = null; // Unassigned allies keep their own appearance.
                 }
                 else
                 {
@@ -215,6 +232,7 @@ namespace Gfl2.Destroyer
                     if (g != null && !explicitEnemy && (g.IsAlly(main) || Gfl2Ref.Same(main.BotsGroup, g)))
                     {
                         isFriendly = true;
+                        allyFromBotGroup = !Gfl2Ref.Same(main.BotsGroup, g);
                         target = null;
                     }
                     else
@@ -233,35 +251,67 @@ namespace Gfl2.Destroyer
                 record.ProfileId = id;
                 record.IsFriendly = isFriendly;
                 record.IsEscort = isEscort;
+                record.AllyFromBotGroup = allyFromBotGroup;
                 record.Role = role;
                 if (gearId != null) equipment[gearId] = id;
+                // A transient failure reading an IL2CPP player must not release its seat.
+                record.ServiceSeat = seat;
+                bool removed = incremental && ForgetReservation(id);
+                if (isEscort) activeEscorts.Add(new EscortSeatRequest(id, seat));
+                if (removed) return true;
+                return isEscort;
             }
             catch (Exception ex)
             {
+                // A full refresh rebuilds the list. Keep only previously assigned
+                // members that are still in RegisteredPlayers and failed a read.
+                if (!incremental && !string.IsNullOrEmpty(id) && seats.Get(id) > 0 &&
+                    byId.TryGetValue(id, out var previous) && previous.IsEscort)
+                    activeEscorts.Add(new EscortSeatRequest(id, previous.ServiceSeat));
                 if (!errorReported)
                 {
                     warn("Actor appearance observation: " + ex.GetBaseException().Message);
                     errorReported = true;
                 }
+                return false;
             }
         }
 
         private static bool IsEscort(BotOwner bot, Player main)
         {
             return bot != null && (bot.BotFollower?.BossToFollow?.IsMe(main) == true ||
-                bot.PlayerFollowData?.IsFollower(main) == true || main.AIData?.AIBossPlayer?.Followers?.Contains(bot) == true ||
-                (main.BotsGroup != null && Gfl2Ref.Same(main.BotsGroup, bot.BotsGroup) && main.BotsGroup.Contains(bot)));
+                bot.PlayerFollowData?.IsFollower(main) == true || main.AIData?.AIBossPlayer?.Followers?.Contains(bot) == true
+                );
         }
 
         internal bool KnownAI(string profile) { return profile != null && byId.ContainsKey(profile); }
 
-        internal bool IsFriendly(string profile, string gearId)
+        internal bool IsFriendly(string profile, string gearId, Player player)
         {
             if (!Singleton<GameWorld>.Instantiated || !Gfl2Ref.Same(world, Singleton<GameWorld>.Instance)) return false;
             Actor actor = null;
             if (!string.IsNullOrEmpty(profile)) byId.TryGetValue(profile, out actor);
             if (actor == null && string.IsNullOrEmpty(profile) && !string.IsNullOrEmpty(gearId) && equipment.TryGetValue(gearId, out var alias))
                 byId.TryGetValue(alias, out actor);
+            // A native alliance can end between two appearance refreshes. Never
+            // let that snapshot consume the first hostility or damage event.
+            // Explicit escort, co-op and Miyako identities never take this path.
+            if (actor?.AllyFromBotGroup == true && !ReferenceEquals(player, null))
+            {
+                try
+                {
+                    if (player == null || !player.IsAI || player.ProfileId != actor.ProfileId) return true;
+                    var main = world.MainPlayer;
+                    var bot = player.AIData?.BotOwner;
+                    var group = bot?.BotsGroup;
+                    if (main != null && group != null && !Gfl2Ref.Same(main.BotsGroup, group) &&
+                        !Gfl2Ref.Same(EchelonRuntime.AlliedBotsGroup, group) &&
+                        (string.IsNullOrEmpty(main.GroupId) || player.GroupId != main.GroupId) &&
+                        group.IsEnemy(main) && !IsEscort(bot, main))
+                        return false;
+                }
+                catch { } // Keep protection if the native group is being torn down.
+            }
             return actor != null && actor.IsFriendly;
         }
 

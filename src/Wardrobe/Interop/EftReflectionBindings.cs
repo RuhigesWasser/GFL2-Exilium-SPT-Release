@@ -13,6 +13,11 @@ using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Uniform wrapper for EFT private/internal member bindings:
+    /// wraps <see cref="FieldInfo"/> on Mono (SPT 4.1.6) and <see cref="PropertyInfo"/> (with
+    /// IL2CPP array unwrapping where callers expect managed arrays) on IL2CPP (SPT 5.0).
+    /// </summary>
     internal sealed class EftFieldBinding
     {
         private readonly PropertyInfo prop;

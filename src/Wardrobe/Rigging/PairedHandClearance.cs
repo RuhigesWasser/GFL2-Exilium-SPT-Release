@@ -107,6 +107,7 @@ namespace Gfl2.Destroyer
             for(int i=0;i<Total;i++)ContactPad[i]=pads[i].ToArray();
         }
 
+
         // Measure the skin around each phalanx, including costume gloves.
         // Small loose ornaments must not determine a whole finger's radius.
         private void MeasurePads(List<Vector3> points,List<BoneWeight> skin,List<bool> loose,bool[] sleeveOnly,bool[] pressureMask)
@@ -263,7 +264,8 @@ namespace Gfl2.Destroyer
                 else if(envelope>next)next=envelope;
             }
             float breadth=Vector3.Distance(shape.Rest[11],shape.Rest[20]);
-
+            // A sparse glove panel can leave the deepest region between
+            // vertices. Reserve the profile of at least one curled fingertip.
             float fingertip=Mathf.Max(shape.FingerPad[SideCount+16],shape.FingerPad[SideCount+19]);
             float floor=Mathf.Min(breadth*.19f,fingertip*1.28f);
             pairSpace=Mathf.Clamp(.58f*need+.42f*next+.061f*breadth,floor,breadth*.365f);
@@ -295,6 +297,7 @@ namespace Gfl2.Destroyer
                 Turn(8,10,point,outside*amount,7f);
             }
         }
+
 
         private void SeparatePair(HandSurface frame)
         {

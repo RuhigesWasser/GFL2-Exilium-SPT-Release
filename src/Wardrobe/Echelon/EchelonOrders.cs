@@ -42,6 +42,23 @@ namespace Gfl2.Destroyer
 
     public static class EchelonOrders
     {
+        public static bool RescueThreat(float visibleThreatDistance, float shootableDistance) =>
+            visibleThreatDistance <= 15f || shootableDistance <= 35f;
+
+        // A longer bleedout never makes a live firing lane safe.
+        public static int RescuePriority(EchelonRole role, EchelonLock seatLock, bool underFire,
+            float visibleThreatDistance, float shootableDistance, bool patientExposed,
+            bool combat, int standing, int assigned)
+        {
+            if (underFire || RescueThreat(visibleThreatDistance, shootableDistance) || patientExposed) return -1;
+            if (combat && (standing <= 1 || assigned > 0 || seatLock == EchelonLock.SniperOverwatch)) return -1;
+            if (seatLock == EchelonLock.SniperOverwatch) return 4;
+            if (role == EchelonRole.Medic) return 0;
+            if (role == EchelonRole.Defender) return 1;
+            if (role == EchelonRole.Sniper) return 3;
+            return 2;
+        }
+
         public static float SniperRange(int tier, bool deployed)
         {
             if (!deployed) return 100f;
@@ -106,6 +123,7 @@ namespace Gfl2.Destroyer
 
             if (resolvedSingle == EchelonRole.Medic)
             {
+                list.Add(new EchelonWheelAction(EchelonWheelActionKind.RequestMedic, "呼叫急救"));
                 list.Add(new EchelonWheelAction(EchelonWheelActionKind.SmokeCover, "拉烟掩护"));
             }
             else if (resolvedSingle == EchelonRole.Sniper)

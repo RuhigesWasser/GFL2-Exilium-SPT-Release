@@ -28,7 +28,9 @@ namespace Gfl2.Destroyer
             nativeForward=forward;
             nativeUp=up;
             nativeNarrow=narrow;
-
+            // Establish the physical presentation before any early return.
+            // During equip the left marker travels all the way from the old
+            // receiver. Its instantaneous distance is not a model dimension.
             float span=RestingGripSpan(model);
             var refs=EftReflectionBindings.PlayerMarkersField?.GetValue(player) as Transform[];
             if (refs==null || refs.Length<2 || !refs[1] || !refs[1].IsChildOf(tree)) return;
@@ -71,7 +73,8 @@ namespace Gfl2.Destroyer
         private bool FollowNativeContact(Quaternion rotation, Vector3 scale)
         {
             if (!boundContact) return false;
-
+            // Temporary marker reparenting must not switch the visual back
+            // to an AABB fit. The cached point still travels with the host.
             if (!displayBody && nativeContact && nativeContact.gameObject.activeInHierarchy && nativeContact.IsChildOf(tree))
             {
                 var point=anchor.InverseTransformPoint(nativeContact.position);

@@ -1,0 +1,332 @@
+using System;
+using System.Collections.Generic;
+using EFT;
+using EFT.HealthSystem;
+using UnityEngine;
+
+namespace Gfl2.Destroyer
+{
+    internal static class DemoFieldCare
+    {
+        private const int Limit = 5;
+        private const float RangeSquared = 6.5f * 6.5f;
+        private static readonly Dictionary<string, (int Used, float Ready)> Patients = new(StringComparer.Ordinal);
+        private static readonly EBodyPart[] Limbs = { EBodyPart.LeftArm, EBodyPart.RightArm,
+            EBodyPart.LeftLeg, EBodyPart.RightLeg, EBodyPart.Stomach };
+        private static float nextScan;
+        private static float lastCommanderHit = float.NegativeInfinity;
+        // Borrow the existing medical movement order briefly. Only an exact matching
+        // deadline is ours. A manual call replacing it always keeps its own deadline.
+        private static EchelonMemberState approaching, stalled;
+        private static float approachUntil, approachStarted, lastProgress, bestDistance, retryAt;
+
+        internal static void ResetRaid()
+        {
+            StopApproach();
+            stalled = null;
+            retryAt = 0f;
+            Patients.Clear();
+            nextScan = 0f;
+            lastCommanderHit = float.NegativeInfinity;
+        }
+
+        internal static void CommanderHit(float now)
+        {
+            lastCommanderHit = now;
+            StopApproach("medAbort");
+        }
+
+        private static bool CanAssist(EchelonMemberState m) =>
+            DemoRoleSkills.IsCurrent(m) && DemoRoles.Resolve(m) == EchelonRole.Medic && !m.HasUrgentRescueTask &&
+            !m.IsPrimaryRescuer && !m.IsBagOpenByCommander && m.BotOwner?.Medecine?.Using != true;
+
+        private static bool Safe(EchelonMemberState m, float now) =>
+            m.BotOwner?.Memory?.IsUnderFire != true && now - Math.Max(m.LastCombatEngageTime, m.LastHostileHitAt) >= 8f;
+
+        private static bool CanApproach(EchelonMemberState m, float now) =>
+            CanAssist(m) && Safe(m, now) && m.Order == EchelonOrder.Follow && m.Lock == EchelonLock.None &&
+            m.UrgentRegroupUntil <= now && m.TacticalAction == EchelonTacticalActionType.None &&
+            (m.CombatOrder == EchelonCombatOrderType.None || m.CombatOrderUntil <= now) &&
+            m.InitiativeUntil <= now && m.BotOwner?.Memory != null && m.BotOwner.Memory.GoalEnemy?.IsVisible != true &&
+            m.BotOwner.ShootData?.Shooting != true && !EchelonRuntime.IsMemberBusyWithGrenade(m);
+
+        private static bool OwnsApproach(EchelonMemberState m) =>
+            ReferenceEquals(m, approaching) && m != null && m.MedicRequestedUntil == approachUntil;
+
+        private static void StopApproach(string reason = null)
+        {
+            var medic = approaching;
+            if (medic == null) return;
+            if (OwnsApproach(medic)) medic.MedicRequestedUntil = 0f;
+            approaching = null;
+            if (reason != null) EchelonContactStats.Note(medic, reason);
+        }
+
+        private static bool NeedsApproach(ActiveHealthController hc)
+        {
+            if (HasActiveHeavyBleeding(hc)) return true;
+            foreach (var part in MedicalParts)
+            {
+                bool vital = part == EBodyPart.Head || part == EBodyPart.Chest;
+                if (hc.IsBodyPartDestroyed(part))
+                {
+                    if (!vital) return true;
+                    continue;
+                }
+                var hp = hc.GetBodyPartHealth(part);
+                if (hp.Maximum > 0f && hp.Current < hp.Maximum * (vital ? .75f : .50f)) return true;
+            }
+            return false;
+        }
+
+        private static void ApproachCommander(Player main, float now, EchelonMemberState medic, float distanceSq)
+        {
+            if (medic == null || string.IsNullOrEmpty(main.ProfileId) || !NeedsApproach(main.ActiveHealthController))
+            {
+                StopApproach("medAbort");
+                return;
+            }
+            if (Patients.TryGetValue(main.ProfileId, out var budget) && (budget.Used >= Limit || now < budget.Ready))
+            {
+                StopApproach();
+                EchelonContactStats.Note(medic, budget.Used >= Limit ? "medExhausted" : "medCooldown");
+                return;
+            }
+            float distance = (float)Math.Sqrt(distanceSq);
+            if (!OwnsApproach(medic))
+            {
+                StopApproach();
+                approaching = medic;
+                approachStarted = lastProgress = now;
+                bestDistance = distance;
+                medic.NextMoveCommandTime = 0f;
+                EchelonContactStats.Note(medic, "medDispatch");
+            }
+            else if (distance < bestDistance - .5f)
+            {
+                lastProgress = now;
+                bestDistance = distance;
+            }
+            if (now - lastProgress >= 2.5f || now - approachStarted >= 12f)
+            {
+                stalled = medic;
+                retryAt = now + 6f;
+                StopApproach("medStall");
+                return;
+            }
+            medic.MedicRequestedUntil = approachUntil = now + .8f;
+        }
+
+        internal static void Tick(Player main, float now)
+        {
+            bool quiet = now - Math.Max(EchelonRuntime.CommanderLastHitTime, lastCommanderHit) >= 8f;
+            if (approaching != null && (!quiet || !OwnsApproach(approaching) || !CanApproach(approaching, now) ||
+                main?.ActiveHealthController?.IsAlive != true || EchelonRuntime.IsCommanderDowned ||
+                EchelonRuntime.IsPlayerDowned(main))) StopApproach("medAbort");
+            if (now < nextScan || !DemoRoleSkills.HasRolePassive(EchelonRole.Medic)) return;
+            nextScan = now + .50f;
+            // External rescue can own the downed state without setting the built-in flag.
+            if (main?.ActiveHealthController?.IsAlive != true || EchelonRuntime.IsCommanderDowned || EchelonRuntime.IsPlayerDowned(main))
+            {
+                ClearCommanderRequests();
+                return;
+            }
+            var members = EchelonRuntime.ActiveMembers;
+            bool manual = false;
+            // All medics consider the commander first. A pending call always takes precedence over autonomous care.
+            for (int i = 0; i < members.Count; ++i)
+            {
+                var medic = members[i];
+                if (medic == null || medic.MedicRequestedUntil <= now || OwnsApproach(medic)) continue;
+                manual = true;
+                StopApproach("medAbort");
+                if (!CanAssist(medic)) continue;
+                if ((main.Position - medic.Player.Position).sqrMagnitude <= 3.2f * 3.2f &&
+                    Treat(medic, main, true, now, null)) return;
+            }
+            EchelonMemberState runner = null;
+            float bestSq = float.PositiveInfinity;
+            for (int i = 0; i < members.Count; ++i)
+            {
+                var medic = members[i];
+                if (!CanAssist(medic) || (medic.MedicRequestedUntil > now && !OwnsApproach(medic))) continue;
+                if (!quiet || !Safe(medic, now))
+                {
+                    EchelonContactStats.Note(medic, "medBlocked");
+                    continue;
+                }
+                float sq = (main.Position - medic.Player.Position).sqrMagnitude;
+                if (sq <= RangeSquared)
+                {
+                    if (OwnsApproach(medic)) StopApproach();
+                    if (Treat(medic, main, false, now, null)) return;
+                    continue;
+                }
+                if (manual || (ReferenceEquals(stalled, medic) && now < retryAt) ||
+                    (approaching != null && !OwnsApproach(medic)) || !(sq < bestSq)) continue;
+                if (!CanApproach(medic, now))
+                {
+                    EchelonContactStats.Note(medic, "medBlocked");
+                    continue;
+                }
+                runner = medic;
+                bestSq = sq;
+            }
+            if (!manual && quiet) ApproachCommander(main, now, runner, bestSq);
+            for (int i = 0; i < members.Count; ++i)
+            {
+                var medic = members[i];
+                if (!CanAssist(medic) || medic.MedicRequestedUntil > now || !Safe(medic, now)) continue;
+                for (int j = 0; j < members.Count; ++j)
+                {
+                    var ally = members[j];
+                    if (i == j || !DemoRoleSkills.IsCurrent(ally) || ally.BotOwner?.Medecine?.Using == true || !Safe(ally, now) ||
+                        (medic.Player.Position - ally.Player.Position).sqrMagnitude > RangeSquared) continue;
+                    if (Treat(medic, ally.Player, false, now, ally)) return;
+                }
+                // Self-triage is only a last resort when the bot has no usable item for a heavy bleed.
+                var bot = medic.BotOwner;
+                if (bot?.Medecine != null && !EchelonRuntime.HasUsableHeavyBleedMedKit(bot.Medecine.FirstAid) &&
+                    HasActiveHeavyBleeding(medic.Player.ActiveHealthController) &&
+                    !EchelonRuntime.TryDeferSelfTriageForMedSupply(bot) && Treat(medic, medic.Player, false, now, medic))
+                    return;
+            }
+        }
+
+        private static bool Treat(EchelonMemberState medic, Player patient, bool requested, float now, EchelonMemberState ally)
+        {
+            var id = patient?.ProfileId;
+            if (string.IsNullOrEmpty(id)) return false;
+            Patients.TryGetValue(id, out var budget);
+            if (budget.Used >= Limit)
+            {
+                if (ally == null) EchelonContactStats.Note(medic, "medExhausted");
+                if (requested)
+                {
+                    medic.MedicRequestedUntil = 0f;
+                    Notice(medic, ExiliumLanguage.Choice("本局治疗次数已用完", "No treatments left this raid."));
+                }
+                return false;
+            }
+            if (now < budget.Ready - (requested ? 25f : 0f))
+            {
+                if (ally == null) EchelonContactStats.Note(medic, "medCooldown");
+                return false;
+            }
+            var hc = patient.ActiveHealthController;
+            if (hc == null || !hc.IsAlive) return false;
+            if (requested) medic.MedicRequestedUntil = 0f;
+            if (!TryHeal(hc, requested, out bool surgery))
+            {
+                if (requested) Notice(medic, ExiliumLanguage.Choice("目前无需治疗", "No treatment needed."));
+                return false;
+            }
+            Patients[id] = (++budget.Used, now + 30f);
+            EchelonContactStats.Note(medic, "medTreat");
+            if (ally == null)
+            {
+                ClearCommanderRequests();
+                EchelonContactStats.Note(medic, "medCommander");
+            }
+            string who = ally == null ? ExiliumLanguage.Choice("指挥官", "Commander") : ExiliumLanguage.Display(ally.Nickname);
+            string action = surgery ? ExiliumLanguage.Choice("战地手术", "Field surgery") : ExiliumLanguage.Choice("战地包扎", "First aid");
+            Notice(medic, $"{action} · {who}  {budget.Used}/{Limit}");
+            return true;
+        }
+
+        private static void ClearCommanderRequests()
+        {
+            StopApproach();
+            var squad = EchelonRuntime.ActiveMembers;
+            for (int i = 0; i < squad.Count; ++i)
+                if (squad[i] != null) squad[i].MedicRequestedUntil = 0f;
+        }
+
+        private static void Notice(EchelonMemberState medic, string message) =>
+            EchelonRaidManager.NotificationManagerClass_Notify($"[{ExiliumLanguage.Display(medic.Nickname)} Lv.{DemoFrame.Tier}] {message}");
+
+        private static bool HasActiveHeavyBleeding(ActiveHealthController hc)
+        {
+            if (hc == null) return false;
+            if (hc.FindActiveEffect<IHeavyBleeding>(EBodyPart.Common) != null) return true;
+            for (int i = 0; i < MedicalParts.Length; i++)
+                if (hc.FindActiveEffect<IHeavyBleeding>(MedicalParts[i]) != null) return true;
+            return false;
+        }
+
+        private static readonly EBodyPart[] MedicalParts = { EBodyPart.Head, EBodyPart.Chest, EBodyPart.Stomach,
+            EBodyPart.LeftArm, EBodyPart.RightArm, EBodyPart.LeftLeg, EBodyPart.RightLeg };
+
+        internal static bool TryHeal(ActiveHealthController hc, bool requested, out bool surgery)
+        {
+            surgery = false;
+            if (hc == null || !hc.IsAlive) return false;
+            bool trauma = HasActiveHeavyBleeding(hc);
+            if (!trauma)
+            {
+                foreach (var part in Limbs)
+                {
+                    if (!hc.IsBodyPartDestroyed(part)) continue;
+                    bool restored = DemoFrame.Tier == 5 ? hc.FullRestoreBodyPart(part) : hc.RestoreBodyPart(part, .25f);
+                    if (!restored) continue;
+                    hc.RemoveNegativeEffects(part);
+                    hc.ChangeHealth(part, Math.Max(15f, hc.GetBodyPartHealth(part).Maximum * .45f), default);
+                    surgery = true;
+                    return true;
+                }
+            }
+
+            bool NeedsAid(EBodyPart part) => hc.FindActiveEffect<ILightBleeding>(part) != null ||
+                hc.FindActiveEffect<IFracture>(part) != null;
+            bool injured = trauma || NeedsAid(EBodyPart.Common);
+            for (int i = 0; !injured && i < MedicalParts.Length; ++i)
+            {
+                var part = MedicalParts[i];
+                var hp = hc.GetBodyPartHealth(part);
+                injured = NeedsAid(part) || (hp.Maximum > 0f && !hc.IsBodyPartDestroyed(part) &&
+                    hp.Current < hp.Maximum * (requested ? .99f : .82f));
+            }
+            if (!injured) return false;
+            foreach (var part in MedicalParts)
+            {
+                hc.RemoveNegativeEffects(part);
+                if (hc.IsBodyPartDestroyed(part)) continue;
+                var hp = hc.GetBodyPartHealth(part);
+                if (hp.Maximum > 0f && hp.Current < hp.Maximum)
+                    hc.ChangeHealth(part, hp.Maximum * (DemoFrame.Tier == 5 ? .55f : .40f), default);
+            }
+            return true;
+        }
+
+        internal static void OnRevived(string rescuerId, string patientId, bool commander)
+        {
+            if (string.IsNullOrEmpty(patientId) || string.IsNullOrEmpty(rescuerId)) return;
+            try
+            {
+                if (!EchelonRuntime.TryGetMember(rescuerId, out var medic) || !DemoRoleSkills.IsCurrent(medic) ||
+                    DemoRoles.Resolve(medic) != EchelonRole.Medic) return;
+                Player patient = DemoRoleSkills.Commander;
+                if (!commander)
+                {
+                    if (!EchelonRuntime.TryGetMember(patientId, out var member) || !DemoRoleSkills.IsCurrent(member)) return;
+                    patient = member.Player;
+                }
+                if (patient == null || patient.ProfileId != patientId || patient.ActiveHealthController?.IsAlive != true) return;
+                if (commander) ClearCommanderRequests();
+                var hc = patient.ActiveHealthController;
+                hc.RemoveNegativeEffects(EBodyPart.Common);
+                foreach (var part in MedicalParts)
+                {
+                    if (hc.IsBodyPartDestroyed(part))
+                    {
+                        if (DemoFrame.Tier < 5 || !hc.FullRestoreBodyPart(part)) continue;
+                    }
+                    var hp = hc.GetBodyPartHealth(part);
+                    if (hp.Current < hp.Maximum)
+                        hc.ChangeHealth(part, (hp.Maximum - hp.Current) * (DemoFrame.Tier == 5 ? 1f : .4f), default);
+                }
+            }
+            catch (Exception ex) { DemoRoleSkills.Warn(ex); }
+        }
+    }
+}

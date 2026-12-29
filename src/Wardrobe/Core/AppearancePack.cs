@@ -4,6 +4,8 @@ using System.IO;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
+using PackIndices = Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<int>;
+using PackVertices = Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector3>;
 
 namespace Gfl2.Destroyer
 {
@@ -434,8 +436,39 @@ namespace Gfl2.Destroyer
             if (owner.gf2Materials == null || owner.descriptions == null) return null;
             for (int i = 0; i < owner.descriptions.Length && i < owner.gf2Materials.Length; i++)
                 if (string.Equals(owner.descriptions[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    owner.OriginalLibrary?.PrepareNamed501(owner.gf2Materials[i]);
                     return owner.gf2Materials[i];
+                }
             return null;
+        }
+
+        // Include all potential slots in this mesh, not only the camera's current visible subset.
+        // Unknown, dynamic or inconsistent geometry keeps the existing eager policy.
+        private bool[] ColorMaterialUsage501(int count)
+        {
+            if (!UsesNativeMaterials || count <= 0 || parts == null || parts.Length != 4 ||
+                (rigPolicy != null && rigPolicy.wearTarkovGear)) return null;
+            try
+            {
+                var mask = new bool[count];
+                int marked = 0;
+                foreach (var part in parts)
+                {
+                    if (part == null || part.Mesh == null || part.MaterialIds == null ||
+                        part.SlotMaterials != null || part.Mesh.subMeshCount != part.MaterialIds.Length) return null;
+                    for (int i = 0; i < part.MaterialIds.Length; ++i)
+                    {
+                        int id = part.MaterialIds[i];
+                        if ((uint)id >= (uint)count) return null;
+                        if (mask[id] || part.Mesh.GetIndexCount(i) == 0) continue;
+                        mask[id] = true;
+                        ++marked;
+                    }
+                }
+                return marked == 0 || marked == count ? null : mask;
+            }
+            catch (Exception) { return null; }
         }
 
         private void EnsureMaterialsReady()
@@ -445,6 +478,9 @@ namespace Gfl2.Destroyer
                 MaterialOwner.EnsureMaterialsReady();
                 if (!submeshesOptimized)
                 {
+                    var lib = MaterialOwner.OriginalLibrary;
+                    if (lib != null && MaterialOwner.gf2Materials != null)
+                        lib.PrepareMesh501(MaterialOwner.gf2Materials, ColorMaterialUsage501(MaterialOwner.gf2Materials.Length));
                     submeshesOptimized = true;
                     OptimizePackSubmeshesAndShadows();
                 }
@@ -490,7 +526,12 @@ namespace Gfl2.Destroyer
                 bool hasEnemyNative = !hasOriginal && !hasCharNative && File.Exists(Path.Combine(directory, "Materials", "enemy-native.json"));
                 if (UsesNativeMaterials && EnableOriginalShaders && (hasOriginal || hasCharNative || hasEnemyNative))
                 {
-                    try { originalLibrary = Rendering.NativeLibrary.Acquire(Path.Combine(commonDirectory, "Materials"), Path.Combine(directory, "Materials"), set, isEnemyPack, ColorMaxEdgeOverride); }
+                    try
+                    {
+                        originalLibrary = Rendering.NativeLibrary.AcquireForMesh501(
+                            Path.Combine(commonDirectory, "Materials"), Path.Combine(directory, "Materials"),
+                            set, isEnemyPack, ColorMaxEdgeOverride, ColorMaterialUsage501(set.Length));
+                    }
                     catch (Exception e) { Rendering.Plugin.Log.LogWarning("This client will use the compatible EFT renderer: " + e); }
                 }
                 if (UsesNativeMaterials) Rendering.Plugin.Log.LogInfo("Bound " + set.Length + " Destroyer material sets.");
@@ -502,12 +543,72 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Mesh.GetTriangles returns an independent snapshot. Keep it for unchanged groups.
+        // Only concatenate when more than one submesh contributes, in original encounter order.
+        private struct PackedTriangles
+        {
+            internal PackIndices Values;
+            private List<PackIndices> extra;
+            internal int Count => Values.Length;
+
+            internal void AddRange(PackIndices next)
+            {
+                (extra ??= new List<PackIndices>(2)).Add(next);
+            }
+
+            internal void Seal()
+            {
+                if (extra == null) return;
+                int total = Count;
+                foreach (var item in extra) total = checked(total + item.Length);
+                var joined = new PackIndices(total);
+                int offset = Count;
+                CopyTo(0, joined, 0, offset);
+                foreach (var item in extra)
+                {
+                    item.AsSpan().CopyTo(joined.AsSpan().Slice(offset));
+                    offset += item.Length;
+                }
+                GC.KeepAlive(extra);
+                extra = null;
+                Values = joined;
+            }
+
+            internal void CopyTo(int start, PackIndices dest, int at, int count)
+            {
+                Values.AsSpan().Slice(start, count).CopyTo(dest.AsSpan().Slice(at));
+                GC.KeepAlive(Values);
+                GC.KeepAlive(dest);
+            }
+        }
+
+        private static bool IsMicroShadow(PackVertices vertices, PackIndices indices)
+        {
+            const float limit = 0.0025f;
+            var verts = vertices.AsSpan();
+            var tris = indices.AsSpan();
+            float sum = 0f;
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+            {
+                int i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+                if ((uint)i0 >= (uint)verts.Length || (uint)i1 >= (uint)verts.Length || (uint)i2 >= (uint)verts.Length) continue;
+                Vector3 a = verts[i0];
+                Vector3 ab = verts[i1] - a;
+                Vector3 ac = verts[i2] - a;
+                sum += Vector3.Cross(ab, ac).magnitude * 0.5f;
+                // Subsequent terms are nonnegative or NaN. Neither can restore a true result.
+                if (!(sum < limit)) break;
+            }
+            GC.KeepAlive(vertices);
+            GC.KeepAlive(indices);
+            return sum > 0f && sum < limit;
+        }
         private sealed class MergedSubmeshGroup
         {
             public int MatId;
             public Material SupportMat;
             public Rendering.NativeLibrary.Surface Surface;
-            public List<int> Triangles;
+            public PackedTriangles Triangles;
             public bool IsMicroNoShadow;
             public bool FoldedIntoConsolidated;
         }
@@ -527,23 +628,11 @@ namespace Gfl2.Destroyer
                    name.IndexOf("head", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        private static float ComputeTrianglesSurfaceAreaM2(Vector3[] verts, List<int> tris)
-        {
-            if (verts == null || tris == null || tris.Count < 3) return 0f;
-            float sum = 0f;
-            int vLen = verts.Length;
-            for (int t = 0; t + 2 < tris.Count; t += 3)
-            {
-                int i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
-                if ((uint)i0 >= (uint)vLen || (uint)i1 >= (uint)vLen || (uint)i2 >= (uint)vLen) continue;
-                Vector3 a = verts[i0];
-                Vector3 ab = verts[i1] - a;
-                Vector3 ac = verts[i2] - a;
-                sum += Vector3.Cross(ab, ac).magnitude * 0.5f;
-            }
-            return sum;
-        }
 
+        // P3-1 + P3-2: Zero-vertex-change load-time submesh compaction, micro-accessory NoShadowCaster,
+        // and single-draw-call opaque shadow/coverage consolidation.
+        // Vertex buffers, vertex indices (0..vertexCount-1), and all facial BlendShapes remain 100% untouched.
+        // Male Commander (wearTarkovGear) is exempted to preserve 495-item dynamic gear-fit submesh rules.
         private void OptimizePackSubmeshesAndShadows()
         {
             if (!UsesNativeMaterials) return;
@@ -604,8 +693,7 @@ namespace Gfl2.Destroyer
                     else
                     {
                         int newIdx = merged.Count;
-                        var triList = new List<int>(tris.Length);
-                        triList.AddRange(tris);
+                        var triList = new PackedTriangles { Values = tris };
                         merged.Add(new MergedSubmeshGroup
                         {
                             MatId = mid,
@@ -622,8 +710,10 @@ namespace Gfl2.Destroyer
 
                 if (merged.Count == 0) continue;
                 mergedColorSubs += merged.Count;
+                for (int i = 0; i < merged.Count; ++i) merged[i].Triangles.Seal();
 
-                Vector3[] verts = slot <= 2 ? mesh.vertices : null;
+                // P3-2a: Disable shadows on tiny isolated decorative submeshes (< 25 cm^2, e.g. pins/earrings/buttons)
+                PackVertices verts = slot <= 2 ? mesh.vertices : null;
                 if (verts != null && verts.Length > 0)
                 {
                     for (int i = 0; i < merged.Count; i++)
@@ -631,8 +721,7 @@ namespace Gfl2.Destroyer
                         var g = merged[i];
                         if (g.Surface == null || g.Surface.NoShadowCaster || g.Surface.MergeExempt) continue;
                         if (IsProtectedBodyPartName(g.SupportMat.name)) continue;
-                        float areaM2 = ComputeTrianglesSurfaceAreaM2(verts, g.Triangles);
-                        if (areaM2 > 0f && areaM2 < 0.0025f)
+                        if (IsMicroShadow(verts, g.Triangles.Values))
                         {
                             g.IsMicroNoShadow = true;
                             microShadowOff++;
@@ -640,6 +729,7 @@ namespace Gfl2.Destroyer
                     }
                 }
 
+                // P3-1b + P3-2b: Consolidate >=2 opaque non-AlphaTest shadow casters per cull mode into 1 DrawCall
                 List<int> backFold = null, offFold = null;
                 if (slot <= 2)
                 {
@@ -670,12 +760,12 @@ namespace Gfl2.Destroyer
                 int extraSubs = (consolidateBack ? 1 : 0) + (consolidateOff ? 1 : 0);
                 if (extraSubs > 0) topologyChanged = true;
 
-                int[] backTris = null, offTris = null;
+                PackIndices backTris = null, offTris = null;
                 if (consolidateBack)
                 {
                     int totalIdx = 0;
                     for (int k = 0; k < backFold.Count; k++) totalIdx += merged[backFold[k]].Triangles.Count;
-                    backTris = new int[totalIdx];
+                    backTris = new PackIndices(totalIdx);
                     int dst = 0;
                     for (int k = 0; k < backFold.Count; k++)
                     {
@@ -689,7 +779,7 @@ namespace Gfl2.Destroyer
                 {
                     int totalIdx = 0;
                     for (int k = 0; k < offFold.Count; k++) totalIdx += merged[offFold[k]].Triangles.Count;
-                    offTris = new int[totalIdx];
+                    offTris = new PackIndices(totalIdx);
                     int dst = 0;
                     for (int k = 0; k < offFold.Count; k++)
                     {
@@ -742,7 +832,7 @@ namespace Gfl2.Destroyer
                 {
                     mesh.subMeshCount = totalSubs;
                     for (int i = 0; i < merged.Count; i++)
-                        mesh.SetTriangles(merged[i].Triangles, i, false);
+                        mesh.SetTriangles(merged[i].Triangles.Values, i, false);
                     int subAt = merged.Count;
                     if (consolidateBack) mesh.SetTriangles(backTris, subAt++, false);
                     if (consolidateOff) mesh.SetTriangles(offTris, subAt++, false);
@@ -798,6 +888,8 @@ namespace Gfl2.Destroyer
                 irisFloor=floor;
             }
         }
+
+
 
         internal bool HasExternalNativeReferences()
         {

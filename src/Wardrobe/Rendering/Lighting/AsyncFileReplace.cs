@@ -81,7 +81,7 @@ namespace Gfl2.Destroyer.Rendering
             if (!hasWork) return;
             try
             {
-                WriteAtomic(full, work.Bytes);
+                WriteAtomic(full, work.Bytes, recordMainThreadProfiler: true, label: work.Label);
             }
             catch (Exception ex)
             {
@@ -128,7 +128,7 @@ namespace Gfl2.Destroyer.Rendering
             {
                 for (int i = 0; i < leftovers.Count; i++)
                 {
-                    try { WriteAtomic(leftovers[i].Key, leftovers[i].Value.Bytes); }
+                    try { WriteAtomic(leftovers[i].Key, leftovers[i].Value.Bytes, recordMainThreadProfiler: true, label: leftovers[i].Value.Label); }
                     catch (Exception ex) { try { leftovers[i].Value.OnError?.Invoke(ex); } catch { } }
                 }
             }
@@ -175,7 +175,7 @@ namespace Gfl2.Destroyer.Rendering
 
                 try
                 {
-                    WriteAtomic(full, work.Bytes);
+                    WriteAtomic(full, work.Bytes, recordMainThreadProfiler: false, label: work.Label);
                 }
                 catch (Exception ex)
                 {
@@ -193,14 +193,13 @@ namespace Gfl2.Destroyer.Rendering
             }
         }
 
-        private static void WriteAtomic(string full, byte[] bytes)
+        private static void WriteAtomic(string full, byte[] bytes, bool recordMainThreadProfiler, string label)
         {
             string dir = Path.GetDirectoryName(full);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
             string temp = full + ".tmp";
             File.WriteAllBytes(temp, bytes);
-
             if (File.Exists(full))
                 File.Replace(temp, full, null);
             else

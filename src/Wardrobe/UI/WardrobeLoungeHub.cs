@@ -9,6 +9,14 @@ using static Gfl2.Destroyer.LockerDraw;
 
 namespace Gfl2.Destroyer
 {
+    // Screens 3–5: Elmo Private Cabin Lounge (V5.3 60-30-10 Visual Hierarchy + Zero-Stretch @2x Engine)
+    //   - Header: Staggered Non-Collinear Leather-Brass Folder Tabs (184×48 Active / 158×40 Idle) + Cabin Cornice Plaque
+    //   - 01 衣装 (Screen 3): Auto-Centering Revolving CoverFlow Closet (540×562 Hero Bay + 292×84 Linen Tailor Tag)
+    //                         + Permanently Reserved 102px Smoked-Walnut & Espresso-Suede Valet Drawer (96×30 Slider Tags)
+    //   - 02 档案 (Screen 4): 70:30 Asymmetric Cabin Desk Spread (Tilted -1.8° Leather Jacket + 492×688 Clamped Clipboard)
+    //                         + Stepped-Down Subordinate Frameless Voice Appreciation Rail
+    //   - 03 赠礼 (Screen 5): 5-Stage Progressive Bridal Covenant Banner + 3-Tier Keepsake Showcase (368×242 / 196×214 / 166×178)
+    //                         + Scalable Rarity-Weighted Suede Stash Drawer
     internal sealed partial class WardrobePage
     {
         private static readonly (int Level, string Title, string Whisper)[] GentleStageSpecs =
@@ -281,7 +289,9 @@ namespace Gfl2.Destroyer
                         : (hubTab == DollHubTab.Pack
                             ? "ELMO CABIN // 专属战术携行包"
                             : "ELMO CABIN // 步入式衣帽间"));
-                loungeCornicePlaqueText.text = ExiliumLanguage.Display(sub);
+                string caption = ExiliumTypography.Display(sub);
+                loungeCornicePlaqueText.font = WardrobeTypeface.ForLabel(caption, techFont, font);
+                loungeCornicePlaqueText.text = caption;
             }
         }
 
@@ -456,6 +466,7 @@ namespace Gfl2.Destroyer
                 Image(door, "ClosedBacking", 0, 0, 540f, cabinetH, C(20, 16, 14));
                 Stretch(Gfl2Cast.As<RectTransform>(door.Find("ClosedBacking")));
 
+                // Layer 0 (Expanded): 3D Smoked-Walnut Closet Recess + 3000K Warm Ceiling Cone (`540×562` exact @2x!)
                 var back9s = V5Sliced(door, "ClosetHeroBack", 0, 0, 540f, cabinetH,
                     "atelier_wardrobe_back", new Vector4(88f, 88f, 88f, 88f), Color.white);
                 Stretch(back9s.rectTransform);
@@ -518,10 +529,12 @@ namespace Gfl2.Destroyer
                 var colSavedDot = V5Label(colFoot, "SavedDot", "● 在穿", 14f, 44f, 140f, 18f, 10, C(234, 179, 102), TextAnchor.MiddleLeft, true);
                 var colNameTxt = V5Label(colFoot, "ColName", outfitName, 14f, 64f, 148f, 24f, 13, C(208, 192, 172), TextAnchor.MiddleLeft, true);
 
+                // Layer 2 (Expanded): Front Mitered Walnut-Brass Bezel & Threshold Sill (`540×562` exact @2x!)
                 var front9s = V5Sliced(door, "ClosetHeroFrontBezel", 0, 0, 540f, cabinetH,
                     "atelier_wardrobe_front_bezel", new Vector4(88f, 88f, 88f, 88f), Color.white);
                 Stretch(front9s.rectTransform);
 
+                // Layer 3 (Expanded): Bespoke Stitched Cream-Linen & 2-Rivet Brass Garment Tailor Tag (`292×84` EXACT @2x!)
                 var plaque = Box(door, "AtelierGarmentPlaque", 34f, cabinetH - 116f, 292f, 84f);
                 plaque.gameObject.AddComponent<RectMask2D>();
                 var plaqueGroup = plaque.gameObject.AddComponent<CanvasGroup>();
@@ -1150,6 +1163,7 @@ namespace Gfl2.Destroyer
             V5Label(jacket, "FootCode1", "ARCHIVE // " + codeSlug, 24f, 556f, 190f, 16f, 10, C(196, 166, 126, 110), TextAnchor.MiddleLeft, true, tech: true);
             V5Label(jacket, "FootCode2", "B.R.I.E.F. VERIFIED", 24f, 574f, 190f, 16f, 10, C(196, 166, 126, 90), TextAnchor.MiddleLeft, true, tech: true);
 
+            // 1B. Primary Hero: Physical Clamped Clipboard (`492 × 688` EXACT @2x `dossier_folio_clean` — Metal Clip OVER Cotton Paper!)
             const float cbW = 492f;
             const float cbH = 688f;
             var board = Box(spread, "DossierMainClipboard", 204f, 0f, cbW, cbH);
@@ -1776,6 +1790,11 @@ namespace Gfl2.Destroyer
             if (favGifts.Count == 0 && allGifts.Count > 0)
                 favGifts = allGifts.OrderByDescending(g => g.tier).Take(5).ToList();
 
+            // ============================================================================================
+            // SECTION A (y = 0..270): 3-TIER INTERNAL WEIGHT FAVORITE KEEPSAKE SHOWCASE
+            //   - Left: #1 至臻本命 Signature Wide Card (`368 × 242` EXACT @2x!)
+            //   - Right: Scalable Stepped Curio Rail (`196 × 214` Rare vs `166 × 178` Everyday Light!)
+            // ============================================================================================
             V5Label(giftShowcaseHost, "FavSecTitle", "♥ 专属偏爱私藏柜", 2f, 0f, 220f, 22f, 13, C(240, 222, 198), TextAnchor.MiddleLeft, true);
             V5Label(giftShowcaseHost, "FavSecSub", "命中偏爱享额外共鸣加成 · 依稀有度呈【至臻本命 / 甄选偏爱 / 日常偏爱】三阶陈列",
                 190f, 0f, 560f, 22f, 11, new Color(0.84f, 0.73f, 0.60f, 0.58f), TextAnchor.MiddleLeft);
@@ -1914,6 +1933,7 @@ namespace Gfl2.Destroyer
                 tabX += 54f;
             }
 
+            // Right Controls: `[● 仅看持有]` + Optional `[✧ 免消耗测试]` + `‹ 1 / N ›`
             float ctrlRight = innerW - 16f;
             BuildMiniStepButton(drawer, "PageNext", ctrlRight - 22f, 10f, "›", stashPageIdx < totalPages - 1, () =>
             {
@@ -1945,6 +1965,7 @@ namespace Gfl2.Destroyer
                 stashPageIdx = 0;
                 RebuildGiftGridOnly(keepScroll: true);
             });
+
 
             // 5×3 Compact Rarity-Weighted Suede Stash Grid (`y = 46`, 3 rows × 72px + 2 × 8px = 232px)
             if (stashFiltered.Count == 0)
@@ -1985,6 +2006,7 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Level 1: #1 至臻本命 Signature Wide Card (`368 × 242` EXACT @2x `atelier_fav_signature_wide`!)
         private void BuildSignatureHeroGiftCard(RectTransform parent, float x, float y, RefitV3GiftSpec g, Dictionary<string, int> stashCounts)
         {
             const bool devFreeGiftMode = false;
@@ -1997,6 +2019,7 @@ namespace Gfl2.Destroyer
             var cg = card.gameObject.AddComponent<CanvasGroup>();
             cg.alpha = (!devFreeGiftMode && owned <= 0) ? 0.66f : 1f;
 
+            // EXACT 368×242 @2x — 0.00% stretch!
             V5Raw(card, "SigBg", 0, 0, w, h, "atelier_fav_signature_wide", Color.white, true);
 
             // Left Velvet Pedestal EFT 3D Sprite (`left: 6.3%, top: 30.2%, width: 30.7%, height: 47.5%`)
@@ -2031,6 +2054,7 @@ namespace Gfl2.Destroyer
             RegisterInteractiveGiftNode(card, cg, stockLbl, g, isFav: true);
         }
 
+        // Level 2 (`196 × 214` `atelier_fav_rare_card`) & Level 3 (`166 × 178` `atelier_fav_light_card`) — EXACT @2x!
         private void BuildSteppedFavRailCard(RectTransform parent, float x, float y, float w, float h, bool isRare, RefitV3GiftSpec g, Dictionary<string, int> stashCounts)
         {
             const bool devFreeGiftMode = false;

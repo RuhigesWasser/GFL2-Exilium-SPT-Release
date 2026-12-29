@@ -52,6 +52,20 @@ namespace Gfl2.Destroyer
         public Door AimedDoor;
     }
 
+    /// <summary>
+    /// 3D Holographic Tactical Designator &amp; Command Zone Visualizer (pure client HUD):
+    ///   1. Crosshair Tactical Laser Designator:
+    ///      - Auto-activates while Command Wheel (Hold Y) is open, or via F12 Pre-Aim hotkey (default U).
+    ///      - Projects a subtle GFL2 holographic beam from lower-right view offset to the exact resolved target
+    ///        (never rendered inside PiP OpticCamera scopes), with wall-to-floor NavMesh snap connector,
+    ///        hostile/door 3D lock reticles, and dynamic hovered-order area ring preview.
+    ///   2. 3D Volumetric Command Zone Beacons:
+    ///      - Renders ceiling-clamped center light spires, rotating diamond cores, terrain-conformed ground rings,
+    ///        and Sniper Overwatch directional watch-sector arrows for all active &amp; ongoing squad orders.
+    ///   3. Zero-DLSS-Ghosting &amp; Zero-GC Architecture:
+    ///      - Uses per-camera `CameraEvent.AfterForwardAlpha` CommandBuffers with 2 reusable dynamic `Mesh` buffers
+    ///        (front `ZTest LessEqual` + faint through-wall `ZTest Greater`) and cached terrain-conformed rings.
+    /// </summary>
     internal sealed class EchelonTacticalVisualizer : IDisposable
     {
         private static readonly int ColorPropId = Shader.PropertyToID("_Color");
@@ -1297,6 +1311,7 @@ namespace Gfl2.Destroyer
             {
                 pillLabelStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     alignment = TextAnchor.MiddleCenter,
                     fontSize = 12,
                     fontStyle = FontStyle.Bold,

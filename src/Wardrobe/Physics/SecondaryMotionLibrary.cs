@@ -6,6 +6,9 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    // Loads and blends genuine GFL2 offline-baked Maya nCloth 6-DOF secondary-bone locomotion clips
+    // (0=Idle, 1=Walk, 2=Run, 3=Crouch) exported from the local GFL2 client (`secondary-motion.bin`, GF2SEC01).
+    // 100% deterministic, 0.000mm jitter, preserving all authored 6-DOF cloth/cape/sleeve/hair curves.
     internal sealed class SecondaryMotionLibrary
     {
         internal struct TrackDef

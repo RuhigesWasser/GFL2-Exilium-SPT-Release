@@ -60,7 +60,8 @@ namespace Gfl2.MainMenu
                 Strip(new Vector3(-13.64f+s*.66f,-.99179f,-2.22f),y,x,.48f,.032f,.84f*amber);
             Strip(new Vector3(-11.58605f,-.69f,0),x,z,.80f,.018f,.88f*blue);
             Strip(new Vector3(-4.47075f,1.239f,-1.030f),x,z,.166f,.007f,.72f*blue,.002f);
-
+            // Soft light on the air just inside the glass. These surfaces have
+            // a depth test, so closer geometry and personnel break the light.
             foreach(float col in new[]{-3.90f,3.25f}){
                 var center=new Vector3(-33.60f,2.08f,col);
                 Quad(center,z*2.55f,y*2.47f,new Color(.078f,.138f,.172f),0,true);

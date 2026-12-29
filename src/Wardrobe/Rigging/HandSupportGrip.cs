@@ -21,6 +21,10 @@ namespace Gfl2.Destroyer
             // that touches the rear surface before the bare palm does.
             private void BindWristWear(FirstPersonHandShape owner,ref Matrix4x4[] bind)
             {
+                // A raised fabric edge or a rigid bracelet can sit on the
+                // inside of the wrist. Test every connected component.
+                // A component with any finger, skin, nail or independent
+                // joint influence must stay on its existing bones.
                 var origin=owner.Rest[Wrist];
                 var direction=(owner.Rest[Elbow]-origin).normalized;
                 var inside=-Vector3.Cross(owner.Rest[14]-origin,owner.Rest[11]-owner.Rest[20]).normalized;
@@ -466,26 +470,65 @@ namespace Gfl2.Destroyer
             p[first+2]=p[first+1]+q[first+1]*shape.FingerAxis[first+1];
         }
 
-        private int handleKey;
+        // GetComponentsInChildren can reorder IL2CPP wrappers when a magazine
+        // is reparented. Compare native IDs and roles without relying on order.
+        private HashSet<(int Id,bool Handle)> supportParts=new HashSet<(int,bool)>();
+        private HashSet<(int Id,bool Handle)> nextSupportParts=new HashSet<(int,bool)>();
+        private bool hasHandle;
+        private int b25Surface=-1;
         private void TrackSupportGeometry(Transform root)
         {
-            int key=0;
-            foreach(var part in surfaces)
+            nextSupportParts.Clear();
+            hasHandle=false;
+            b25Surface=-1;
+            for(int i=0;i<surfaces.Count;i++)
             {
+                var part=surfaces[i];
                 if(!part || !part.enabled || !part.gameObject.activeInHierarchy || !SupportBranch(part.transform,root))continue;
-                key=unchecked(key*31+part.GetInstanceID());
+                hasHandle=true;
+                nextSupportParts.Add((part.GetInstanceID(),true));
+                if(part.name.StartsWith("foregrip_all_zenit_b25u_rk_1_LOD",StringComparison.OrdinalIgnoreCase))
+                    b25Surface=i;
             }
-            if(key==handleKey)return;
-            handleKey=key;
+            // A handguard can finish loading after the receiver has already
+            // been sampled. Invalidate that provisional seat, including its
+            // motion history, but keep it across mere renderer reordering.
+            foreach(var part in foreEnds)
+                if(part && part.enabled && part.gameObject.activeInHierarchy)
+                    nextSupportParts.Add((part.GetInstanceID(),false));
+            if(supportParts.SetEquals(nextSupportParts))return;
+            var previous=supportParts;
+            supportParts=nextSupportParts;
+            nextSupportParts=previous;
             retainedSurface[0]=null;sections[0]=null;chosen[0]=-1;preparedGrip[0]=default;
             consecutive[0]=0;nativeLocal[0]=default;
             haveShape[0]=false;settledPose[0]=default;neutralContact[0]=default;
         }
 
+        // RK-1 on B-25U combines the rail adapter and the 45-degree handle
+        // in one mesh. Both EFT hand poses wrap the shaft 65 mm from the
+        // mount origin. Use the attachment root since the LOD origins differ.
+        private static Vector3 B25Seat(Matrix4x4 mount,ref Matrix4x4 rig,out Vector3 right,out Vector3 up,out Vector3 front)
+        {
+            var center=mount.MultiplyPoint3x4(new Vector3(.05110f,.04082f,-.00340f));
+            up=mount.MultiplyVector(new Vector3(-1,-1,0)).normalized;
+            right=Vector3.Cross(up,Vector3.down).normalized;
+            front=Vector3.Cross(right,up).normalized;
+            // NativeHandSection reads columns in (x,-y,z). Rotate its
+            // triangle samples into the very same frame as the hand.
+            var align=Matrix4x4.identity;
+            align.SetRow(0,right);
+            align.SetRow(1,-front);
+            align.SetRow(2,up);
+            rig=align*rig;
+            var point=align.MultiplyPoint3x4(center);
+            return new Vector3(point.x,point.z,-point.y);
+        }
+
         private bool FindSupportGeometry(Matrix4x4 rig,Vector3 hand,out int found,out Vector3 center,out Vector3 extent)
         {
             found=-1;center=extent=default;
-            if(handleKey==0)return false;
+            if(!hasHandle)return false;
             Vector3 knuckles=rig.MultiplyVector(driver[11].position-driver[20].position);
             if(knuckles.z<.019f || knuckles.z<Mathf.Abs(knuckles.y)*.67f)return false;
             var middle=rig.MultiplyPoint3x4(driver[14].position);
@@ -642,7 +685,9 @@ namespace Gfl2.Destroyer
         private bool ClearNativeThumb()
         {
             var surface=targets[0];var section=sections[0];
-            if(!surface.Column || surface.Paired || surface.OffsetLoop || activeArt!=null ||
+            bool cradle=!surface.Column && !surface.Overhand && !surface.Joined;
+            if((!surface.Column && !cradle) || surface.Paired || surface.OffsetLoop || activeArt!=null ||
+               (cradle && (confidence[0]<.995f || section==null || section.Moving)) ||
                section==null || !section.HasTravel || !nativePivots[0] || confidence[0]<.17f ||
                lastGestureBlend>.01f || supportAway || wristAway)return false;
             var local=section.CoordinatesIn(nativePivots[0]);
@@ -656,19 +701,73 @@ namespace Gfl2.Destroyer
                 var point=ProbePosition(pad);
                 var coordinates=local.MultiplyPoint3x4(point);
                 if(coordinates.x>.0004f)continue;
-                float pressure=section.SignedOverlap(coordinates)+.00059f;
+                // On a horizontal fore-end measure the nearest wall, not the
+                // width of the entire stock at a bevel. Rotate the whole thumb
+                // around its base only for an actual intersection.
+                float pressure=cradle ? section.BearingDistance(coordinates) :
+                    section.SignedOverlap(coordinates)+.00059f;
+                if(cradle)
+                {
+                    if(pressure<.0003f)continue;
+                    pressure+=.00035f;
+                }
                 if(pressure<=0)continue;
                 float gain=-local.MultiplyVector(Vector3.Cross(tangent,point-p[8])).x;
-                if(gain>.023f)clearance=Mathf.Max(clearance,pressure/gain);
+                if(gain>(cradle?.018f:.023f))clearance=Mathf.Max(clearance,pressure/gain);
             }
             if(clearance<.00048f)return false;
-            var turn=Quaternion.AngleAxis(Mathf.Min(5.2f,Mathf.Rad2Deg*clearance),tangent);
+            var turn=Quaternion.AngleAxis(Mathf.Min(cradle?10f:5.2f,Mathf.Rad2Deg*clearance),tangent);
             for(int i=8;i<=10;i++)
             {
                 q[i]=turn*q[i];
                 if(i<10)p[i+1]=p[i]+q[i]*shape.FingerAxis[i];
             }
+            if(cradle && motion!=SignatureAction.Inspect && !interacting && clearance>.012f)
+                RestThumbOnWall(surface,section,local,Mathf.Min(10f,Mathf.Rad2Deg*clearance));
             return true;
+        }
+
+        // Clearing the thicker base of a layered fore-end can lift the
+        // whole thumb off the side. Let the two outer links close as a unit
+        // around the MCP, without changing IP flexion or moving the palm.
+        private void RestThumbOnWall(HandSurface surface,NativeHandSection section,Matrix4x4 local,float opening)
+        {
+            if(!shape.CanBend[8] || !shape.CanBend[9] || !shape.CanBend[10])return;
+            var axis=Vector3.Cross(p[10]-p[9],surface.Right);
+            if(axis.sqrMagnitude<.0001f)return;
+            axis.Normalize();
+            var baseFrame=Quaternion.Inverse(q[8]*shape.DigitFrame[8]);
+            var mid=q[9];var tip=q[10];var end=p[10];
+            float score=float.MaxValue;
+            Quaternion best=Quaternion.identity;
+            int count=0;
+            float limit=Mathf.Min(14f,opening*1.6f);
+            for(int k=0;k<=8;k++)
+            {
+                float degrees=limit*k/8f;
+                var turn=Quaternion.AngleAxis(degrees,axis);
+                if(k!=0 && BendInPlane(baseFrame*turn*mid*shape.DigitFrame[9],true,false,out _))continue;
+                q[9]=turn*mid;q[10]=turn*tip;
+                p[10]=p[9]+turn*(end-p[9]);
+                float pressure=0,nearest=-.016f;
+                count=0;
+                foreach(var pad in shape.OuterThumbPads)
+                {
+                    var point=local.MultiplyPoint3x4(ProbePosition(pad));
+                    if(point.x>0)continue;
+                    float d=section.BearingDistance(point);
+                    pressure=Mathf.Max(pressure,d);
+                    if(pad.Weight.boneIndex0==10){nearest=Mathf.Max(nearest,d);count++;}
+                }
+                if(k==0 && (count<3 || nearest>-.002f))break;
+                if(count<3)continue;
+                float gap=Mathf.Min(0f,nearest+.0008f);
+                float loss=gap*gap+12f*pressure*pressure+degrees*degrees*1e-9f;
+                if(k>0 && pressure>.00075f)continue;
+                if(loss<score){score=loss;best=turn;}
+            }
+            q[9]=best*mid;q[10]=best*tip;
+            p[10]=p[9]+best*(end-p[9]);
         }
 
         private Vector3[] triggerBase,triggerSpan,triggerTail;
@@ -867,6 +966,9 @@ namespace Gfl2.Destroyer
             if(limited)maxOpen=Mathf.Min(maxOpen,16f);
             if(maxOpen>2f && (bestDepth>.00065f || wraps && best>2.5e-6f))
             {
+                // A short distal arc may hit the near wall whichever way
+                // the whole digit rotates. Let the middle joint open in
+                // its own plane; test the blended skin for each proposal.
                 for(int i=1;i<=4;i++)
                 {
                     float open=maxOpen*i*.25f;

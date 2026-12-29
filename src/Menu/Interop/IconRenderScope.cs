@@ -7,6 +7,10 @@ using UnityEngine;
 
 namespace Gfl2.MainMenu
 {
+    // EFT's shared icon capture saves RenderTexture.active after the final
+    // downsample. Graphics.Blit has already selected the temporary output by
+    // then. The native restore consequently rebinds the image being returned
+    // to the pool, and a later render can inherit a recycled target.
     internal static class IconRenderScope
     {
         internal static void Install(Harmony patches)

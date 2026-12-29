@@ -5,6 +5,7 @@ using UnityEngine.Rendering;
 
 namespace Gfl2.MainMenu
 {
+
 // Chart-local light volume and suspended dust, drawn once after the relief.
 // Camera-facing dust positions are evaluated in metres so they also read
 // correctly on the way in. This renderer never receives UI input.

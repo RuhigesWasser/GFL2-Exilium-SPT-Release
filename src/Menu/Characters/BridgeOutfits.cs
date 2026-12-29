@@ -203,7 +203,8 @@ namespace Gfl2.MainMenu
                 if(current!=null)return current;
                 raw=DefaultDoll;
             }
-
+            // A legacy costume key is only a way to identify the doll. The
+            // wardrobe's committed choice always owns her costume and parts.
             var key=DollId(catalog,raw)??raw;
             string saved=RememberedLook(catalog,key);
             if(saved!=null)return saved;

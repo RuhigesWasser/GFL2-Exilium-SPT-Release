@@ -5,6 +5,9 @@ namespace Gfl2.Destroyer
 {
     internal sealed partial class FirstPersonHandPose
     {
+        // The complete result of an unchanged animation sample can ride
+        // the same surface as a rigid transform. Recheck input rotations,
+        // owner, profile and action on every call, including the camera pass.
         private struct PoseSample
         {
             internal bool Valid;
@@ -31,6 +34,8 @@ namespace Gfl2.Destroyer
             internal CommanderView Display;
             internal HandSurface Section;
             internal Vector3 Wrist;
+            internal Vector3 WristFromDriver;
+            internal Quaternion BasisFromDriver;
             internal bool WaitForTrigger;
         }
         private readonly RestContact[] neutralContact=new RestContact[2];
@@ -38,7 +43,7 @@ namespace Gfl2.Destroyer
         private readonly Quaternion[] sourceReference=new Quaternion[Total];
         private readonly Quaternion[] beforeContact=new Quaternion[Total];
 
-        private bool FromContactPose(int s,HandSurface f,CommanderView display)
+        private bool FromContactPose(int s,HandSurface f,CommanderView display,bool b25Look)
         {
             int side=s==0?0:1;
             ref var sample=ref neutralContact[side];
@@ -80,8 +85,16 @@ namespace Gfl2.Destroyer
                 if(!spawning)sample.WaitForTrigger=false;
             }
             var basis=Quaternion.LookRotation(f.Axis,f.Across);
-            p[s+Wrist]=f.Center+basis*sample.Wrist;
-            if(profile!=null && !(s==0 && f.OffsetLoop && f.Overhand && measuredHandle))
+            if(b25Look)
+            {
+                // Transport the fitted glove with the animated wrist. Holding
+                // it in rail space here would discard the start of the arc.
+                var source=driver[Wrist];
+                basis=source.rotation*sample.BasisFromDriver;
+                p[Wrist]=source.position+source.rotation*sample.WristFromDriver;
+            }
+            else p[s+Wrist]=f.Center+basis*sample.Wrist;
+            if(!b25Look && profile!=null && !(s==0 && f.OffsetLoop && f.Overhand && measuredHandle))
             {
                 // A native presentation is depth-compressed by the camera.
                 // Turning it during inspection changes the apparent span,
@@ -118,7 +131,9 @@ namespace Gfl2.Destroyer
             int side=s==0?0:1;
             var shell=display?.ContactShape;
             var profile=display==null?sections[side]:null;
-
+            // A native-only frame has no second camera solve. Commit its
+            // contact in the first pass, while a display waits for its
+            // final camera placement.
             if(display!=null && !resolvingCamera || f.Paired || shell==null && (profile==null || !profile.Ready || profile.Moving) ||
                 !haveShape[side] || inspectMix>.001f || interacting)return;
             // Do not reselect a different finger arc when the controller
@@ -131,9 +146,32 @@ namespace Gfl2.Destroyer
                 (driver[SideCount+Wrist].position-references[1].position).sqrMagnitude<.000016f &&
                 (display!=null || consecutive[side]>=1);
             if(!joined && (neutralTime<.12f || steadyMarker[side]<2 || motion!=SignatureAction.Idle || changeMix>.001f))return;
-            var inv=Quaternion.Inverse(Quaternion.LookRotation(f.Axis,f.Across));
+            var basis=Quaternion.LookRotation(f.Axis,f.Across);
+            var inv=Quaternion.Inverse(basis);
+            // The wrist and fingers now share a settled, measured seat.
+            // Hold its renderer and section together through the handoff to
+            // idle, instead of choosing a new arc while the gun is lifting.
+            // Keep movable grips, paired hands and raised loops on their own paths.
+            if(joined && side==0 && display==null && profile.DuringDraw &&
+               !f.Column && !f.Overhand && !f.OffsetLoop && !f.Joined)
+            {
+                ref var seat=ref preparedGrip[0];
+                if(seat.Section==profile && seat.Surface && seat.Surface==SelectedSurface(0) &&
+                   seat.Pivot==nativePivots[0] && seat.Surface.enabled && seat.Surface.gameObject.activeInHierarchy)
+                {
+                    retainedSurface[0]=seat.Surface;
+                    seat=default;
+                }
+            }
             neutralContact[side]=new RestContact{Display=display,Body=shell,Native=profile,Section=f,Wrist=inv*(p[s+Wrist]-f.Center),
                 WaitForTrigger=joined && side==1 && HasPrimaryProfile(f,display,out _)};
+            if(s==0 && b25Surface>=0 && display==null && f.Column)
+            {
+                var source=driver[Wrist];
+                var local=Quaternion.Inverse(source.rotation);
+                neutralContact[0].WristFromDriver=local*(p[Wrist]-source.position);
+                neutralContact[0].BasisFromDriver=local*basis;
+            }
             for(int k=s+Wrist;k<s+SideCount;k++)
             {
                 sourceReference[k]=beforeContact[k];
@@ -179,7 +217,9 @@ namespace Gfl2.Destroyer
         private void RememberRestingPose(int first,HandSurface surface,CommanderView owner)
         {
             int side=first==0?0:1;
-
+            // The pre-skinning pass does not run the complete display
+            // clearance. Never let its temporary pose satisfy the camera's
+            // cache lookup, even when the two inputs look identical.
             if(owner!=null && !resolvingCamera)return;
             ref var sample=ref settledPose[side];
             sample.Valid=haveShape[side];

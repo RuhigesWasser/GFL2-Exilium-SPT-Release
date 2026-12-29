@@ -630,6 +630,8 @@ namespace Gfl2.Destroyer
             return p.Height + Vector3.Dot(p.FloorAxis, vertex);
         }
 
+        // At rest a corner between the sparse probes can still meet the plane.
+        // Test the actual weighted surface along one axis, without baking a Mesh.
         private void GuardHemCorners()
         {
             for (int i = 0; i < particles.Length; i++)
@@ -661,6 +663,7 @@ namespace Gfl2.Destroyer
 
         private void WritePose(Transform[] proxy)
         {
+
             for (int i = 0; i < particles.Length; i++)
             {
                 ref var b = ref cut.Panels[i];

@@ -14,8 +14,17 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    // Full V2 Modular Multi-Turn Interaction, Affinity Branching & Situational Easter-Egg Engine:
+    //   1. Strict Male Commander Skin Lock (`gfl2.commandermale.cn29186`): never treats doll skins as Commander!
+    //   2. Solo-Duo (`双人独处`, 1 alive companion & 1 alive GFL2 doll) vs Multi-Doll Squad (`>= 2` dolls) separation.
+    //   3. Strict Squad Affinity Consistency Gate (`AllLow` vs `AllHigh`; `MixedMismatch` skips affinity-gated group scenes!).
+    //   4. Shuffled non-repeating branch decks across all Solo-Duo whispers, 24 Golden Combos, 50 Multi-Branch Doll Banter pairs,
+    //      12 Pure-Doll Faction Squads, Raid Situational/Loot Easter Eggs, and 16+28 Boss Encounters.
+    //   5. 100% Modular Skin-to-Skin Closure: any actor switched to Vanilla Tarkov (`choice == null`) stays 100% silent.
     internal sealed class Gfl2InteractionEngine : IDisposable
     {
+        #region JSON Schema Models
+        #pragma warning disable 0649
         [Serializable]
         private sealed class TurnSpec
         {
@@ -174,6 +183,8 @@ namespace Gfl2.Destroyer
             public RescueEasterPairSpec[] doll_easter_rescues;
             public Dictionary<string, GenericAllyRescueSpec> generic_ally_rescue;
         }
+        #pragma warning restore 0649
+        #endregion
 
         private sealed class ScheduledTurn
         {
@@ -208,6 +219,7 @@ namespace Gfl2.Destroyer
         private float lastRedirectedInteractionAt = -999f;
         private string lastGenericSquadResponderCid = "";
 
+        // Per-session shuffled non-repeating branch decks
         private readonly Dictionary<string, ShuffledDeck> decks = new Dictionary<string, ShuffledDeck>(StringComparer.Ordinal);
         private readonly Dictionary<string, float> cooldowns = new Dictionary<string, float>(StringComparer.Ordinal);
 
@@ -328,6 +340,7 @@ namespace Gfl2.Destroyer
             }
         }
 
+        #region Squad & Skin Discovery Helpers
         private int maxFriendlyCompanionsThisRaid;
 
         private struct SquadSnapshot
@@ -401,19 +414,14 @@ namespace Gfl2.Destroyer
             float maxDistSqr = 48f * 48f;
             for (int i = 0; i < players.Count; i++)
             {
-                var p = Gfl2Cast.As<Player>(players[i]);
-                if (p == null || Gfl2Ref.Same(p, main)) continue;
-                var hc = p.HealthController;
-                if (hc == null || !hc.IsAlive) continue;
-                string eqId = p.PlayerBody?.Equipment?.Id.ToString();
-                if (!owner.IsFriendlyActor(p.ProfileId, eqId, p)) continue;
-
+                var member = players[i];
+                if (!SquadVoiceFilter50.IsCompanion(owner, main, member) || member.HealthController?.IsAlive != true) continue;
                 snap.TotalAliveFriendlyCompanionsMapWide++;
-
-                float dSqr = (p.Position - main.Position).sqrMagnitude;
-                if (dSqr > maxDistSqr) continue;
-
+                if ((member.Position - main.Position).sqrMagnitude > maxDistSqr) continue;
                 snap.AliveFriendlyCompanions++;
+                // Keep remote views in audience counts without scripting their audio.
+                var p = Gfl2Cast.As<Player>(member);
+                if (p == null) continue;
                 if (!includeDowned && CharacterAudio.IsPlayerDowned(p)) continue;
                 var ch = owner.AudioChoice(p);
                 string cid = ch?.Character?.id;
@@ -434,7 +442,9 @@ namespace Gfl2.Destroyer
             var activeMembers = EchelonRuntime.ActiveMembers;
             for (int i = 0; i < activeMembers.Count; i++)
             {
-                if (activeMembers[i] != null && activeMembers[i].IsAlive)
+                if (activeMembers[i] != null && activeMembers[i].IsAlive
+                    && main.Side != EPlayerSide.Savage
+                    )
                     activeEchelonAlive++;
             }
             if (activeEchelonAlive > snap.TotalAliveFriendlyCompanionsMapWide)
@@ -493,7 +503,9 @@ namespace Gfl2.Destroyer
                 return false;
             return true;
         }
+        #endregion
 
+        #region Non-Repeating Shuffled Deck & Turn Scheduler
         private int NextShuffledIndex(string deckKey, int count)
         {
             if (count <= 1) return 0;
@@ -546,6 +558,8 @@ namespace Gfl2.Destroyer
             return true;
         }
 
+        // Deployment and idle patrol previously shuffled the very same branch in two
+        // independent decks. Remember successful scene openers across those decks.
         private readonly HashSet<string> ambientOpeners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private static bool IsAmbientScene(string label) =>
@@ -663,6 +677,15 @@ namespace Gfl2.Destroyer
             return false;
         }
 
+        /// <summary>
+        /// Routes a completed battlefield revive (`rescuer` pulled up `rescued`) across the 964-clip
+        /// `interactions-rescue.json` corpus:
+        ///   1. Male Commander -> Playable Doll (`low` / `high` affinity 2-turn dialogue)
+        ///   2. Playable Doll -> Male Commander (`low` / `high` affinity 2-turn protective dialogue)
+        ///   3. Playable Doll -> Playable Doll (136 bespoke canonical Easter-egg pairs incl. 3-turn Phaetusa/Kuro,
+        ///      falling back to 69x2 `generic_ally_rescue` 2-turn dialogue)
+        ///   4. Half-Vanilla graceful single-turn fallback if one actor wears Vanilla Tarkov appearance.
+        /// </summary>
         internal bool TryPlayRescueDialogue(Player rescuer, Player rescued)
         {
             if (rescuer == null || rescued == null || owner?.Audio == null)
@@ -843,7 +866,9 @@ namespace Gfl2.Destroyer
             }
             return StartTurnSequence(list, abortOnCombat: false, isRescuePriority: true, sceneLabel: "Interaction:Rescue");
         }
+        #endregion
 
+        #region Lifecycle & Periodic Raid Tick
         internal void ResetRaidState(GameWorld world)
         {
             trackedWorld = world;
@@ -964,7 +989,9 @@ namespace Gfl2.Destroyer
                     nextPatrolSceneAt = now + 45f;
             }
         }
+        #endregion
 
+        #region Deployment, Patrol, Combat, Heal & Exfil Handlers
         /// <summary>
         /// Converts raw solo muttering (`OnMutter` / `MumblePhrase` / calm idle) when squadmates are nearby (<= 34m)
         /// into purposeful multi-turn Commander-Teammate or Doll-Doll interactions on a clean, non-noisy cadence.
@@ -1187,6 +1214,9 @@ namespace Gfl2.Destroyer
         }
 
         internal bool TryHandleEnemySpotted(GameWorld world, Player main, Player enemy)
+            => TryHandleEnemySpottedCore(world, main, enemy, null);
+
+        private bool TryHandleEnemySpottedCore(GameWorld world, Player main, Player enemy, SquadSnapshot? captured)
         {
             if (manifest == null || world == null || main == null || enemy == null) return false;
             NotifyCombatActivity();
@@ -1197,7 +1227,8 @@ namespace Gfl2.Destroyer
             var enemyChoice = owner?.AudioChoice(enemy);
             if (enemyChoice?.Character == null) return false; // Vanilla boss -> 100% silent here!
 
-            var snap = CaptureSquad(world, main);
+            // Only the synchronous damage fallback has already surveyed this squad.
+            var snap = captured ?? CaptureSquad(world, main);
 
             // 1. Male Commander x 16 Enemy Bosses (`spot_wav`)
             if (snap.LocalIsCommander && manifest.cmdr_boss_encounters != null)
@@ -1312,7 +1343,7 @@ namespace Gfl2.Destroyer
             // 2. Doll x Boss Nemesis Engage if combat started before visual spot scan caught them
             if (enemyChoice?.Character != null && !bossClashedIds.Contains(ePid))
             {
-                if (TryHandleEnemySpotted(world, main, enemy))
+                if (TryHandleEnemySpottedCore(world, main, enemy, snap))
                     return;
             }
 
@@ -1335,9 +1366,8 @@ namespace Gfl2.Destroyer
 
             var snap = CaptureSquad(world, main);
             bool killedByLocal = string.Equals(aggressor.ProfileId, main.ProfileId, StringComparison.Ordinal);
-            var aggP = Gfl2Cast.As<Player>(aggressor);
-            bool killedByFriendly = killedByLocal || owner.IsFriendlyActor(aggressor.ProfileId, aggP?.PlayerBody?.Equipment?.Id.ToString(), aggP);
-            if (!killedByFriendly) return false;
+            if (!killedByLocal && !SquadVoiceFilter50.IsCompanion(owner, main,
+                SquadVoiceFilter50.ResolveAggressor(world, aggressor))) return false;
 
             // Organic raid XP (+4 XP per co-op enemy kill to alive nearby GFL2 doll companions)
             AwardSquadAffinityXp(world, main, 4);
@@ -1559,7 +1589,9 @@ namespace Gfl2.Destroyer
 
             return TryPlayDollCategoryEaster(in snap, cat, 38f, facts);
         }
+        #endregion
 
+        #region Internal Helpers & Extra Harmony Postfixes
         private void PollEnvironmentalEasterEggs(GameWorld world, Player main, float now)
         {
             if (now - lastCombatAt < 10f) return;
@@ -1672,7 +1704,9 @@ namespace Gfl2.Destroyer
             if (world != null && main != null)
             {
                 var snap = CaptureSquad(world, main);
-                soloNoCompanions = snap.TotalAliveFriendlyCompanionsMapWide == 0 && snap.MaxFriendlyCompanionsSeenThisRaid == 0;
+                // The planned squad size is for affinity/duo rules, not for
+                // addressing escorts that never arrived or have died.
+                soloNoCompanions = snap.TotalAliveFriendlyCompanionsMapWide == 0;
             }
             var readyWavs = wavs.Where(w =>
                 HasWavAudio(w) && VoiceSceneRules.Eligible(w, facts) &&
@@ -2436,6 +2470,7 @@ namespace Gfl2.Destroyer
                 }
             }
 
+            // 6. Multi-branch Doll Banter Pairs (D01..D50)
             if (!isCmdr && !isEnemy && manifest.doll_banter_pairs != null)
             {
                 foreach (var bp in manifest.doll_banter_pairs)
@@ -2603,6 +2638,8 @@ namespace Gfl2.Destroyer
             ("levelup", "好感提升"), ("vow", "誓约")
         };
 
+        // This is a read-only projection of the reviewed menu manifest. Browsing it must
+        // never consume a shuffle ticket, change a cooldown or start a raid interaction.
         private void AppendRefitArchive(List<AuditionSceneInfo> list, string charId)
         {
             if (refit == null) return;
@@ -2644,7 +2681,7 @@ namespace Gfl2.Destroyer
         }
         // Menu auto-play has its own reviewed list. Raid dialogues and the complete audition
         // catalogue stay in the V2/tactical manifests, even for the same set of actors.
-
+        #pragma warning disable 0649
         private sealed class RefitManifest
         {
             public int version;
@@ -2660,6 +2697,7 @@ namespace Gfl2.Destroyer
             public bool high_only;
             public TurnSpec[] turns;
         }
+        #pragma warning restore 0649
 
         private RefitManifest refit;
 
@@ -2787,5 +2825,6 @@ namespace Gfl2.Destroyer
             if (Gfl2Ref.Same(Instance, this))
                 Instance = null;
         }
+        #endregion
     }
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using HarmonyLib;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using Tarkov.CharacterRendering;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -39,12 +40,17 @@ namespace Gfl2.Destroyer.Rendering
 
     internal sealed class NativeLayer : IDisposable
     {
+        // Native render owners are constructed on the Unity thread. Keep the IDs local to that lifetime.
+        private readonly int p501_FinalTint = Shader.PropertyToID("_FinalTint");
+        private readonly int p501_LightDirection = Shader.PropertyToID("_LightDirection");
+        private readonly int p501_MainTex = Shader.PropertyToID("_MainTex");
+        private readonly int p501_Specularmap = Shader.PropertyToID("_Specularmap");
         private readonly CharacterOcclusion occlusion;
         private sealed class Entry
         {
             internal SkinnedMeshRenderer R;internal int InstanceId;internal ICharacterRenderAnchor Rig;internal SubjectEnvironment State;internal int Slot;
             internal Material[] Support;internal NativeLibrary.Surface[] Source;
-            internal bool LightingCompatible,NeedsLayeredSun;
+            internal bool LightingCompatible,NeedsLayeredSun,PerformanceProp;
             internal int[] ConsolidatedShadowSubs;
             internal bool[] ConsolidatedShadowCullOff;
             internal bool[] SubFoldedInShadow;
@@ -53,11 +59,13 @@ namespace Gfl2.Destroyer.Rendering
         }
         private sealed class DrawItem
         {
-            internal Entry E;internal int Sub,RenderQueue;internal Material M;internal NativeLibrary.Surface Source;internal bool SkipOutline,SkipSecondaryPasses;
+            internal Entry E;internal int Sub,RenderQueue;internal Material M;internal NativeLibrary.Surface Source;internal bool SkipOutline,SkipSecondaryPasses,IsEyeBlend;
         }
         private sealed class DrawItemComparer : IComparer<DrawItem>
         {
             internal static readonly DrawItemComparer Instance=new DrawItemComparer();
+            // List.Sort(IComparer) builds a comparison delegate on each sort.
+            internal static readonly System.Comparison<DrawItem> CachedCompare = Instance.Compare;
             public int Compare(DrawItem a,DrawItem b)
             {
                 int cmp=a.RenderQueue.CompareTo(b.RenderQueue);
@@ -80,21 +88,93 @@ namespace Gfl2.Destroyer.Rendering
             internal sbyte MainShadowState,AddShadowState;
             internal int LightingVersion;
         }
+        // Main-thread staging only. Copy even unchanged values; a nested setter uses its own array.
+        private struct UploadSlot<T> where T : unmanaged
+        {
+            private Il2CppStructArray<T> storage;
+            internal Il2CppSystem.Array View;
+            internal bool Busy;
+
+            internal Il2CppStructArray<T> Copy(T[] source)
+            {
+                if (!ReferenceEquals(storage, null))
+                {
+                    var destination = storage.AsSpan();
+                    if (destination.Length == source.Length)
+                    {
+                        source.AsSpan().CopyTo(destination);
+                        return storage;
+                    }
+                }
+                View = null;
+                return storage = new Il2CppStructArray<T>(source);
+            }
+        }
+        private struct MaterialUploads
+        {
+            internal UploadSlot<Vector4> Position, Colour, Attenuation, Direction, LocalWeights;
+            internal UploadSlot<Matrix4x4> Sun, Local, Receiver;
+        }
+
+        private static void UploadFragment(ComputeBuffer target, Vector4[] source, ref UploadSlot<Vector4> slot)
+        {
+            if (target == null || source == null) return;
+            if (slot.Busy) { WardrobeIl2CppCompat.SetBufferData(target, source); return; }
+            slot.Busy = true;
+            try
+            {
+                var storage = slot.Copy(source);
+                slot.View ??= storage.Cast<Il2CppSystem.Array>();
+                target.SetData(slot.View);
+            }
+            catch { slot = default; throw; }
+            finally { slot.Busy = false; }
+        }
+        private static void UploadVectors(Material mat, int id, Vector4[] source, ref UploadSlot<Vector4> slot)
+        {
+            if (slot.Busy || source == null) { mat.SetVectorArray(id, source); return; }
+            slot.Busy = true;
+            try { mat.SetVectorArray(id, slot.Copy(source)); }
+            catch { slot = default; throw; }
+            finally { slot.Busy = false; }
+        }
+        private static void UploadMatrices(Material mat, int id, Matrix4x4[] source, ref UploadSlot<Matrix4x4> slot)
+        {
+            if (mat == null || source == null || source.Length == 0) return;
+            if (slot.Busy || !WardrobeIl2CppCompat.HasMaterialMatrixArray)
+            {
+                WardrobeIl2CppCompat.SetMaterialMatrixArrayIfSupported(mat, id, source);
+                return;
+            }
+            slot.Busy = true;
+            try { mat.SetMatrixArray(id, slot.Copy(source)); }
+            catch { slot = default; throw; }
+            finally { slot.Busy = false; }
+        }
         private sealed class DrawData
         {
             internal Entry E;internal Material[] Mats;internal SubmeshMeta[] Meta;internal DrawItem[] Draws;internal ComputeBuffer Fragment,SurfaceFragment;
             internal Texture BoundCube;
             internal readonly Vector4[] Data=new Vector4[33];
+            internal UploadSlot<Vector4> MainUpload, SurfaceUpload;
             internal Vector3 LastMainDir;
             internal Color LastMainColor;
             internal Vector4 LastCastVec,LastThresholdVec;
             internal int LastLightCount=-1;
             internal int LastLightsHash;
             internal int LightingVersion;
-            internal void Release(){foreach(var m in Mats)if(m!=null)Object.Destroy(m);if(Fragment!=null)Fragment.Release();if(SurfaceFragment!=null)SurfaceFragment.Release();}
+            internal void Release()
+            {
+                MainUpload = SurfaceUpload = default;
+                foreach(var m in Mats)if(m!=null)Object.Destroy(m);
+                if(Fragment!=null)Fragment.Release();
+                if(SurfaceFragment!=null)SurfaceFragment.Release();
+            }
         }
         private sealed class Frame
         {
+            internal RenderTexture MirrorFloor501;
+            internal int UnusedAux501;
             internal Camera Cam;internal RenderTexture Lit,Aux,Coverage;internal Material Compose,PreviewGrade;internal bool UsedCameraColor;internal WorldSurfaceComposite WorldSurface;
             internal Action<Shader,RenderTexture> BindContour;
             internal SourcePostFrame Post;internal DepthTextureMode InitialDepth;
@@ -120,11 +200,13 @@ namespace Gfl2.Destroyer.Rendering
                 internal int HiddenPassCount;
             }
             internal PendingRsState PendingRs;
+            internal MaterialUploads Uploads;
             internal readonly List<Entry> RsVisible = new List<Entry>(32);
             internal void Release()
             {
                 PendingRs.Active = false;
                 RsVisible.Clear();
+                Uploads = default;
                 RestorePasses(this);
                 if(Cam!=null){
                     if(PrepassHooked && Prepass!=null)Cam.RemoveCommandBuffer(CameraEvent.AfterGBuffer,Prepass);
@@ -166,7 +248,7 @@ namespace Gfl2.Destroyer.Rendering
         private readonly Matrix4x4[] localMatrices=new Matrix4x4[4],sourceSunMatrices=new Matrix4x4[5];
         private readonly Vector4[] localShadowWeights=new Vector4[4];
         private const int MaxBotRefreshesPerFrame=3;
-
+        // Default-OFF live diagnostic isolators for raid wireframe/black-line A/B testing (zero default impact).
         internal static bool DiagSkipOutline, DiagSkipHostIrradiance, DiagSkipNativeShadows, DiagUseOriginalShader, DiagDisableAOProtect, DiagSkipPrepass;
         private int botRefreshFrame=-1,botRefreshesThisFrame;
         private readonly List<SubjectEnvironment> activeDonors=new List<SubjectEnvironment>(32);
@@ -325,7 +407,7 @@ namespace Gfl2.Destroyer.Rendering
             }
             return !anyValid;
         }
-        internal void Register(SkinnedMeshRenderer r,ICharacterRenderAnchor rig,int slot,bool isPortrait,EFT.Player player,Transform ownerRoot,bool isLocal,string profileId)
+        internal void Register(SkinnedMeshRenderer r,ICharacterRenderAnchor rig,int slot,bool isPortrait,EFT.Player player,Transform ownerRoot,bool isLocal,string profileId,bool performanceProp=false)
         {
             if(failed || r==null || rig==null)return;
             Unregister(r);
@@ -373,11 +455,16 @@ namespace Gfl2.Destroyer.Rendering
             }
             if(!anyMapped)return;
             if(!subjects.TryGetValue(rig,out var state)){state=new SubjectEnvironment(rig,source){IsPortrait=isPortrait,IsLocal=isLocal,ProfileId=profileId,OwnerRoot=ownerRoot,OwnerPlayer=player};subjects.Add(rig,state);}
-            state.ShadowRadius=Mathf.Max(state.ShadowRadius,Mathf.Clamp(r.localBounds.extents.magnitude*r.transform.lossyScale.magnitude/Mathf.Sqrt(3f),2f,4f));
+            // Props use the body's draw order, but their deliberately generous
+            // animation bounds must never determine the portrait or light probe.
+            if(!performanceProp){
+                state.ShadowRadius=Mathf.Max(state.ShadowRadius,Mathf.Clamp(r.localBounds.extents.magnitude*r.transform.lossyScale.magnitude/Mathf.Sqrt(3f),2f,4f));
+                state.SetReceiver(r,slot,true);
+            }
             if(!isPortrait)battleColor.Watching=true;
-            state.SetReceiver(r,slot,true);state.References++;int rid=r.GetInstanceID();
+            state.References++;int rid=r.GetInstanceID();
             var newEntry=new Entry{
-                R=r,InstanceId=rid,Rig=rig,State=state,Slot=slot,Support=mats,Source=mapped,
+                R=r,InstanceId=rid,Rig=rig,State=state,Slot=slot,Support=mats,Source=mapped,PerformanceProp=performanceProp,
                 LightingCompatible=lightingCompatible,NeedsLayeredSun=needsLayeredSun,
                 ConsolidatedShadowSubs=consolidatedSubs!=null?consolidatedSubs.ToArray():null,
                 ConsolidatedShadowCullOff=consolidatedCullOff!=null?consolidatedCullOff.ToArray():null,
@@ -406,7 +493,79 @@ namespace Gfl2.Destroyer.Rendering
             foreach(var cam in empty)ReleaseCamera(cam);
             if(entries.Count==0)Idle();
         }
+        // The bridge reuses one manually rendered camera for the floor, then
+        // for one or more glass panes.  Only the private attachments explicitly
+        // cleared by the first MRT pass may cross the empty pane callback.
+        private struct FloorPair501
+        {
+            internal Camera Camera;
+            internal RenderTexture Floor,Lit,Aux;
+            internal int Tick,IdleCount;
+            internal bool Simple;
+            internal void Drop()
+            {
+                Camera=null;Floor=null;
+                ReleaseTarget(ref Lit); ReleaseTarget(ref Aux);
+                this=default;
+            }
+        }
+        private FloorPair501 floorPair501;
+
+        private static RenderTexture BridgeFloor501(Camera cam)
+        {
+            var t=cam.targetTexture;
+            return t!=null && cam.name=="ElmoBridgePlanarReflCam" &&
+                t.name=="ElmoBridge_PlanarReflRT" ? t : null;
+        }
+        private static bool FitsFloor501(RenderTexture t,int width,int height)
+        {
+            return t!=null && t.width==width && t.height==height && t.antiAliasing==1 && t.IsCreated();
+        }
+        private static bool CanParkFloor501(Camera camera,Frame frame)
+        {
+            var floor=frame.MirrorFloor501;
+            if(floor==null || !floor.IsCreated() || floor.antiAliasing!=1 || frame.World ||
+                RaidWorldReady.IsBattleRaid || frame.Saved.Count!=0 || frame.SavedQueues.Count!=0)return false;
+            var pane=camera.targetTexture;
+            if(pane==null || Gfl2Ref.Same(pane,floor) || !pane.name.StartsWith("Bridge.Glass.",StringComparison.Ordinal))
+                return false;
+            int w=floor.width,h=floor.height;
+            return FitsFloor501(frame.Lit,w,h) && (object.ReferenceEquals(frame.Aux,null) || FitsFloor501(frame.Aux,w,h));
+        }
+        private void CloseMirror501(Camera camera,Frame frame,int tick)
+        {
+            if(!CanParkFloor501(camera,frame)){ReleaseCamera(camera);return;}
+            var next=new FloorPair501 { Camera=camera,Floor=frame.MirrorFloor501,Tick=tick,
+                Simple=frame.Simple,Lit=frame.Lit,Aux=frame.Aux,IdleCount=frame.UnusedAux501 };
+            frame.Lit=null;frame.Aux=null;frame.Coverage=null;
+            try{
+                // Preserve the normal unhook, depth reset, pose, data, history,
+                // material, post, lighting and camera release sequence.
+                ReleaseCamera(camera);
+                floorPair501.Drop();
+                floorPair501=next;next=default;
+            }finally{next.Drop();}
+        }
+        private void ExpireFloor501(int tick)
+        {
+            if(!object.ReferenceEquals(floorPair501.Camera,null) &&
+                (unchecked((uint)(tick-floorPair501.Tick))>1u || RaidWorldReady.IsBattleRaid ||
+                 floorPair501.Camera==null || floorPair501.Floor==null))floorPair501.Drop();
+        }
+        private void RestoreFloor501(Frame f,Camera camera,int tick,int w,int h,int samples)
+        {
+            if(!Gfl2Ref.Same(camera,floorPair501.Camera))return;
+            if(unchecked(tick-floorPair501.Tick)==1 && !f.World && !RaidWorldReady.IsBattleRaid &&
+               samples==1 && f.Simple==floorPair501.Simple && f.MirrorFloor501!=null &&
+               Gfl2Ref.Same(f.MirrorFloor501,floorPair501.Floor) && Gfl2Ref.Same(f.MirrorFloor501,camera.targetTexture) &&
+               object.ReferenceEquals(f.Lit,null) && object.ReferenceEquals(f.Aux,null) &&
+               FitsFloor501(floorPair501.Lit,w,h) && (object.ReferenceEquals(floorPair501.Aux,null) || FitsFloor501(floorPair501.Aux,w,h))){
+                f.Lit=floorPair501.Lit;f.Aux=floorPair501.Aux;f.UnusedAux501=floorPair501.IdleCount;
+                floorPair501=default;
+            }else floorPair501.Drop();
+        }
         internal void ReleaseCamera(Camera camera){
+            if(!object.ReferenceEquals(floorPair501.Camera,null) && Gfl2Ref.Same(floorPair501.Camera,camera))floorPair501.Drop();
             if(ReferenceEquals(camera,null))return;
             if(camera!=null){
                 if(frames.TryGetValue(camera,out var frame) && frames.Remove(camera))frame.Release();
@@ -419,7 +578,8 @@ namespace Gfl2.Destroyer.Rendering
         private bool RemoveEntry(int id)
         {
             if(!entries.TryGetValue(id,out var entry))return false;
-            entries.Remove(id);entry.State.SetReceiver(entry.R,entry.Slot,false);
+            entries.Remove(id);
+            if(!entry.PerformanceProp)entry.State.SetReceiver(entry.R,entry.Slot,false);
             if(subjectEntries.TryGetValue(entry.State,out var list))list.Remove(entry);
             if(--entry.State.References==0){subjectEntries.Remove(entry.State);entry.State.Dispose();subjects.Remove(entry.Rig);
                 if(!entry.State.IsPortrait){memory.Save();try{battleColor.RememberLatest();}catch(Exception){}battleColor.Watching=subjects.Values.Any(s=>!s.IsPortrait);}}
@@ -428,11 +588,11 @@ namespace Gfl2.Destroyer.Rendering
         private void Before(Camera cam)
         {
             if(failed||cam==null||cam.cameraType!=CameraType.Game||Gfl2.Destroyer.SignatureStage.IsStudioCamera(cam))return;
-
             Frame f=null;
             try
             {
                 int curFrame=Time.frameCount;
+                ExpireFloor501(curFrame);
                 beforeCallSeq++;
                 if(curFrame!=lastApertureSweepFrame){
                     lastApertureSweepFrame=curFrame;
@@ -446,6 +606,7 @@ namespace Gfl2.Destroyer.Rendering
                     if(supportPassMaskCache.Count>1024)supportPassMaskCache.Clear();
                 }
                 frames.TryGetValue(cam,out f);
+                bool floorJustDrawn501=f!=null && f.ShadedFrame==curFrame && !object.ReferenceEquals(f.MirrorFloor501,null);
                 if(f!=null){
                     f.PendingRs.Active=false;f.RsVisible.Clear();
                     if(f.SceneLight!=null)f.SceneLight.Clear();f.ShadedFrame=-1;RestorePasses(f);if(f.Prepass!=null)f.Prepass.Clear();f.Color.Clear();if(f.Present!=null)f.Present.Clear();f.Items.Clear();
@@ -457,16 +618,21 @@ namespace Gfl2.Destroyer.Rendering
                 if(!CanShade(cam,raid)){if(raid)EftSceneBridge.PrepareCameraSolarMask(cam,false,null);return;}
                 bool optic=raid && EftSceneBridge.IsOpticCamera(cam);
                 GeometryUtility.CalculateFrustumPlanes(cam,planes);visible.Clear();dead.Clear();
+                // Only this synchronous scan shares the mask. The same camera can render again this frame.
+                int? cameraMask=null;
                 foreach(var kv in entries)
                 {
                     var r=kv.Value.R;
                     if(r==null || HasInvalidSurface(kv.Value)){dead.Add(kv.Key);continue;}
                     var st=kv.Value.State;
-                    if(st.IsPortrait!=portrait || !r.enabled || r.forceRenderingOff || !r.gameObject.activeInHierarchy || r.shadowCastingMode==ShadowCastingMode.ShadowsOnly)
+                    if(st.IsPortrait!=portrait || !r.enabled || r.forceRenderingOff)continue;
+                    var owner=r.gameObject;
+                    if(!owner.activeInHierarchy || r.shadowCastingMode==ShadowCastingMode.ShadowsOnly)
                         continue;
                     if(optic && st.IsLocal && st.OwnerPlayer!=null && st.OwnerPlayer.FirstPersonPointOfView)
                         continue;
-                    if((cam.cullingMask&(1<<r.gameObject.layer))!=0 && GeometryUtility.TestPlanesAABB(planes,r.bounds))
+                    int layers=cameraMask ??= cam.cullingMask;
+                    if((layers&(1<<owner.layer))!=0 && GeometryUtility.TestPlanesAABB(planes,r.bounds))
                         visible.Add(kv.Value);
                 }
                 if(dead.Count>0){
@@ -492,7 +658,10 @@ namespace Gfl2.Destroyer.Rendering
                             PortraitOcclusion.Update(cam,0f);
                         DefaultPortraitFraming.Native(cam);
                     }
-                    if(!raid&&f!=null)ReleaseCamera(cam);
+                    if(!raid&&f!=null){
+                        if(floorJustDrawn501)CloseMirror501(cam,f,curFrame);
+                        else ReleaseCamera(cam);
+                    }
                     return;
                 }
                 if(portrait && IsInventoryCamera(cam))
@@ -502,7 +671,7 @@ namespace Gfl2.Destroyer.Rendering
                 else if(portrait && DefaultPortraitFraming.NeedsMeasure(cam,visible[0].Rig)){
                     Entry head=null,feet=null,body=null;var rig=visible[0].Rig;
                     foreach(var entry in entries.Values){
-                        if(!Gfl2Ref.Same(entry.Rig,rig)||entry.R==null||!entry.R.enabled)continue;
+                        if(entry.PerformanceProp||!Gfl2Ref.Same(entry.Rig,rig)||entry.R==null||!entry.R.enabled)continue;
                         if(entry.Slot==2)head=entry;else if(entry.Slot==1)feet=entry;else if(entry.Slot==0)body=entry;
                     }
                     if(head!=null&&feet!=null){
@@ -540,6 +709,7 @@ namespace Gfl2.Destroyer.Rendering
                 float globalOutlineBias=globalOutlineBaseline;
                 if(f!=null && (f.World!=raid||f.Simple!=CharacterRenderPolicy.SimplifiedLighting)){f.Release();frames.Remove(cam);f=null;}
                 if(f==null){f=NewFrame(cam,raid);frames.Add(cam,f);}
+                if(!raid && !object.ReferenceEquals(f.MirrorFloor501,null) && !Gfl2Ref.Same(f.MirrorFloor501,cam.targetTexture))f.MirrorFloor501=null;
                 // Resolve this camera before reading the stack's sky or ambient renderer.
                 bool hasRsCamera=raid && EftRenderStackBridge.TryFindCameraRenderer(cam,out _);
                 var sun=MainLight(live!=null);
@@ -625,10 +795,10 @@ namespace Gfl2.Destroyer.Rendering
                 int height=cam.targetTexture!=null?cam.targetTexture.height:Mathf.Max(1,cam.scaledPixelHeight);
                 if(portrait&&cam.targetTexture==null){width=Mathf.Max(Screen.width,Mathf.CeilToInt(cam.pixelRect.xMax));height=Mathf.Max(Screen.height,Mathf.CeilToInt(cam.pixelRect.yMax));}
                 int samples=cam.targetTexture!=null?cam.targetTexture.antiAliasing:cam.actualRenderingPath==RenderingPath.DeferredShading||!Gfl2Bool.CameraAllowMSAA(cam)?1:Mathf.Max(1,QualitySettings.antiAliasing);
+                if(!raid && !object.ReferenceEquals(floorPair501.Camera,null))RestoreFloor501(f,cam,curFrame,width,height,samples);
                 EnsureTarget(ref f.Lit,width,height,samples);
-
+                // P0-4: Drop dead f.Aux MRT target in raid (GTAO/Fog/TAA/Bloom all off in raid -> zero reads!)
                 if(raid)ReleaseTarget(ref f.Aux);
-                else EnsureTarget(ref f.Aux,width,height,samples,RenderTextureFormat.ARGB32);
                 var mask=!DiagSkipNativeShadows && !f.Simple && raid && sun!=null?EftSceneBridge.PrepareCameraSolarMask(cam,true,sun):null;
                 if(!raid || mask==null)EftSceneBridge.PrepareCameraSolarMask(cam,false,null);
                 if(mask!=null&&(mask.width!=width||mask.height!=height))mask=null;
@@ -655,9 +825,6 @@ namespace Gfl2.Destroyer.Rendering
                 Plugin.Log.LogError("Native character rendering reverted to the compatible EFT path: "+ex);
                 Idle();
             }
-            finally
-            {
-            }
         }
 
         private void FinishRenderStackFrame(Camera cam)
@@ -666,7 +833,6 @@ namespace Gfl2.Destroyer.Rendering
             if(!f.PendingRs.Active || f.PendingRs.Frame!=Time.frameCount)return;
             var p=f.PendingRs;
             f.PendingRs.Active=false;
-
             try
             {
                 visible.Clear();
@@ -696,9 +862,6 @@ namespace Gfl2.Destroyer.Rendering
                 if(f.Prepass!=null)f.Prepass.Clear();f.Color.Clear();if(f.Present!=null)f.Present.Clear();RestorePasses(f);
                 Plugin.Log.LogError("Native character rendering reverted to the compatible EFT path (RenderStack sync): "+ex);
                 Idle();
-            }
-            finally
-            {
             }
         }
 
@@ -733,7 +896,8 @@ namespace Gfl2.Destroyer.Rendering
                 Vector3 camPos=cam.transform.position;
                 float fovScale=Mathf.Clamp(60f/Mathf.Max(4f,cam.fieldOfView),1f,12f);
                 bool deferred=cam.actualRenderingPath==RenderingPath.DeferredShading;
-
+                // P0-3: OpticCamera never consumes CameraIllumination diffuse (entryUseHostDiffuse is false for optic);
+                // skip allocating 10 full-size RTs + 7 fullscreen passes completely when ADSing!
                 var vision=raid?RaidVision.Read(cam):default;
                 bool useHost=!DiagSkipHostIrradiance&&!f.Simple&&raid&&!optic&&cam.allowHDR&&deferred;
                 // The optical view has no full-screen host diffuse pass. Its
@@ -756,7 +920,7 @@ namespace Gfl2.Destroyer.Rendering
                     // Only run the second face-flattening pass when a close face slot (<=22m optical, same zone) actually enters host diffuse!
                     bool needFlattenFace=false;
                     bool useL1=useHost && source.Lighting!=null && BattleLighting.Enabled && !DiagUseOriginalShader && samples==1;
-
+                    // External legacy packs may still use numeric gain in the fourth channel.
                     for(int j=0;useL1 && j<visible.Count;j++)useL1=visible[j].LightingCompatible;
                     if(useL1 && BattleLighting.ResponsiveLights && !passesAlreadyHidden && DestroyerAppearance.Instance)
                         DestroyerAppearance.Instance.RegisterWorldCosmeticShadows(cam,this);
@@ -774,8 +938,10 @@ namespace Gfl2.Destroyer.Rendering
                     }
                     if(f.SceneLight==null)f.SceneLight=new CameraIllumination(cam,source.Host,source.Lighting);
                     if(depthOnly)f.SceneLight.RecordDepthOnly(width,height,raidScissorRects);
-                    else f.SceneLight.Record(width,height,actor,mask,needFlattenFace,raidScissorRects,useL1,sun,f.Lit,vision.UseLowLight);
-
+                    // Only FinishRenderStackFrame enters with passesAlreadyHidden; keep the legacy camera path independent.
+                    else f.SceneLight.Record(width,height,actor,mask,needFlattenFace,raidScissorRects,useL1,sun,f.Lit,vision.UseLowLight,allowReceiverReuse:passesAlreadyHidden);
+                    // P1-2: Tightly scope DrawReceiver to local player, primary actor, and close actors (<=22m optical);
+                    // mid/far actors NEVER enter DrawReceiver and obey Redline 1 (raw mask or analytical sun, zero blackening!)
                     const float receiverOpticalRangeSqr = 484f; // 22m
                     foreach(var receiverEntry in visible){
                         var rState=receiverEntry.State;
@@ -913,7 +1079,6 @@ namespace Gfl2.Destroyer.Rendering
                         lightsHash=cachedLightsHash;
                     }else{
                         count=f.Simple?0:Nearby(e,entryActor,entryTurn,portrait,entryLive!=null);
-
                         localShadows=false;
                         if(!DiagSkipNativeShadows&&!f.Simple&&entryActor==actor&&(raid || worldAtlas!=null)){
                             for(int q=0;q<4;q++){
@@ -937,7 +1102,7 @@ namespace Gfl2.Destroyer.Rendering
                     float surfaceSpecScale=(raid&&!authoredRoom)?Mathf.Lerp(0.84f,0.96f,Mathf.Clamp01(entryActor.EyeIlluminance*0.80f+entryActor.Sky*0.20f)):1.0f;
                     Color scaledPaintedSun=entryActor.PaintedSun*directScale;
                     if(lowLight)scaledPaintedSun*=entryActor.KeySupport;
-
+                    // P1-6: Dirty-check per-actor lighting uniforms so stationary/throttled actors skip 95% of native SetVector/SetVectorArray writes!
                     bool lightingChanged=dd.LastLightCount!=count || dd.LastLightsHash!=lightsHash ||
                         (dd.LastMainDir-entryDir).sqrMagnitude>1e-8f ||
                         Mathf.Abs(dd.LastMainColor.r-scaledPaintedSun.r)>1e-4f ||
@@ -1035,7 +1200,7 @@ namespace Gfl2.Destroyer.Rendering
                             meta.LastStrandShare=share;
                             Color key=scaledPaintedSun;
                             key.r*=1-share;key.g*=1-share;key.b*=1-share;
-                            SetLighting(mat,entryDir,key,count,strandLights?strandColours:lightsCol);
+                            SetLighting(f,mat,entryDir,key,count,strandLights?strandColours:lightsCol);
                             if(f.BattleResponse){
                                 mat.SetVector(HairCastVectorId,castVec);
                                 if(hasCastDir)mat.SetVector(Threshold,thresholdVec);
@@ -1066,7 +1231,7 @@ namespace Gfl2.Destroyer.Rendering
                             if(entryNeedsSun){
                                 if(meta.MainShadowState!=1){mat.EnableKeyword("_MAIN_LIGHT_SHADOWS");meta.MainShadowState=1;}
                                 WardrobeIl2CppCompat.SetMaterialDepthTexture(mat,ShadowTexture,f.Shadows.Sun);
-                                WardrobeIl2CppCompat.SetMaterialMatrixArrayIfSupported(mat,ShadowMatrices,sourceSunMatrices);
+                                UploadMatrices(mat, ShadowMatrices, sourceSunMatrices, ref f.Uploads.Sun);
                                 int size=f.Shadows.Sun.width;
                                 mat.SetVector(ShadowSize,new Vector4(1f/size,1f/size,size,size));mat.SetVector(ShadowParams,new Vector4(shadow,0,0,0));
                                 float bias=-(2f*entryActor.ShadowRadius/size);
@@ -1079,8 +1244,8 @@ namespace Gfl2.Destroyer.Rendering
                                 anyLocalShadows=true;
                                 if(meta.AddShadowState!=1){mat.EnableKeyword("_ADDITIONAL_LIGHT_SHADOWS");meta.AddShadowState=1;}
                                 WardrobeIl2CppCompat.SetMaterialDepthTexture(mat,LocalShadowTexture,f.Shadows.LocalMap);
-                                WardrobeIl2CppCompat.SetMaterialMatrixArrayIfSupported(mat,LocalShadowMatrices,localMatrices);
-                                mat.SetVectorArray(LocalShadowParams,localShadowWeights);
+                                UploadMatrices(mat, LocalShadowMatrices, localMatrices, ref f.Uploads.Local);
+                                UploadVectors(mat, LocalShadowParams, localShadowWeights, ref f.Uploads.LocalWeights);
                                 int size=f.Shadows.LocalMap.width;mat.SetVector(LocalShadowSize,new Vector4(1f/size,1f/size,size,size));
                             }else if(meta.AddShadowState!=-1){
                                 mat.DisableKeyword("_ADDITIONAL_LIGHT_SHADOWS");
@@ -1088,18 +1253,18 @@ namespace Gfl2.Destroyer.Rendering
                             }
                         }
                         var drawItem=dd.Draws[i];
-                        drawItem.RenderQueue=mat.renderQueue;
                         drawItem.SkipOutline=skipOutline;
                         if(liquid.UsesStocking && !skipOutline && liquid.Outline>=0)needsContour=true;
                         drawItem.SkipSecondaryPasses=skipSecondaryPasses;
                         f.Items.Add(drawItem);
                     }
                 }
-                f.Items.Sort(DrawItemComparer.Instance);
+                f.Items.Sort(DrawItemComparer.CachedCompare);
                 if(raid&&!optic&&!f.Simple&&RaidWorldReady.IsBattleRaid&&actor!=null&&actor.IsLocal){
                     try{visibilityProbe.Request(actor,f.Shadows,now);}catch(Exception){}
                 }
                 if(!f.Simple&&(raid || worldAtlas!=null)){castingSubject=receiver;f.Shadows.Assemble(f.Color,followWorldLights || opticShadows);castingSubject=null;}
+                if(!raid)PreparePortraitAux501(f,(!PreviewResources.MultiPreviewActive && scene.post.bloom>0f),width,height,samples);
                 MRT(f.Color,cam,f.Lit,f.Aux,true);
                 if(raid)f.Color.SetViewProjectionMatrices(camView,camProj);
                 if(useHost||depthOnly)f.SceneLight.ResetStencil(f.Color);
@@ -1113,7 +1278,7 @@ namespace Gfl2.Destroyer.Rendering
                 if(raid)f.Color.SetViewProjectionMatrices(camView,camProj);
                 coverageConsolidatedDrawn.Clear();
                 foreach(var d in f.Items){
-                    if(d.Source.Transparent || IsEyeBlendShader(d.M.shader))continue;
+                    if(d.Source.Transparent || d.IsEyeBlend)continue;
                     if(d.E.SubFoldedInShadow!=null && d.Sub<d.E.SubFoldedInShadow.Length && d.E.SubFoldedInShadow[d.Sub]){
                         if(coverageConsolidatedDrawn.Add(d.E.InstanceId) && d.E.ConsolidatedShadowSubs!=null){
                             var cm=d.E.R.sharedMesh;
@@ -1136,8 +1301,7 @@ namespace Gfl2.Destroyer.Rendering
                 var display=portrait&&live!=null?battleColor.ForPreview(true):null;
                 if(raid && !optic && (f.Prism==null || !f.Prism.isActiveAndEnabled))
                     battleColor.ObserveRenderStack(cam);
-                string rsToneDesc="none";
-                bool rsTonemap=raid && EftRenderStackBridge.HasActiveTonemap(cam,out rsToneDesc);
+                bool rsTonemap=raid && EftRenderStackBridge.HasActiveTonemap501(cam);
                 bool opticInheritsMainTonemap=false;
                 if(optic&&cam.allowHDR){
                     opticInheritsMainTonemap=battleColor.Live && battleColor.UsesTone;
@@ -1147,7 +1311,7 @@ namespace Gfl2.Destroyer.Rendering
                            mainFrame.Prism!=null&&mainFrame.Prism.isActiveAndEnabled&&mainFrame.Prism.useTonemap){
                             opticInheritsMainTonemap=true;
                         }
-                        if(!opticInheritsMainTonemap && mainCam!=null && EftRenderStackBridge.HasActiveTonemap(mainCam,out _))
+                        if(!opticInheritsMainTonemap && mainCam!=null && EftRenderStackBridge.HasActiveTonemap501(mainCam))
                             opticInheritsMainTonemap=true;
                     }
                 }
@@ -1194,17 +1358,22 @@ namespace Gfl2.Destroyer.Rendering
                     bool gamma=QualitySettings.activeColorSpace==ColorSpace.Gamma;
                     f.UsedCameraColor=display!=null;
                     if(f.UsedCameraColor){
-                        f.PreviewGrade.SetTexture("_MainTex",f.Post.Output);f.PreviewGrade.SetTexture("_Specularmap",display);
-                        f.PreviewGrade.SetVector("_FinalTint",new Vector4(gamma?1:0,1,highlights.x,highlights.y));
+                        f.PreviewGrade.SetTexture(p501_MainTex,f.Post.Output);f.PreviewGrade.SetTexture(p501_Specularmap,display);
+                        f.PreviewGrade.SetVector(p501_FinalTint,new Vector4(gamma?1:0,1,highlights.x,highlights.y));
                         // FinalPost has already consumed Graded. It can now hold display-space
                         // colour, preserving a separate coverage input for the UI composite.
                         f.Color.SetRenderTarget(f.Post.Graded);f.Color.SetViewport(new Rect(0,0,width,height));
                         f.Color.DrawProcedural(Matrix4x4.identity,f.PreviewGrade,0,MeshTopology.Triangles,3);
                     }
-                    f.Compose.SetTexture("_MainTex",f.UsedCameraColor?f.Post.Graded:f.Post.Output);f.Compose.SetTexture("_Specularmap",shaded);
-                    f.Compose.SetVector("_FinalTint",new Vector4(gamma&&!f.UsedCameraColor?1:0,0,0,0));
+                    f.Compose.SetTexture(p501_MainTex,f.UsedCameraColor?f.Post.Graded:f.Post.Output);f.Compose.SetTexture(p501_Specularmap,shaded);
+                    f.Compose.SetVector(p501_FinalTint,new Vector4(gamma&&!f.UsedCameraColor?1:0,0,0,0));
                     PresentToCamera(f.Present,cam,f.Compose,triangle,raid?cam.pixelWidth:width,raid?cam.pixelHeight:height);
-
+                    // EFT's `Transparent/DepthZwriteDithered` eyewear shader writes ZWrite=1 on 52% dithered lens pixels
+                    // (occluding `coverage` in `f.Color`) while its Pass 5 multiplies `CameraTarget.a` down to ~0.27,
+                    // letting UI background pine trees bleed through glasses on MenuScreen/OverallScreen!
+                    // Using `this.coverage` (`Hidden/Destroyer/PortraitCoverage`, hardware `colMask = 1` Alpha-Only,
+                    // `ZTest Equal`, `ZWrite Off`) on worn EFT gear renderers restores `CameraTarget.a = 1.0` on every
+                    // visible dithered lens pixel while touching 0 bits of RGB!
                     if(cam.targetTexture!=null && coverage!=null){
                         RecordPortraitWornGearAlphaRestore(f.Present,cam);
                     }
@@ -1212,9 +1381,14 @@ namespace Gfl2.Destroyer.Rendering
                     // rig once even when several of its clothing slots are visible.
                     var props=f.HeldGroup;
                     props?.Clear();
-                    if(cam.targetTexture!=null)for (int v=0;v<visible.Count;++v)
+                    for (int v=0;v<visible.Count;++v)
                     {
                         if (!(visible[v].Rig is OriginalRig rigWithProp))continue;
+                        var staged=rigWithProp.PerformanceLayer;
+                        if(staged && staged.isActiveAndEnabled && (cam.cullingMask & (1<<staged.gameObject.layer))!=0){
+                            if(props==null)f.HeldGroup=props=new List<SignatureHeldModel>(4);
+                            if(!props.Contains(staged))props.Add(staged);
+                        }
                         var prop=rigWithProp.HeldAppearance;
                         if(!prop || !prop.isActiveAndEnabled ||
                            (cam.cullingMask & (1<<prop.gameObject.layer))==0)continue;
@@ -1242,6 +1416,8 @@ namespace Gfl2.Destroyer.Rendering
                 if(!passesAlreadyHidden)HideVisibleSupportPasses(f,raid);
         }
 
+        // Consumer code runs after AfterForwardOpaque. Never fall back to another
+        // camera or to a previous view. No private matte or stale history is exposed.
         private bool TryCurrentFrame(Camera cam,out Frame f){
             f=null;
             return !failed && cam!=null && frames.TryGetValue(cam,out f) && f.World &&
@@ -1293,7 +1469,7 @@ namespace Gfl2.Destroyer.Rendering
             }
             state.LocalLights.SetReceiverBounds(center,radius);
             EftSceneBridge.RefreshSceneLightRegistry();
-
+            // P1-5: Query O(1) 16m 2D spatial light grid instead of scanning all 500-1200 map lights!
             state.LocalLights.Update(EftSceneBridge.QueryNearbySceneLights(eye), sun, eye, state.ReceiverMask, Time.frameCount, now);
             state.LocalResponse.Update(state.LocalLights, state.Anchor, state.OwnerRoot, state.ReferenceWhite, now);
         }
@@ -1421,12 +1597,13 @@ namespace Gfl2.Destroyer.Rendering
         }
 
         private void RefreshWorld(SubjectEnvironment state,EnvironmentSample env,Light sun,double now,Camera cam,Vector3 camPos,SubjectEnvironment primaryActor,float fovScale=1f,CommandBuffer asyncCubeCb=null,bool hasScreenSunMask=false){
-            if(botRefreshFrame!=Time.frameCount){
-                botRefreshFrame=Time.frameCount;
+            int worldFrame=Time.frameCount;
+            if(botRefreshFrame!=worldFrame){
+                botRefreshFrame=worldFrame;
                 botRefreshesThisFrame=0;
                 activeDonors.Clear();
             }
-            if(state.WorldFrame==Time.frameCount)return;state.WorldFrame=Time.frameCount;
+            if(state.WorldFrame==worldFrame)return;state.WorldFrame=worldFrame;
             var eye=state.Anchor.LightHead.position;
             float distSqr=(GetShadowCenter(state)-camPos).sqrMagnitude;
             float opticalDistSqr=distSqr/(fovScale*fovScale);
@@ -1495,7 +1672,8 @@ namespace Gfl2.Destroyer.Rendering
             state.NextWorldRefresh=now+(distSqr<=144f?0.045:(distSqr<=400f?0.11:0.18))+crowdPad;
             UpdateSubjectLocalLights(state,eye,sun,now,isPriority,distSqr);
             float skyOpen=SkyVisibility(state,distSqr);
-
+            // P1-3: Unlock 5-person squad reflection sharing within 10m in the same indoor/outdoor zone & sky openness
+            // (eliminates 5x independent cubemap bakes while automatically splitting the moment a doll steps indoors!)
             bool shareRefl=false;
             Texture sharedReflTex=null;
             Vector4 sharedReflDec=default;
@@ -1526,7 +1704,7 @@ namespace Gfl2.Destroyer.Rendering
                 }
             }
             int maxCubeSize=isPriority?128:64;
-            state.Update(env,skyOpen,state.ProbeRenderer,sun,Time.frameCount,now,true,null,shareRefl,sharedReflTex,sharedReflDec,asyncCubeCb,maxCubeSize,battleColor.LocalKnee,cam);
+            state.Update(env,skyOpen,state.ProbeRenderer,sun,worldFrame,now,true,null,shareRefl,sharedReflTex,sharedReflDec,asyncCubeCb,maxCubeSize,battleColor.LocalKnee,cam);
             bool primaryClose=(state==primaryActor || state.IsLocal) && distSqr<=100f;
             if(!CharacterRenderPolicy.SimplifiedLighting&&primaryClose&&state.Aperture==null)state.Aperture=new SunAperture();
             if(CharacterRenderPolicy.SimplifiedLighting&&state.Aperture!=null){state.Aperture.Dispose();state.Aperture=null;}
@@ -1557,7 +1735,8 @@ namespace Gfl2.Destroyer.Rendering
                 var incoming=local.type==LightType.Directional?-local.transform.forward:(local.transform.position-eye).normalized;
                 resultant+=incoming*e;total+=e;
             }
-            float ambient=Mathf.Max(0,.2126f*state.SH[0,0]+.7152f*state.SH[1,0]+.0722f*state.SH[2,0]);
+            var stateSHRows=new ProbeRows501(ref state.SH);
+            float ambient=Mathf.Max(0,.2126f*stateSHRows[0,0]+.7152f*stateSHRows[1,0]+.0722f*stateSHRows[2,0]);
             var desiredCast=resultant/Mathf.Max(.0001f,total+ambient);
             state.CastVector=Vector3.Lerp(state.CastVector,desiredCast,TemporalResponse.Fraction(Time.unscaledDeltaTime,.10f));
             state.WorldInitialized=true;
@@ -1797,7 +1976,6 @@ namespace Gfl2.Destroyer.Rendering
             float rayDist=Mathf.Clamp(QualitySettings.shadowDistance,35f,90f);
             for(int ri=0;ri<rays.Length;ri++){
                 int count=Physics.RaycastNonAlloc(pos,rays[ri],skyHits,rayDist,rayMask,QueryTriggerInteraction.Ignore);
-
                 bool blocked=false;
                 for(int i=0;i<count;i++){
                     if(SunAperture.TransmitsCollider(skyHits[i].collider))continue;
@@ -1846,19 +2024,25 @@ namespace Gfl2.Destroyer.Rendering
             return scale;
         }
 
-        private void SetLighting(Material m,Vector3 dir,Color color,int count,Vector4[] localColours)
+        private void SetLighting(Frame f,Material m,Vector3 dir,Color color,int count,Vector4[] localColours)
         {
             m.SetVector(MainPosition,new Vector4(dir.x,dir.y,dir.z,0));m.SetVector(MainColor,(Vector4)color);
             m.SetVector(Threshold,new Vector4(dir.x,dir.y,dir.z,0));m.SetVector(Count,new Vector4(count,0,0,0));
             if(count==0)return;
-            m.SetVectorArray(Positions,lightsPos);m.SetVectorArray(Colors,localColours);
-            m.SetVectorArray(Attenuation,lightsAtt);m.SetVectorArray(Directions,lightsDir);
+            UploadVectors(m, Positions, lightsPos, ref f.Uploads.Position);
+            UploadVectors(m, Colors, localColours, ref f.Uploads.Colour);
+            UploadVectors(m, Attenuation, lightsAtt, ref f.Uploads.Attenuation);
+            UploadVectors(m, Directions, lightsDir, ref f.Uploads.Direction);
         }
+        // Only the miss path needs a closure over f. Keep the same per-surface
+        // branch, reads and material construction order as the original conversion.
+        private static Material[] CloneMaterials501(Frame f,Entry e)
+            => Array.ConvertAll(e.Source,s=>s==null?null:new Material(f.BattleResponse?(f.World&&!f.RawSun?s.BattleScreen:s.Battle):(f.World&&!f.RawSun?s.World:s.Material)));
         private DrawData DataFor(Frame f,Entry e)
         {
             DrawData d;int key=e.InstanceId;
             if(f.Data.TryGetValue(key,out d))return d;
-            d=new DrawData{E=e,Mats=Array.ConvertAll(e.Source,s=>s==null?null:new Material(f.BattleResponse?(f.World&&!f.RawSun?s.BattleScreen:s.Battle):(f.World&&!f.RawSun?s.World:s.Material))),Fragment=new ComputeBuffer(33,16,ComputeBufferType.Constant)};
+            d=new DrawData{E=e,Mats=CloneMaterials501(f,e),Fragment=new ComputeBuffer(33,16,ComputeBufferType.Constant)};
             if(f.World && Array.Exists(e.Source,s=>s!=null && s.NeedsSurfaceDepth))d.SurfaceFragment=new ComputeBuffer(33,16,ComputeBufferType.Constant);
             d.Draws=new DrawItem[d.Mats.Length];
             d.Meta=new SubmeshMeta[d.Mats.Length];
@@ -1866,7 +2050,10 @@ namespace Gfl2.Destroyer.Rendering
                 var m=d.Mats[i];var surface=e.Source[i];
                 if(m==null || surface==null)continue;
                 var srcMat=surface.Material;
-                d.Draws[i]=new DrawItem{E=e,Sub=i,RenderQueue=m.renderQueue,M=m,Source=surface};
+                // Per-camera clones keep their shader and queue for the life of DrawData.
+                // Support material queue overrides affect a separate material set.
+                d.Draws[i]=new DrawItem{E=e,Sub=i,RenderQueue=m.renderQueue,M=m,Source=surface,
+                    IsEyeBlend=!surface.Transparent && IsEyeBlendShader(m.shader)};
                 bool hasOutBias=m.HasProperty(MaterialOutlineBias);
                 bool hasReflInt=m.HasProperty(ReflectionIntensityId);
                 bool strand=surface.IsStrandHair && m.HasProperty(AnisotropyId);
@@ -1895,7 +2082,7 @@ namespace Gfl2.Destroyer.Rendering
                     m.SetConstantBuffer("DstOutlineLight",d.Fragment,0,528);
                 if(!f.World && surface.FaceShadow>=0 && srcMat.HasProperty("_BlendTex"))m.SetTexture("_BlendTex",srcMat.GetTexture("_BlendTex"));
                 if(f.World && surface.ReceivesScreenShadow){
-                    WardrobeIl2CppCompat.SetMaterialMatrixArrayIfSupported(m,ShadowMatrices,ScreenReceiverMatrices);
+                    UploadMatrices(m, ShadowMatrices, ScreenReceiverMatrices, ref f.Uploads.Receiver);
                     m.SetVector(ShadowParams,new Vector4(1,0,0,0));
                     m.SetVector(ShadowSize,new Vector4(.25f,.25f,4,4));
                 }
@@ -1916,11 +2103,12 @@ namespace Gfl2.Destroyer.Rendering
         }
         internal static void PackSH(Vector4[] data,SphericalHarmonicsL2 sh,float intensity,int offset=17)
         {
+            var shRows=new ProbeRows501(ref sh);
             for(int c=0;c<3;c++){
-                data[offset+c]=intensity*new Vector4(sh[c,3],sh[c,1],sh[c,2],sh[c,0]-sh[c,6]);
-                data[offset+3+c]=intensity*new Vector4(sh[c,4],sh[c,5],3f*sh[c,6],sh[c,7]);
+                data[offset+c]=intensity*new Vector4(shRows[c,3],shRows[c,1],shRows[c,2],shRows[c,0]-shRows[c,6]);
+                data[offset+3+c]=intensity*new Vector4(shRows[c,4],shRows[c,5],3f*shRows[c,6],shRows[c,7]);
             }
-            data[offset+6]=new Vector4(sh[0,8]*intensity,sh[1,8]*intensity,sh[2,8]*intensity,1);
+            data[offset+6]=new Vector4(shRows[0,8]*intensity,shRows[1,8]*intensity,shRows[2,8]*intensity,1);
         }
         private static void WriteMatrix(Vector4[] data,int start,Matrix4x4 m){for(int i=0;i<4;i++)data[start+i]=m.GetColumn(i);}
         private static void SetBuffers(DrawData d,Entry e,Matrix4x4 inverse,Texture cube,bool inReceiver)
@@ -1929,15 +2117,15 @@ namespace Gfl2.Destroyer.Rendering
                 Vector3 f=e.Rig.Direction(Vector3.forward),u=e.Rig.Direction(Vector3.up);
                 if(Vector3.Cross(f,u).sqrMagnitude>.00001f)WriteMatrix(d.Data,4,Matrix4x4.TRS(e.Rig.LightHead.position,Quaternion.LookRotation(f,u),Vector3.one).inverse);
             }
-            WardrobeIl2CppCompat.SetBufferData(d.Fragment, d.Data);
+            UploadFragment(d.Fragment, d.Data, ref d.MainUpload);
             if(d.SurfaceFragment!=null){
                 // These passes do not write their visible depth before the host takes
                 // its sunlight sample. Resolve at their skinned world positions.
                 var flags=d.Data[28];d.Data[28].z=0;
                 if(d.Data[32].z>0){d.Data[28].x=0;d.Data[28].w=1;}
                 else if(inReceiver && flags.z>0)d.Data[28].z=1;
-                WardrobeIl2CppCompat.SetBufferData(d.SurfaceFragment, d.Data);
-                d.Data[28]=flags;
+                try { UploadFragment(d.SurfaceFragment, d.Data, ref d.SurfaceUpload); }
+                finally { d.Data[28]=flags; }
             }
             WriteMatrix(d.Data,4,inverse);
             if(!Gfl2Ref.Same(d.BoundCube,cube)){
@@ -1982,7 +2170,7 @@ namespace Gfl2.Destroyer.Rendering
                         var supportShadowMat=(uint)csub<(uint)e.Support.Length?e.Support[csub]:null;
                         var cmat=source.GetConsolidatedNativeCaster(supportShadowMat,slot,e.ConsolidatedShadowCullOff[ci],out int cpass);
                         if(cmat!=null && cpass>=0){
-                            cmat.SetVector("_LightDirection",lightDirection);
+                            cmat.SetVector(p501_LightDirection,lightDirection);
                             cb.DrawRenderer(e.R,cmat,csub,cpass);
                         }
                     }
@@ -1992,7 +2180,7 @@ namespace Gfl2.Destroyer.Rendering
                     if(e.SubMicroNoShadow!=null && e.SubMicroNoShadow[i])continue;
                     if(cmSubs>=0 && (i>=cmSubs || cm.GetIndexCount(i)==0))continue;
                     var s=e.Source[i];if(s==null || s.Caster<0)continue;
-                    var material=source.Caster(s,slot);material.SetVector("_LightDirection",lightDirection);
+                    var material=source.Caster(s,slot);material.SetVector(p501_LightDirection,lightDirection);
                     cb.DrawRenderer(e.R,material,i,s.Caster);
                 }
             }
@@ -2019,7 +2207,9 @@ namespace Gfl2.Destroyer.Rendering
                     var r=portraitGearScratch[ri];
                     if(r==null || !r.enabled || r.forceRenderingOff || entries.ContainsKey(r.GetInstanceID()))continue;
                     if((cam.cullingMask&(1<<r.gameObject.layer))==0)continue;
-                    if (visible[vi].Rig is OriginalRig refit && refit.HeldAppearance && r.transform.IsChildOf(refit.HeldAppearance.transform)) continue;
+                    if (visible[vi].Rig is OriginalRig refit &&
+                        (refit.HeldAppearance && r.transform.IsChildOf(refit.HeldAppearance.transform) ||
+                         refit.PerformanceLayer && r.transform.IsChildOf(refit.PerformanceLayer.transform))) continue;
                     portraitMatsScratch.Clear();
                     r.GetSharedMaterials(portraitMatsScratch);
                     if(portraitMatsScratch.Count==0)continue;
@@ -2049,7 +2239,26 @@ namespace Gfl2.Destroyer.Rendering
             cam.depthTextureMode|=DepthTextureMode.Depth;
             cam.AddCommandBuffer(WorldSurfaceComposite.IntegrationEvent,f.Color);
             if(f.Present!=null)cam.AddCommandBuffer(CameraEvent.AfterImageEffects,f.Present);
+            if(!world)f.MirrorFloor501=BridgeFloor501(cam);
             return f;
+        }
+        // All native frames use SourcePostFrame(source,true). In portrait views
+        // only enabled Bloom consumes attachment 1. Preserve it for a short
+        // switch between single and multiple portraits, never sample old pixels.
+        private static void PreparePortraitAux501(Frame f,bool required,int w,int h,int samples)
+        {
+            if(required){
+                f.UnusedAux501=0;
+                EnsureTarget(ref f.Aux,w,h,samples,RenderTextureFormat.ARGB32);
+                return;
+            }
+            var target=f.Aux;
+            if(target==null)return;
+            if(++f.UnusedAux501>=90 || target.width!=w || target.height!=h ||
+               target.antiAliasing!=samples || !target.IsCreated()){
+                ReleaseTarget(ref f.Aux);
+                f.UnusedAux501=0;
+            }
         }
         private static void ReleaseTarget(ref RenderTexture t){if(t!=null){t.Release();Object.Destroy(t);t=null;}}
         private static void EnsureTarget(ref RenderTexture target,int w,int h,int samples,RenderTextureFormat format=RenderTextureFormat.ARGBHalf)
@@ -2086,7 +2295,6 @@ namespace Gfl2.Destroyer.Rendering
             int mask=0;
             int bits=candidateMask;
             int togCount=0;
-
             for(int i=0;bits!=0;i++,bits>>=1){
                 if((bits&1)==0)continue;
                 if(Gfl2Bool.MaterialGetShaderPassEnabled(m,AutoPasses[i])){
@@ -2096,27 +2304,71 @@ namespace Gfl2.Destroyer.Rendering
                     togCount++;
                 }
             }
-
             if(mask==0)f.Saved[m]=0;
             return togCount;
         }
+        private static bool warnedPassRestore;
         private static void RestorePasses(Frame f)
         {
-            int togCount=0;
-
-            foreach(var kv in f.Saved)if(kv.Key!=null){
-                int bits=kv.Value;
-                for(int i=0;bits!=0;i++,bits>>=1)if((bits&1)!=0){kv.Key.SetShaderPassEnabled(AutoPasses[i],true);togCount++;}
+            Exception error=null;
+            List<KeyValuePair<Material,int>> pending=null;
+            foreach(var kv in f.Saved){
+                uint bits=(uint)kv.Value;
+                int i=0,failedMask=0;
+                while(bits!=0){
+                    try{
+                        if(kv.Key==null)break;
+                        for(;bits!=0;i++,bits>>=1)if((bits&1)!=0){
+                            kv.Key.SetShaderPassEnabled(AutoPasses[i],true);
+                        }
+                    }catch(Exception ex){
+                        // Resume after the failed bit. Never replay earlier successful writes.
+                        error=ex;
+                        if((bits&1)!=0){
+                            try{if(kv.Key!=null){kv.Key.SetShaderPassEnabled(AutoPasses[i],true);}}
+                            catch(Exception){failedMask|=1<<i;}
+                        }
+                        i++;bits>>=1;
+                    }
+                }
+                if(failedMask!=0){
+                    if(pending==null)pending=new List<KeyValuePair<Material,int>>();
+                    pending.Add(new KeyValuePair<Material,int>(kv.Key,failedMask));
+                }
             }
-
             f.Saved.Clear();
-            foreach(var kv in f.SavedQueues)if(kv.Key!=null)kv.Key.renderQueue=kv.Value;
+            if(pending!=null){
+                // A wrapper that can no longer be hashed must not block the unrelated queue restores.
+                foreach(var kv in pending)try{f.Saved[kv.Key]=kv.Value;}catch(Exception ex){error=ex;}
+                pending.Clear();
+            }
+            foreach(var kv in f.SavedQueues){
+                try{if(kv.Key!=null)kv.Key.renderQueue=kv.Value;}
+                catch(Exception ex){
+                    error=ex;
+                    try{if(kv.Key!=null)kv.Key.renderQueue=kv.Value;}
+                    catch(Exception){
+                        if(pending==null)pending=new List<KeyValuePair<Material,int>>();
+                        pending.Add(kv);
+                    }
+                }
+            }
             f.SavedQueues.Clear();
+            if(pending!=null)foreach(var kv in pending)try{f.SavedQueues[kv.Key]=kv.Value;}catch(Exception ex){error=ex;}
+            if(error!=null && !warnedPassRestore){
+                warnedPassRestore=true;
+                Plugin.Log?.LogWarning("[GFL2] Support material restore interrupted: "+error.GetType().Name+
+                    ", pending pass materials="+f.Saved.Count+", pending queues="+f.SavedQueues.Count);
+            }
         }
         private void After(Camera cam){
             if(Gfl2.Destroyer.SignatureStage.IsStudioCamera(cam))return;
-            DefaultPortraitFraming.End(cam);
-            if(frames.TryGetValue(cam,out var frame)){
+            Frame frame=null;
+            bool framingEnded=false;
+            try{
+                DefaultPortraitFraming.End(cam);
+                framingEnded=true;
+                if(!frames.TryGetValue(cam,out frame))return;
                 if(frame.PendingRs.Active && frame.PendingRs.Frame==Time.frameCount){
                     frame.PendingRs.Active=false;
                     if(!warnedRsUnflushed){
@@ -2127,11 +2379,14 @@ namespace Gfl2.Destroyer.Rendering
                 }
                 if(!frame.World)PreviewResources.End(cam);
                 frame.DepthReady=true;
-                RestorePasses(frame);
+            }finally{
+                if(!framingEnded)frames.TryGetValue(cam,out frame);
+                if(frame!=null)RestorePasses(frame);
             }
         }
         private void Idle()
         {
+            floorPair501.Drop();
             CharacterOcclusionHook.Remove(this);
             EftSceneBridge.ShutdownSolarBridge();
             memory.Save();

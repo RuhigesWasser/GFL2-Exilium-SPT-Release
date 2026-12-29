@@ -8,6 +8,7 @@ using Newtonsoft.Json;
 using SPT.Common.Http;
 using UnityEngine;
 
+#pragma warning disable 0649
 namespace Gfl2.Destroyer
 {
     public sealed class ElmoArmoryPreset
@@ -30,7 +31,8 @@ namespace Gfl2.Destroyer
     public sealed class EchelonSlotConfig
     {
         public bool DeployEnabled = true;
-
+        // Self-contained modes: "signature" | "armory" | "captured_weapon" | "captured_kit"
+        // (Legacy "weapon_build" / "equipment_build" fall back cleanly if encountered)
         public string LoadoutMode = "signature";
         public string BuildId = "";
         public string BuildName = "";
@@ -45,11 +47,28 @@ namespace Gfl2.Destroyer
     [Serializable]
     public sealed class EchelonConfigFile
     {
-        public int Version = 3;
+        public int Version = 4;
+        [System.Text.Json.Serialization.JsonConverter(typeof(DemoTierConverter))]
+        public int DemoTier = DemoEscortRoster.DefaultTier;
+
+        // A malformed preset must not invalidate assignments, custom kits or the rescue preference.
+        private sealed class DemoTierConverter : System.Text.Json.Serialization.JsonConverter<int>
+        {
+            public override int Read(ref System.Text.Json.Utf8JsonReader reader, Type type, System.Text.Json.JsonSerializerOptions options)
+            {
+                if (reader.TokenType == System.Text.Json.JsonTokenType.Number && reader.TryGetInt32(out int parsed))
+                    return parsed;
+                reader.Skip();
+                return 0;
+            }
+
+            public override void Write(System.Text.Json.Utf8JsonWriter writer, int value, System.Text.Json.JsonSerializerOptions options) =>
+                writer.WriteNumberValue(DemoEscortRoster.NormalizeTier(value));
+        }
         public bool MasterEnabled = true;
         public bool YieldToMcsWhenActive = true;
         public bool RecoverLootFromDownedDolls = true;
-        public bool EnableMutualRescue = false;
+        public bool EnableMutualRescue = true;
         public float DollBleedoutSeconds = 120f;
         public float CommanderBleedoutSeconds = 90f;
         public int MaxCommanderRevivesPerRaid = 3;
@@ -267,6 +286,20 @@ namespace Gfl2.Destroyer
                                 }
                                 migrated = true;
                             }
+                            // Version 3 Demo always wrote false, even if the user selected true.
+                            // Only migrate once. Respect an explicit opt-out in subsequent saves.
+                            if (loaded.Version < 4)
+                            {
+                                loaded.Version = 4;
+                                loaded.EnableMutualRescue = true;
+                                migrated = true;
+                            }
+                            int tier = DemoEscortRoster.NormalizeTier(loaded.DemoTier);
+                            if (loaded.DemoTier != tier)
+                            {
+                                loaded.DemoTier = tier;
+                                migrated = true;
+                            }
                             data = loaded;
                         }
                     }
@@ -277,7 +310,6 @@ namespace Gfl2.Destroyer
                 }
 
                 if (data == null) data = new EchelonConfigFile();
-                data.EnableMutualRescue = false;
                 if (data.Slots == null || data.Slots.Length < WardrobeAssignments.EscortSeats)
                 {
                     var fixedSlots = new EchelonSlotConfig[WardrobeAssignments.EscortSeats];

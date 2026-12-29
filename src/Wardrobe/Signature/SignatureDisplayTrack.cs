@@ -122,5 +122,6 @@ namespace Gfl2.Destroyer
             var position=parent.InverseTransformVector(delta)+center-rotation*center;
             section.SetLocalPositionAndRotation(position,rotation);
         }
+
     }
 }

@@ -11,6 +11,18 @@ using Object = UnityEngine.Object;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Tactical Squad HUD &amp; Full-Map Downed Teammate X-Ray Highlight (`EchelonTacticalHud`):
+    ///   1. Toggleable Squad Health Bar Panel (`HUD / ShowTeammateHealthBars` + optional custom F12 hotkey):
+    ///      Displays live HP/MaxHP bars, trauma badges (bleeding/fracture), tactical ROE/order state, and distance
+    ///      for all deployed Echelon Dolls and friendly co-op teammates.
+    ///   2. Full-Map Through-Wall Downed Teammate Highlight &amp; Rescue Beacon (`HUD / HighlightDownedTeammates`):
+    ///      - True 3D depth-tested (`ZTest Greater` + `LessEqual`) pulsing X-Ray body silhouette rendered via
+    ///        `CameraEvent.AfterForwardAlpha` CommandBuffer (bypasses Umbra wall occlusion &amp; AI distance culling,
+    ///        zero GPU/CPU overhead when nobody is downed).
+    ///      - Unlimited-range 3D World-to-Screen emergency beacon (clamped cleanly to screen border with directional
+    ///        arrow when off-screen or behind camera) showing teammate name, exact distance, and bleedout/revive progress.
+    /// </summary>
     internal sealed class EchelonTacticalHud : IDisposable
     {
         private static readonly int ColorPropId = Shader.PropertyToID("_Color");
@@ -153,11 +165,23 @@ namespace Gfl2.Destroyer
                 KeyboardShortcut.Empty,
                 "局内快速开关友方队友血条面板快捷键（默认留空，可在 F12 按需绑定为自定义按键）。");
 
+            highlightDownedConfig = config.BindLocalized(
+                "HUD",
+                "HighlightDownedTeammates",
+                true,
+                "队友濒死倒地时开启全图无视距离穿墙 3D 轮廓透视高亮与倒地方位救援信标。");
+
             hudVerticalPosConfig = config.BindLocalized(
                 "HUD",
                 "TeammateHudVerticalAnchor",
                 0.26f,
                 new ConfigDescription("队友血条面板在屏幕左侧的纵向高度比例（0.08 = 偏上，0.65 = 偏下）。", new AcceptableValueRange<float>(0.08f, 0.72f)));
+
+            highlightDownedConfig.SettingChanged += (_, __) =>
+            {
+                if (!highlightDownedConfig.Value)
+                    ClearAllXRayState();
+            };
 
             visualizer = new EchelonTacticalVisualizer(config);
             _preCullCb = (Camera.CameraCallback)OnCameraPreCull;
@@ -181,10 +205,121 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // Only the active PMC loading view hands us its own, actually displayed seats.
+        // Work lives for this loading screen. No OnGUI, game text or event is replaced.
+        internal sealed class LoadingText
+        {
+            private readonly List<(int Seat, string Name, string Doll)> members = new(4);
+            private readonly List<string> units = new(88);
+            private GUIStyle style;
+            private Font font;
+            private int next;
+            private int lastFrame = -1;
+            private bool healthBars, mutualRescue;
+
+            internal void Add(int seat, string nickname, string doll)
+            {
+                if (seat > 0 && seat <= 4 && members.Count < 4)
+                    members.Add((seat, nickname, doll));
+            }
+
+            private void Prepare()
+            {
+                var seen = new HashSet<char>();
+                void Text(string value, bool together = false)
+                {
+                    string block = "";
+                    foreach (char c in value)
+                    {
+                        if (!seen.Add(c)) continue;
+                        if (together) block += c;
+                        else units.Add(c.ToString());
+                    }
+                    if (block.Length != 0) units.Add(block);
+                }
+
+                foreach (var member in members)
+                {
+                    if (healthBars)
+                    {
+                        Text(member.Seat.ToString("00", System.Globalization.CultureInfo.InvariantCulture));
+                        string badge = ResolveRoleShortBadge(DemoRoles.ResolveSlug(EchelonRaidManager.ExtractSlug(member.Doll)));
+                        if (!string.IsNullOrEmpty(badge)) Text("·" + badge);
+                        Text(" ");
+                    }
+                    // Do not interpret nicknames as rich text or preload arbitrary Unicode.
+                    string name = member.Name;
+                    if (!string.IsNullOrEmpty(name) && name.Length <= 12)
+                        foreach (char c in name)
+                            if (c >= '\u4e00' && c <= '\u9fff') Text(c.ToString());
+                    if (healthBars) Text("编队随行 · 0123456789m/");
+                }
+                members.Clear();
+                if (mutualRescue)
+                {
+                    Text("【心智危急 · 等待小队救援】  流血剩余 0123456789");
+                    // Keep the distance punctuation and the complete key name together.
+                    // Unity appends kerning records by the set of new glyphs in a label.
+                    string separator = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
+                    if (separator != "." && separator != ",") separator = ".";
+                    Text("s   |   正在全速突进施救 (" + separator + "m)", true);
+                    Text("长按 ");
+                    Text("[Backspace]", true);
+                    Text("放弃救援正在紧急包扎拉起%全小队失能救援中断");
+                }
+                if (healthBars)
+                {
+                    Text("受击应战寻找掩体掩护还击");
+                    Text("交火迎敌还击");
+                }
+            }
+
+            // true means another loading tick is needed. Never catch up missed frames in a burst.
+            internal bool Step(EchelonTacticalHud hud)
+            {
+                if (ExiliumLanguage.Active || !EchelonSettings.Current.MasterEnabled) return false;
+                if (Singleton<AbstractGame>.Instantiated)
+                {
+                    var game = Singleton<AbstractGame>.Instance;
+                    if (!EchelonRaidManager.IsLiveObject(game) || game.Status == GameStatus.Started) return false;
+                }
+                int frame = Time.frameCount;
+                if (frame == lastFrame) return true;
+                lastFrame = frame;
+                if (style == null)
+                {
+                    if (members.Count == 0) return false;
+                    string culture = EFT.LocalizationManager.Instance?.Culture?.Trim();
+                    if (string.IsNullOrEmpty(culture)) return false;
+                    if (culture.Length > 2) culture = culture.Substring(0, 2);
+                    if (!culture.Equals("ch", StringComparison.OrdinalIgnoreCase) &&
+                        !culture.Equals("zh", StringComparison.OrdinalIgnoreCase) &&
+                        !culture.Equals("cn", StringComparison.OrdinalIgnoreCase)) return false;
+                    healthBars = hud.ShowHealthBars;
+                    mutualRescue = EchelonSettings.Current.EnableMutualRescue;
+                    if (!healthBars && !mutualRescue) return false;
+                    Prepare();
+                    if (units.Count == 0) return false;
+                    font = WardrobeTypeface.OwnedRegular;
+                    if (!font) return false;
+                    style = new GUIStyle
+                    {
+                        font = font, fontSize = 18, fontStyle = FontStyle.Bold,
+                        richText = true, alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip
+                    };
+                }
+                else if (!font || healthBars != hud.ShowHealthBars ||
+                         mutualRescue != EchelonSettings.Current.EnableMutualRescue) return false;
+                style.CalcSize(new GUIContent(units[next]));
+                return ++next < units.Count;
+            }
+        }
+
         internal void Tick()
         {
             var gw = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
             bool inBattleRaid = gw != null && !Gfl2Cast.Is<HideoutGameWorld>(gw) && Rendering.RaidWorldReady.IsBattleRaid;
+            EchelonLobbyGroupBridge.StepLoadingText(this, owner, inBattleRaid);
             if (!inBattleRaid)
             {
                 if (trackedWorld != null || entries.Count > 0 || cameraBuffers.Count > 0 || overriddenSmrs.Count > 0)
@@ -330,7 +465,9 @@ namespace Gfl2.Destroyer
             Vector3 pos = p != null ? p.Position : m.LastProgressPos;
             float dist = p != null ? Vector3.Distance(main.Position, pos) : 0f;
 
-            ReadHealthAndTrauma(p, alive, out float curHp, out float maxHp, out float hpNorm,
+            var role = EchelonRuntime.RoleOf(m);
+            float fallbackMaxHp = DemoFrame.MaxHealth(role);
+            ReadHealthAndTrauma(p, alive, fallbackMaxHp, out float curHp, out float maxHp, out float hpNorm,
                 out bool heavyBleed, out bool lightBleed, out bool fracture);
 
             float bleedRem = 0f;
@@ -348,7 +485,7 @@ namespace Gfl2.Destroyer
             string dispName = ResolveCleanTeammateName(p, m.Nickname);
             ResolveMemberStatus(m, alive, downed, revName, revProg, out string statusTxt, out string statusHex, out Color accent);
 
-            string roleBadge = ResolveRoleShortBadge(EchelonRuntime.RoleOf(m));
+            string roleBadge = ResolveRoleShortBadge(role);
             string seatStr = m.Seat > 0 ? m.Seat.ToString("00") : ExiliumLanguage.Choice("友", "A");
             if (!string.IsNullOrEmpty(roleBadge)) seatStr += "·" + roleBadge;
 
@@ -387,7 +524,9 @@ namespace Gfl2.Destroyer
             Vector3 pos = p.Position;
             float dist = Vector3.Distance(main.Position, pos);
 
-            ReadHealthAndTrauma(p, alive, out float curHp, out float maxHp, out float hpNorm,
+            ReadHealthAndTrauma(p, alive,
+                440f,
+                out float curHp, out float maxHp, out float hpNorm,
                 out bool heavyBleed, out bool lightBleed, out bool fracture);
 
             string rawName = p.Profile?.Nickname;
@@ -445,6 +584,7 @@ namespace Gfl2.Destroyer
         private static void ReadHealthAndTrauma(
             Player p,
             bool alive,
+            float fallbackMaxHp,
             out float curHp,
             out float maxHp,
             out float hpNorm,
@@ -453,7 +593,7 @@ namespace Gfl2.Destroyer
             out bool fracture)
         {
             curHp = 0f;
-            maxHp = 440f;
+            maxHp = fallbackMaxHp;
             hpNorm = 0f;
             heavyBleed = false;
             lightBleed = false;
@@ -465,7 +605,7 @@ namespace Gfl2.Destroyer
             {
                 var hc = p.HealthController;
                 var common = hc.GetBodyPartHealth(EBodyPart.Common, false);
-                maxHp = common.Maximum > 1f ? common.Maximum : 440f;
+                maxHp = common.Maximum > 1f ? common.Maximum : fallbackMaxHp;
                 curHp = Mathf.Clamp(common.Current, 0f, maxHp);
                 hpNorm = Mathf.Clamp01(curHp / maxHp);
 
@@ -603,6 +743,19 @@ namespace Gfl2.Destroyer
                 return;
             }
 
+            if (EchelonRuntime.IsRespondingToCommander(m))
+            {
+                bool movingToCover = EchelonRuntime.HasResponseCover(m) &&
+                    (m.ResponseCover - m.Player.Position).sqrMagnitude > 1f;
+                bool shooting = false;
+                try { shooting = m.BotOwner?.ShootData?.Shooting == true; } catch { }
+                statusText = shooting ? ExiliumLanguage.Choice("掩护还击", "Returning fire")
+                    : movingToCover ? ExiliumLanguage.Choice("寻找掩体", "Taking cover")
+                    : ExiliumLanguage.Choice("受击应战", "On guard");
+                statusHex = "#FB923C";
+                accent = new Color(0.98f, 0.56f, 0.22f, 0.96f);
+                return;
+            }
             string roe = RoeSuffix(m);
             if (m.Lock == EchelonLock.SniperOverwatch)
             {
@@ -1007,6 +1160,7 @@ namespace Gfl2.Destroyer
             {
                 headerLabelStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     alignment = TextAnchor.MiddleLeft,
                     fontSize = 13,
                     fontStyle = FontStyle.Bold,
@@ -1019,6 +1173,7 @@ namespace Gfl2.Destroyer
             {
                 statusRightStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     alignment = TextAnchor.MiddleRight,
                     fontSize = 11,
                     fontStyle = FontStyle.Bold,
@@ -1030,6 +1185,7 @@ namespace Gfl2.Destroyer
             {
                 hpNumStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     alignment = TextAnchor.MiddleRight,
                     fontSize = 11,
                     fontStyle = FontStyle.Bold,
@@ -1041,6 +1197,7 @@ namespace Gfl2.Destroyer
             {
                 badgeStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     alignment = TextAnchor.MiddleLeft,
                     fontSize = 10,
                     fontStyle = FontStyle.Bold,
@@ -1060,6 +1217,7 @@ namespace Gfl2.Destroyer
             {
                 beaconTitleStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     alignment = TextAnchor.MiddleCenter,
                     fontSize = 13,
                     fontStyle = FontStyle.Bold,
@@ -1071,6 +1229,7 @@ namespace Gfl2.Destroyer
             {
                 beaconSubStyle = new GUIStyle(GUI.skin.label)
                 {
+                    font = WardrobeTypeface.Regular ?? GUI.skin.label.font,
                     alignment = TextAnchor.MiddleCenter,
                     fontSize = 11,
                     fontStyle = FontStyle.Bold,
@@ -1170,6 +1329,7 @@ namespace Gfl2.Destroyer
                     cardTextCaches[cacheKey] = tc;
                 }
 
+                // Row 1: Seat + Name (left) | Tactical Status + Distance (right) — P2-3 zero-alloc cached rich strings!
                 if (!tc.InitHeader || tc.LastAlive != e.IsAlive || tc.LastDowned != e.IsDowned ||
                     !string.Equals(tc.LastSeat, e.SeatLabel, StringComparison.Ordinal) ||
                     !string.Equals(tc.LastName, e.DisplayName, StringComparison.Ordinal))

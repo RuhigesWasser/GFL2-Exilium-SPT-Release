@@ -6,11 +6,13 @@ using Diz.Skinning;
 using EFT;
 using EFT.NextObservedPlayer;
 using HarmonyLib;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class OriginalRig : IDisposable, Tarkov.CharacterRendering.ICharacterRenderAnchor
     {
+
         private void UpdateLiveTorsoFrame(Limb leftArm, Limb rightArm)
         {
             Vector3 shSpan = proxy[rightArm.A].position - proxy[leftArm.A].position;
@@ -48,7 +50,7 @@ namespace Gfl2.Destroyer
             // Time.time can also stand still across distinct frames while paused.
             if (gearEvaluated && policy != null && policy.model == "CommanderMale" && policy.wearTarkovGear &&
                 !policy.headOnlyMode && ownerPlayer != null && ownerPlayer.IsYourPlayer &&
-                (!ownerPlayer.FirstPersonPointOfView || ExternalCameraBridge.IsExternalThirdPersonActive))
+                (!ownerPlayer.FirstPersonPointOfView || ExternalCameraBridge.IsExternalThirdPersonActive || ExternalCameraBridge.IsAnyFreecamActive))
             {
                 int frame = Time.frameCount;
                 if (hasPrevPelvis && lastCommanderLocomotionFrame == frame) return;

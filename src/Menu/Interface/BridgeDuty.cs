@@ -21,6 +21,7 @@ namespace Gfl2.MainMenu
             [JsonIgnore] internal Button Tab;
             [JsonIgnore] internal Image Surface;
             [JsonIgnore] internal TextMeshProUGUI Title;
+            [JsonIgnore] internal TextMeshProUGUI Count;
             [JsonIgnore] internal readonly List<DutyChoice> Members=new List<DutyChoice>();
         }
         private sealed class Membership {public string squad="";}
@@ -177,6 +178,7 @@ namespace Gfl2.MainMenu
             var rail=CreatePanel("RosterScroller",p,Color.clear);
             Box(rail.GetComponent<RectTransform>(),1092,168,18,GridH);
             rail.AddComponent<DutyScrollHandle>().Initialize(_dutyScroll);
+            BuildDutySearch(p);
             _dutyCrest=DutyArt(p,"DutyCrest",null,42,872,57,57);
             _dutyName=Ink(p,"DollName","",116,867,403,37,24.5f,CloudInk,TextAlignmentOptions.MidlineLeft,true);
             _dutyGroup=Ink(p,"DollSquad","",117,904,394,23,15.5f,EtchedInk);
@@ -239,7 +241,7 @@ namespace Gfl2.MainMenu
                 DutyArt(tab.transform,"Crest","Theme/"+team.logo,12,(step-31)/2,30,30);
                 var label=string.IsNullOrEmpty(team.shortName)?team.name:team.shortName;
                 team.Title=Ink(tab.transform,"Unit",label,51,0,142,step,16.3f,EtchedInk);
-                Ink(tab.transform,"Size",team.Members.Count.ToString(),192,0,25,step,15,EtchedInk,TextAlignmentOptions.Center);
+                team.Count=Ink(tab.transform,"Size",team.Members.Count.ToString(),192,0,25,step,15,EtchedInk,TextAlignmentOptions.Center);
             }
             foreach(var card in _tiles)if(card.Root){card.Root.gameObject.SetActive(false);Destroy(card.Root.gameObject);}
             _tiles.Clear();
@@ -271,9 +273,9 @@ namespace Gfl2.MainMenu
                 bool active=other==team;
                 other.Surface.sprite=Master(active?"team_sel":"team");
                 other.Title.color=active?CloudInk:EtchedInk;
-                other.Title.fontStyle=active?FontStyles.Bold:FontStyles.Normal;
+                other.Title.fontStyle=ExiliumTypography.Style(other.Title.font,active);
             }
-            int size=team.Members.Count;
+            int size=FilterDutyTeam(team);
             int cols=size<=2 || size==4?2:size<=6?3:size<=8?4:DutyColumns;
             float ratio=Mathf.Min(2f,DutyColumns/(float)cols);
             _gridRowStep=StepY*ratio;
@@ -285,13 +287,14 @@ namespace Gfl2.MainMenu
                 _teamSeal.GetComponent<RectTransform>().anchoredPosition=new Vector2(606,rows==2 && cols==3?-615:-582);
                 _scopeInsignia.texture=DutyTexture("Theme/"+team.logo);
                 _scopeInsignia.enabled=_scopeInsignia.texture;
-                _unitCallsign.text=team.en;
+                _unitCallsign.text=ExiliumTypography.Clean(team.en);
             }
-            _dutyScope.text=ExiliumLanguage.Display(team.name);
-            _dutyCount.text=team.Members.Count+(team.Members.Count==1?ExiliumLanguage.Choice(" 名人形"," Doll"):ExiliumLanguage.Display(" 名人形"));
+            _dutyScope.text=ExiliumTypography.Display(team.name);
+            _dutyCount.text=size+(size==1?ExiliumLanguage.Choice(" 名人形"," Doll"):ExiliumLanguage.Display(" 名人形"));
             int shown=0;
             foreach(var tile in _tiles){
                 bool active=team==_teams[0] || team.Members.Contains(tile.Choice);
+                active=active && MatchesDutyQuery(tile.Choice);
                 tile.Root.gameObject.SetActive(active);
                 if(!active)continue;
                 Box(tile.Root,offsetX+shown%cols*StepX*ratio,offsetY+shown/cols*_gridRowStep,154,166);
@@ -322,6 +325,8 @@ namespace Gfl2.MainMenu
 
         private void TickDuty(float dt=0){
             if(!DutyOpen)return;
+            if(_dutySearch && _dutySearch.isFocused && !string.IsNullOrEmpty(Input.compositionString))
+                _dutyCompositionFrame=Time.frameCount;
             SizeDuty();
             int remaining=5;
             float top=_adjutantListContainer.anchoredPosition.y;
@@ -362,14 +367,17 @@ namespace Gfl2.MainMenu
             }
             _dutyFollowText.color=sync?AmberInk:CloudInk;
             _dutyFollow.color=sync?new Color(1,.88f,.64f,1):Color.white;
-            _dutyName.text=ExiliumLanguage.Display(person?.CharacterName??"暂无可用人形");
-            _dutyGroup.text=person==null?"":ExiliumLanguage.Display(GroupOf(person).name);
+            _dutyName.text=ExiliumTypography.Display(person?.CharacterName??"暂无可用人形");
+            _dutyGroup.text=person==null?"":ExiliumTypography.Display(GroupOf(person).name);
             _dutyCrest.texture=person==null?null:DutyTexture("Theme/"+GroupOf(person).logo);
             _dutyCrest.enabled=_dutyCrest.texture;
             _dutyApply.interactable=person!=null;
+            if(_dutyQuery.Length!=0 && (!MatchesDutyQuery(person)||!_dutyTeam.Members.Contains(person)))
+                _dutyApply.interactable=false;
         }
         private bool DutyOpen=>_adjutantModal && _adjutantModal.activeSelf;
         private void PreviewDuty(string key){
+            if(DutyOpen && key==BridgeSceneStage.FollowPmcKey && _dutySearch)_dutySearch.text="";
             if(!DutyOpen || key==_dutyKey)return;
             _dutyKey=key;
             _stage.PreviewRole(key);
@@ -379,6 +387,7 @@ namespace Gfl2.MainMenu
             if(!DutyOpen)return;
             if(confirm&&_dutyKey!=null&&_dutyApply.interactable && Plugin.CfgAdjutantChoiceId!=null)
                 Plugin.CfgAdjutantChoiceId.Value=_dutyKey;
+            BlurDutySearch();
             _adjutantModal.SetActive(false);
             _dutyScroll.StopMovement();
             ReleaseDutyBusts();
@@ -393,6 +402,7 @@ namespace Gfl2.MainMenu
             _dutyKey=selected;
             _dutySize=Vector2.zero;
             _adjutantModal.SetActive(true);
+            ResetDutySearch();
             _l1Group.alpha=0;_l1Group.interactable=false;_l1Group.blocksRaycasts=false;
             SizeDuty();
             BuildDutyRoster();

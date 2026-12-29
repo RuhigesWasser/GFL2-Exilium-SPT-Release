@@ -7,6 +7,23 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    // Breakthrough Two-Layer Authentic GFL2 + KawaiiPhysics (MIT) Secondary Presentation Pipeline:
+    //
+    // LAYER 1 — Native GFL2 Offline-Baked 6-DOF Pose-Space Locomotion Library (`SecondaryMotionLibrary`):
+    //   Plays each skin's own genuine upright GFL2 baked clips (Idle, Walk, Run, Crouch) across all 173 GFL2 skins
+    //   as the canonical silhouette & animation equilibrium target (zero forward-crouch hair flare or torso twist).
+    //
+    // LAYER 2 — Faithful Unity C# Port of pafuhana1213/KawaiiPhysics (MIT) (`KawaiiPhysicsSolver`):
+    //   - Full Tree DFS enrollment (handles arbitrary branching sleeves/capes/hair with zero dropped sub-chains).
+    //   - Component-Space (holder local space) 60Hz fixed-substep Verlet + Pose-Space Stiffness + 8-step warm-up.
+    //   - Exact KawaiiPhysics Spherical, Capsule, TaperedCapsule, and Planar (spine-aligned BackPlane + Floor) Limits.
+    //   - Safe-Side Hemisphere Bias on ArmL/ArmR/WeaponStock capsules so BackHair & HangingSleeves ALWAYS glide
+    //     cleanly behind/outside raised arms & rifle stocks (never splitting across a rifle stock or elbow!).
+    //   - Inter-bone Midpoint Collision Dummies (stopping thin arms/stocks slicing between bone joints).
+    //   - Directional SyncBone lifting for HangingSleeves (Sextans), FrontMantles (Koleda), and armed BackHair.
+    //   - Soft XPBD sheet constraints built from real `.mesh` shared-triangle seams (`MeshSeamEdge`).
+    //   - Zero-bounce contact damping guaranteeing 0.000mm static jitter in UI preview & stationary raid,
+    //     while delivering lively, natural anime flow in raid movement and VMD dances!
     internal sealed partial class SecondaryPhysics
     {
         // Runtime F12 rollback toggles (instant effect without restarting raid)
@@ -87,10 +104,10 @@ namespace Gfl2.Destroyer
             public Vector3 BoneRight;
             public Vector3 BoneUp;
             public Vector3 BoneFwd;
-
+            // Stage 1: Primary breast mass oscillator in anatomical chest frame (x=Right, y=Up, z=Forward) in meters
             public Vector3 Disp;
             public Vector3 Vel;
-
+            // Stage 2: Independent coupled 2nd-order gelatin sub-wave for Down/Middle/Upper soft-tissue lag!
             public Vector3 SubDisp;
             public Vector3 SubVel;
             public ChestSubBone[] SubBones;

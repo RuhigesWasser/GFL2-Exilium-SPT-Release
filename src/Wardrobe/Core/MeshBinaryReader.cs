@@ -4,11 +4,13 @@ using System.IO;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class AppearancePack : IDisposable
     {
+
         public AppearancePack(string directory,string geometry=null,AppearancePack owner=null,string common=null,bool isEnemy=false)
         {
             this.directory=directory;commonDirectory=common??directory;MaterialOwner=owner??this;
@@ -54,10 +56,14 @@ namespace Gfl2.Destroyer
                     }
                     if (Count(reader, 4, 4) != 4) throw new InvalidDataException();
                     var waist = WaistSkinning.Create(originalRig);
-                    for (int i = 0; i < 4; ++i) ReadPart(reader, waist);
+                    // The four synchronous parts belong to this one reader. No buffer escapes the load.
+                    byte[] vertexBlock = null;
+                    for (int i = 0; i < 4; ++i) ReadPart(reader, waist, ref vertexBlock);
                     if (sockLiningSources != null)
                         sockLiningStamp = PresentationSkin.Stamp(parts[1].Mesh.vertices, sockSourceCount, sockLiningSources.Length);
-
+                    // Some enemy-only bodies have a legacy skirt driven by isolated
+                    // chains, with no grid to support a different stride. Changing the leg
+                    // targets alone drives the shin through that cloth. Keep the pair intact.
                     if (isEnemyPack && waist == null)
                     {
                         SourceBone root = null;
@@ -175,7 +181,9 @@ namespace Gfl2.Destroyer
             return ids;
         }
 
-        private void ReadPart(BinaryReader r, WaistSkinning waist)
+        private void ReadPart(BinaryReader r, WaistSkinning waist
+            , ref byte[] vertexBlock
+        )
         {
             int slot = Count(r, 0, 3);
             if (parts[slot] != null) throw new InvalidDataException("Duplicate body slot.");
@@ -199,10 +207,14 @@ namespace Gfl2.Destroyer
             var tangents=UsesNativeMaterials && slot!=3?new Vector4[n]:null;
             // Both pack formats store little-endian IEEE floats interleaved with four byte (DSTPMC04) or uint16 (DSTPMC05) bone IDs.
             int stride=UsesNativeMaterials?(usesWideBoneIndices?24:23):14;
-            var words=new float[stride*512];var bytes=new byte[words.Length*4];
+            // One format and therefore one stride per pack. Keep the original 512-vertex read size.
+            var bytes = vertexBlock ??= new byte[stride * 512 * sizeof(float)];
             for(int start=0;start<n;start+=512){
                 int count=Math.Min(512,n-start),size=count*stride*4;
-                ReadBlock(r,bytes,size);Buffer.BlockCopy(bytes,0,words,0,size);
+                ReadBlock(r, bytes, size);
+                // Same native float layout as Buffer.BlockCopy. Never inspect the unused tail of the final block.
+                var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(
+                    new ReadOnlySpan<byte>(bytes, 0, size));
                 for(int j=0;j<count;j++){
                     int v=start+j,k=j*stride;
                     verts[v]=new Vector3(words[k],words[k+1],words[k+2]);normals[v]=new Vector3(words[k+3],words[k+4],words[k+5]);k+=6;

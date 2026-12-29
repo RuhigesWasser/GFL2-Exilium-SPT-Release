@@ -257,7 +257,8 @@ namespace Gfl2.Destroyer
             {
                 var a = source[i];
                 var b = copy[i];
-                b.SetLocalPositionAndRotation(a.localPosition,a.localRotation);
+                a.GetLocalPositionAndRotation(out var localPosition, out var localRotation);
+                b.SetLocalPositionAndRotation(localPosition, localRotation);
                 b.localScale = a.localScale;
             }
             use = true;

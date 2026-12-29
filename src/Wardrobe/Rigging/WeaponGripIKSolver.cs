@@ -6,11 +6,13 @@ using Diz.Skinning;
 using EFT;
 using EFT.NextObservedPlayer;
 using HarmonyLib;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class OriginalRig : IDisposable, Tarkov.CharacterRendering.ICharacterRenderAnchor
     {
+
         internal Transform ResolveWeaponTransform()
         {
             if (ownerPlayer != null)
@@ -288,12 +290,17 @@ namespace Gfl2.Destroyer
                 Vector3 curRel = Vector3.ProjectOnPlane(target.position - driver[sourceRoot].position, worldUp);
                 float strideFade = 1f - GlslSmoothStep(0.04f, 0.22f, (curRel - natRestH).magnitude);
                 Vector3 maleStanceShift = (maleRestH - natRestH) * (0.85f * strideFade * (1f - sprintBlend));
-
+                // The legacy stance shift also peaks when a moving ankle
+                // passes the rest position. Fade both stance offsets together.
                 if (lightArms)
                 {
                     float legacy = Mathf.Max(0f, 1f - commanderTravel - feetPlanted);
                     maleStanceShift = maleStanceShift * legacy
                         - holder.transform.right * (l.SideSign * .021f * modelScale * feetPlanted);
+                }
+                else if (commanderBodyActive && commanderTravel > 0f)
+                {
+                    maleStanceShift *= (1f - commanderTravel);
                 }
                 var standing = target.position + worldUp * l.WorldSoleAnkleLift + maleStanceShift + worldGoalShift;
                 return ProneAnkle(l, worldUp, standing);
@@ -402,9 +409,10 @@ namespace Gfl2.Destroyer
             {
                 int mid = l.GripFingers[i], first = l.GripFirst[i], last = l.GripLast[i];
                 if (driver[first] == null || driver[mid] == null || driver[last] == null) continue;
-                bend += Vector3.Angle(driver[mid].position - driver[first].position, driver[last].position - driver[mid].position);
+                Vector3 midPosition = driver[mid].position;
+                bend += Vector3.Angle(midPosition - driver[first].position, driver[last].position - midPosition);
                 from += hand.InverseTransformPoint(proxy[mid].position);
-                to += target.InverseTransformPoint(driver[mid].position);
+                to += target.InverseTransformPoint(midPosition);
                 count++;
             }
             if (count < 2) return 0f;

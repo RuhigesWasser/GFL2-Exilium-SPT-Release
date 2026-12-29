@@ -23,7 +23,13 @@ function Invoke-ModuleCompiler {
     if (!$sources.Count) { throw "Missing sources for $Module" }
     if ($Module -in 'Menu','Audio','Wardrobe') {
         $sources += "$SourceRoot/Localization/ExiliumLanguage.cs"
-        if ($Module -ne 'Audio') { $sources += "$SourceRoot/Localization/ConfigLanguage.cs" }
+        if ($Module -ne 'Audio') {
+            $sources += "$SourceRoot/Localization/ExiliumTypography.cs"
+            $sources += "$SourceRoot/Localization/ConfigLanguage.cs"
+        }
+    }
+    if ($Module -eq 'Server') {
+        $sources += "$SourceRoot/Wardrobe/Echelon/DemoEscortRoster.cs"
     }
     if ($Module -in 'Menu','Wardrobe') {
         foreach ($name in $GeneratedFiles) {
@@ -36,9 +42,11 @@ function Invoke-ModuleCompiler {
     }
     $dll = Join-Path $TargetRoot $Destination
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dll))
+    $pathMap = "$SourceRoot=."
+    if ($Module -in 'Menu','Wardrobe' -and $Tables) { $pathMap += ",$Tables=Generated" }
     $arguments = @('/nologo','/nostdlib+','/target:library','/optimize+','/deterministic+','/debug-',
-                   '/codepage:65001','/utf8output','/nowarn:0649',"/out:$dll")
-    $arguments += if ($Module -eq 'Server') { '/nullable:enable','/langversion:preview' } else { '/langversion:latest' }
+                   '/codepage:65001','/utf8output','/nowarn:0649',"/pathmap:$pathMap","/out:$dll")
+    $arguments += if ($Module -in 'Server','MatchCancel50') { '/nullable:enable','/langversion:preview' } else { '/langversion:latest' }
     if ($Module -eq 'Audio') { $arguments += '/unsafe+' }
     $rsp = "$dll.rsp"
     $options = foreach ($arg in ($arguments + $References + $Extra + $sources)) {
@@ -56,7 +64,7 @@ function Invoke-ModuleCompiler {
 
 function Build-Modules {
     param([string]$TargetRoot, [string]$GameRoot, [string]$Tables, [string[]]$GeneratedFiles,
-          [string]$Artwork, [string[]]$EmbeddedFiles, $Tools, [switch]$AuditOnly)
+          [string]$Artwork, [string[]]$EmbeddedFiles, $Tools, [string]$ServerReferenceRoot, [switch]$AuditOnly)
     $SourceRoot = [IO.Path]::GetFullPath("$PSScriptRoot/../src")
     $refs = @(Get-Spt50ClientReferenceArgs -GameRoot $GameRoot)
     $wardrobeRefs = @(Get-Spt50ClientReferenceArgs -GameRoot $GameRoot -IncludeSptushonka)
@@ -66,9 +74,15 @@ function Build-Modules {
             '/reference:' + $file.FullName
         } catch [BadImageFormatException] {}
     }
+    $serverDir = if ($ServerReferenceRoot) { $ServerReferenceRoot } else { "$GameRoot/SPT_Runtime" }
     foreach ($name in 'SPTarkov.Server.Core','SPTarkov.Common','SPTarkov.DI','SemanticVersioning') {
-        $serverRefs += '/reference:' + (Get-Item -LiteralPath "$GameRoot/SPT_Runtime/$name.dll").FullName
+        $serverRefs += '/reference:' + (Get-Item -LiteralPath "$serverDir/$name.dll").FullName
     }
+    $serverHarmony = "$serverDir/0Harmony.dll"
+    if (!(Test-Path -LiteralPath $serverHarmony -PathType Leaf)) {
+        $serverHarmony = "$GameRoot/SPT_Runtime/0Harmony.dll"
+    }
+    $serverRefs += '/reference:' + (Get-Item -LiteralPath $serverHarmony).FullName
     $wardrobe = 'BepInEx/plugins/DestroyerAppearance'
     $menu = 'BepInEx/plugins/Gfl2MainMenuOverhaul'
     $shared = "$wardrobe/Tarkov.CharacterRendering.dll"
@@ -86,4 +100,5 @@ function Build-Modules {
     Invoke-ModuleCompiler Menu "$menu/Gfl2MainMenuOverhaul.dll" $refs
     Invoke-ModuleCompiler Audio "$menu/Soundtrack/Gfl2ElmoAudio.dll" $refs $cover
     Invoke-ModuleCompiler Server 'SPT_Runtime/user/mods/CharacterAppearance/CharacterAppearance.Server.dll' $serverRefs
+    Invoke-ModuleCompiler MatchCancel50 'SPT_Runtime/user/mods/Exilium.MatchCancel50/Exilium.MatchCancel50.dll' $serverRefs
 }

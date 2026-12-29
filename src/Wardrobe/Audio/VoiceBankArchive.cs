@@ -5,9 +5,16 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
+using NativeSamples = Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<float>;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Indexed dual-codec voice & footstep archive reader (`Audio/Banks/vbank-index.bin` + `*.vbank`):
+    /// - `Codec 0` (`IMA-ADPCM 4-bit`): <0.05ms instant decode for footsteps & legacy clips.
+    /// - `Codec 1` (`Opus 48kHz VBR` via EFT's native `Plugins/x86_64/opus.dll`): transparent studio-grade
+    ///   voice compression encoded directly from lossless 48kHz PCM WAV masters, decoded synchronously in memory.
+    /// </summary>
     internal sealed class VoiceBankArchive : IDisposable
     {
         private const string IndexMagicV1 = "GFLVBI01";
@@ -167,6 +174,8 @@ namespace Gfl2.Destroyer
         private readonly Dictionary<string, WarmSamples> warmCache = new Dictionary<string, WarmSamples>(64, StringComparer.OrdinalIgnoreCase);
         private long warmBytes;
         private int warmEpoch;
+        // Only keys from the current bounded squad list, never arbitrary playback history.
+        private HashSet<string> warmPending;
         private volatile bool disposed;
 
         private VoiceBankArchive(string dir, string[] files, Dictionary<string, Entry> map)
@@ -254,6 +263,7 @@ namespace Gfl2.Destroyer
             lock (warmLock)
             {
                 warmEpoch++;
+                warmPending = null;
                 warmCache.Clear();
                 warmBytes = 0;
             }
@@ -262,14 +272,30 @@ namespace Gfl2.Destroyer
         internal void PrewarmAsync(List<string> relativePaths, long maxBytes)
         {
             if (disposed || relativePaths == null || relativePaths.Count == 0 || maxBytes <= 0) return;
+            var pending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in relativePaths) pending.Add(NormalizeKey(path));
             int myEpoch;
             lock (warmLock)
             {
+                if (disposed) return;
                 myEpoch = ++warmEpoch;
+                warmPending = pending;
                 warmCache.Clear();
                 warmBytes = 0;
             }
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { DecodeBatch(); }
+                finally
+                {
+                    lock (warmLock)
+                    {
+                        if (warmEpoch == myEpoch) warmPending = null;
+                    }
+                }
+            });
+
+            void DecodeBatch()
             {
                 for (int i = 0; i < relativePaths.Count; i++)
                 {
@@ -285,37 +311,42 @@ namespace Gfl2.Destroyer
                     lock (warmLock)
                     {
                         if (warmEpoch != myEpoch || warmBytes >= maxBytes) return;
-                        if (warmCache.ContainsKey(key) || warmBytes + estBytes > maxBytes) continue;
+                        if (!pending.Contains(key) || warmBytes + estBytes > maxBytes) continue;
                     }
                     try
                     {
-                        if (!TryDecodeSamplesRaw(key, out var samples, out int frames, out int ch, out int rate) || samples == null)
+                        if (!TryDecodeSamplesRaw(key, out var samples, out int frames, out int ch, out int rate,
+                            out var envelope, out var spectrum, myEpoch) || samples == null)
                             continue;
                         int bytes = samples.Length * 4;
                         lock (warmLock)
                         {
                             if (disposed || warmEpoch != myEpoch) return;
-                            if (warmBytes + bytes > maxBytes) continue;
-                            if (!warmCache.ContainsKey(key))
-                            {
-                                warmCache[key] = new WarmSamples { Samples = samples, SampleFrames = frames, Channels = ch, SampleRate = rate, Bytes = bytes };
-                                warmBytes += bytes;
-                            }
+                            if (warmBytes + bytes > maxBytes || !pending.Remove(key)) continue;
+                            // Only the accepted batch may publish. Analysis ran outside the lock.
+                            if (envelope != null) FacialLipSyncEnvelope.PublishPrepared(key, envelope, spectrum);
+                            warmCache[key] = new WarmSamples { Samples = samples, SampleFrames = frames, Channels = ch, SampleRate = rate, Bytes = bytes };
+                            warmBytes += bytes;
                         }
                     }
                     catch { }
                 }
-            });
+            }
         }
 
         internal bool TryDecodeSamples(string relativePath, out float[] samples, out int sampleFrames, out int channels, out int sampleRate)
+            => TryDecodeSamplesCore(NormalizeKey(relativePath), out samples, out sampleFrames, out channels, out sampleRate, out _, false, out _);
+
+        private bool TryDecodeSamplesCore(string key, out float[] samples, out int sampleFrames, out int channels, out int sampleRate,
+            out int? pendingEpoch, bool directClip, out NativeSamples upload)
         {
+            upload = null;
+            pendingEpoch = null;
             samples = null;
             sampleFrames = 0;
             channels = 0;
             sampleRate = 0;
             if (disposed) return false;
-            string key = NormalizeKey(relativePath);
             lock (warmLock)
             {
                 if (warmCache.TryGetValue(key, out var hit))
@@ -328,12 +359,28 @@ namespace Gfl2.Destroyer
                     sampleRate = hit.SampleRate;
                     return true;
                 }
+                if (warmPending != null && warmPending.Contains(key)) pendingEpoch = warmEpoch;
             }
-            return TryDecodeSamplesRaw(key, out samples, out sampleFrames, out channels, out sampleRate);
+            return TryDecodeSamplesRawTarget(key, out samples, out sampleFrames, out channels, out sampleRate, out _, out _, directClip, out upload);
         }
 
-        private bool TryDecodeSamplesRaw(string key, out float[] samples, out int sampleFrames, out int channels, out int sampleRate)
+        private bool StillPending(string key, int epoch)
         {
+            lock (warmLock)
+                return !disposed && epoch == warmEpoch && warmPending != null && warmPending.Contains(key);
+        }
+
+        private bool TryDecodeSamplesRaw(string key, out float[] samples, out int sampleFrames, out int channels, out int sampleRate,
+            out byte[] envelope, out byte[] spectrum, int? requestedEpoch = null)
+            => TryDecodeSamplesRawTarget(key, out samples, out sampleFrames, out channels, out sampleRate,
+                out envelope, out spectrum, false, out _, requestedEpoch);
+
+        // Background prefetch and DSP readers retain their own exact managed arrays.
+        private bool TryDecodeSamplesRawTarget(string key, out float[] samples, out int sampleFrames, out int channels, out int sampleRate,
+            out byte[] envelope, out byte[] spectrum, bool directClip, out NativeSamples upload, int? requestedEpoch = null)
+        {
+            upload = null;
+            envelope = spectrum = null;
             samples = null;
             sampleFrames = 0;
             channels = 0;
@@ -366,37 +413,80 @@ namespace Gfl2.Destroyer
                 }
             }
 
+            // An in-flight read can finish after cancellation or a foreground commit.
+            if (requestedEpoch.HasValue && !StillPending(key, requestedEpoch.Value)) return false;
             if (e.Codec == 2)
                 raw = DecompressDeflateRaw(raw);
 
             samples = e.Codec == 1
-                ? DecodeOpusFramed(raw, e.SampleFrames, e.Channels, e.SampleRate)
+                ? DecodeOpusFramed(raw, e.SampleFrames, e.Channels, e.SampleRate, directClip, out upload)
                 : DecodeImaAdpcm(raw, e.SampleFrames, e.Channels);
-            if (samples == null)
+            if (samples == null && ReferenceEquals(upload, null))
                 return false;
 
             sampleFrames = e.SampleFrames;
             channels = e.Channels;
             sampleRate = e.SampleRate;
             if (!key.StartsWith("shoes/", StringComparison.OrdinalIgnoreCase))
-                FacialLipSyncEnvelope.ComputeAndCache(key, samples, sampleFrames, channels, sampleRate);
+            {
+                // A cancelled decode should not start a new analysis in the shared facial cache.
+                if (requestedEpoch.HasValue && !StillPending(key, requestedEpoch.Value)) return false;
+                if (requestedEpoch.HasValue)
+                    envelope = FacialLipSyncEnvelope.Prepare(key, samples, sampleFrames, channels, sampleRate, out spectrum);
+                else
+                if (!ReferenceEquals(upload, null))
+                    FacialLipSyncEnvelope.ComputeAndCacheClip(key, upload.AsSpan(), sampleFrames, channels, sampleRate);
+                else
+                    FacialLipSyncEnvelope.ComputeAndCache(key, samples, sampleFrames, channels, sampleRate);
+            }
             return true;
         }
 
         internal bool TryLoadClip(string relativePath, out AudioClip clip)
         {
             clip = null;
-            if (!TryDecodeSamples(relativePath, out var samples, out int sampleFrames, out int channels, out int sampleRate))
-                return false;
-
             string key = NormalizeKey(relativePath);
-            clip = AudioClip.Create("GF2 " + key, sampleFrames, channels, sampleRate, false);
-            clip.hideFlags = HideFlags.DontUnloadUnusedAsset;
-            if (!clip.SetData(samples, 0))
+            NativeSamples upload = null;
+            int? pendingEpoch;
+            bool loaded;
+            try
+            {
+                if (!TryDecodeSamplesCore(key, out var samples, out int sampleFrames, out int channels, out int sampleRate,
+                    out pendingEpoch, true, out upload))
+                    return false;
+
+                clip = AudioClip.Create("GF2 " + key, sampleFrames, channels, sampleRate, false);
+                clip.hideFlags = HideFlags.DontUnloadUnusedAsset;
+                loaded = ReferenceEquals(upload, null) ? clip.SetData(samples, 0) : clip.SetData(upload, 0);
+            }
+            finally
+            {
+                // An unmanaged span alone does not root its IL2CPP owner. This
+                // extends through decode, facial analysis, upload and exceptions.
+                GC.KeepAlive(upload);
+            }
+            if (!loaded)
             {
                 UnityEngine.Object.Destroy(clip);
                 clip = null;
                 return false;
+            }
+            // Only a successful clip supersedes a prefetch. Raw DSP callers mutate their PCM.
+            if (pendingEpoch.HasValue)
+            {
+                lock (warmLock)
+                {
+                    if (warmEpoch == pendingEpoch.Value)
+                    {
+                        warmPending?.Remove(key);
+                        // The worker may have published while SetData was in progress.
+                        if (warmCache.TryGetValue(key, out var late))
+                        {
+                            warmCache.Remove(key);
+                            warmBytes -= late.Bytes;
+                        }
+                    }
+                }
             }
             return true;
         }
@@ -415,8 +505,10 @@ namespace Gfl2.Destroyer
             }
         }
 
-        private static float[] DecodeOpusFramed(byte[] raw, int targetFrames, int channels, int sampleRate)
+        private static float[] DecodeOpusFramed(byte[] raw, int targetFrames, int channels, int sampleRate,
+            bool directClip, out NativeSamples upload)
         {
+            upload = null;
             if (raw.Length < 4) return null;
             EnsureOpusLoaded();
 
@@ -424,7 +516,7 @@ namespace Gfl2.Destroyer
             int decodeRate = (sampleRate == 8000 || sampleRate == 12000 || sampleRate == 16000 || sampleRate == 24000 || sampleRate == 48000)
                 ? sampleRate
                 : 48000;
-
+            // P2-3: Reuse pooled native OpusDecoder* + scratch PCM/packet buffers (eliminates malloc/free & 28KB GC per voice line!)
             var slot = RentOpusDecoder(decodeRate, channels);
             if (slot == null)
                 return null;
@@ -433,7 +525,12 @@ namespace Gfl2.Destroyer
             {
                 IntPtr dec = slot.Handle;
                 int totalNeededSamples = targetFrames * channels;
-                float[] output = new float[totalNeededSamples];
+                // Decode to the exact array SetData would normally create by
+                // implicit conversion. Keep the old path for unexpected sizes.
+                if (directClip && totalNeededSamples > 0 && totalNeededSamples <= 1024 * 1024)
+                    upload = new NativeSamples(totalNeededSamples);
+                float[] output = ReferenceEquals(upload, null) ? new float[totalNeededSamples] : null;
+                Span<float> destination = ReferenceEquals(upload, null) ? default : upload.AsSpan();
                 int maxFrameSize = (decodeRate / 50) * 6; // up to 120ms Opus packet
                 float[] pktPcm = slot.PktPcm;
                 byte[] pktBuf = slot.PktBuf;
@@ -472,10 +569,16 @@ namespace Gfl2.Destroyer
                     if (avail > 0)
                     {
                         int copyNow = Math.Min(avail, totalNeededSamples - outPos);
-                        Array.Copy(pktPcm, srcOffset, output, outPos, copyNow);
+                        if (!ReferenceEquals(upload, null))
+                            pktPcm.AsSpan(srcOffset, copyNow).CopyTo(destination.Slice(outPos, copyNow));
+                        else
+                            Array.Copy(pktPcm, srcOffset, output, outPos, copyNow);
                         outPos += copyNow;
                     }
                 }
+                // Match managed new float[] on incomplete or rejected packets.
+                if (outPos < totalNeededSamples && !ReferenceEquals(upload, null))
+                    destination.Slice(outPos).Clear();
                 return output;
             }
             finally

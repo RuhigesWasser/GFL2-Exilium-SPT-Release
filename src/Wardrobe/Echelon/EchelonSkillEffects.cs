@@ -371,6 +371,7 @@ namespace Gfl2.Destroyer
             var owner = __instance?._owner;
             if (owner != null && Actors.TryGetValue(owner, out var actor) && actor.FirstShot)
                 __result *= 0.8f;
+            __result = EchelonRuntime.OpeningAimDuration(__instance, __result);
         }
 
         private static void Shot(ShootData __instance)

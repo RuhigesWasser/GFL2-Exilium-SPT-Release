@@ -1,3 +1,4 @@
+#pragma warning disable 0649
 using System;
 using System.IO;
 using System.Collections.Generic;
@@ -7,6 +8,11 @@ namespace Gfl2.MainMenu
 {
     internal sealed partial class BridgeSceneStage
     {
+        // Some rigs skin an armband to Shoulder_L but key its radio directly
+        // under Chest_M. When the supporting arm is released from a weapon the
+        // independent key is still compensating for the weapon pose. Capture
+        // the local socket on the live resident, then transport it with the
+        // actual handoff. Never move the host joint, pin the hand or reparent.
         private sealed class AccessoryFit
         {
             private sealed class Link{public string bone,socket;}

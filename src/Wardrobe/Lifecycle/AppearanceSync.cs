@@ -8,6 +8,8 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    // Shared SPT backend, not a peer-specific Fika packet. Both preview equipment
+    // IDs and world profile IDs identify the same appearance without changing gear.
     internal sealed class AppearanceSync
     {
         internal const string ModelId="gfl2.destroyer.cn29186";
@@ -35,7 +37,8 @@ namespace Gfl2.Destroyer
         internal AppearanceSync(ManualLogSource logger){log=logger;}
         internal string Resolve(string profileId,string equipmentId){
             Selection value;
-
+            // Use equipment as a surrogate only for a preview with no profile ID.
+            // A known other profile (including a bot with copied gear) must not inherit a human registration.
             if(!string.IsNullOrEmpty(profileId))return profiles.TryGetValue(profileId,out value)?value.model:null;
             return !string.IsNullOrEmpty(equipmentId)&&equipment.TryGetValue(equipmentId,out value)?value.model:null;
         }

@@ -5,6 +5,7 @@ using UnityEngine.UI;
 
 namespace Gfl2.Destroyer
 {
+    // Exact CSS cubic-bezier & motion curves from elmo_refit_l1_real_demo.html
     internal static class ElmoMotion
     {
         // Exact cubic-bezier(0.16, 1, 0.3, 1) (--ease-elmo-supple)
@@ -112,7 +113,7 @@ namespace Gfl2.Destroyer
 
             float sx = r.width / 364.5f;
             float sy = r.height / 37.5f;
-
+            // Convert top-down prototype coords (x, yDown) into Unity Rect coords (xMin + x, yMax - yDown)
             Vector2[] pts =
             {
                 new Vector2(r.xMin, r.yMax),

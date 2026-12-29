@@ -9,6 +9,10 @@ namespace Gfl2.MainMenu
 {
     internal sealed partial class BridgeSceneStage
     {
+        // The refit stack composites its HDR particles onto a finished portrait.
+        // A depth test on its own cannot separate a contact lens from the sclera,
+        // and the near half of a flat cheek stamp can cut into a turning face.
+        // Render the actual current submeshes, including blink shapes, once.
         private sealed class FaceCoverage:IDisposable
         {
             private const CameraEvent BeforeEye=CameraEvent.BeforeForwardOpaque;

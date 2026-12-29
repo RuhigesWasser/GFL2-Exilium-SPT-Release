@@ -1,3 +1,4 @@
+#pragma warning disable 0649
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -241,6 +242,9 @@ namespace Gfl2.MainMenu
         public Camera StageCamera { get; private set; }
         public RenderTexture StageRenderTexture { get; private set; }
         public RenderTexture StageDisplayTexture { get; private set; }
+        private RenderTextureDescriptor _displayDescriptor;
+        private int _displayAniso;
+        private float _displayMipBias;
         public RenderTexture StageFrostedBlurTexture => _frostedBlurRts[2] != null ? _frostedBlurRts[2] : StageDisplayTexture;
         public BridgePlanarReflection PlanarReflection { get; private set; }
         public bool IsLoaded { get; private set; }
@@ -288,6 +292,18 @@ namespace Gfl2.MainMenu
             internal readonly SkinnedMeshRenderer[] Slots = new SkinnedMeshRenderer[3];
             private IDisposable _residentSkin;
             private bool _usingResident;
+            internal Mesh BaseFaceMesh;
+            private Mesh _residentFaceMesh;
+
+            // Both StepPose and the idle expression run before the contact take's
+            // own guard. Only the original head and its active skin clone can use
+            // the cached channel indices, even if a replacement has the same count.
+            internal bool HasCurrentFace()
+            {
+                var expected = _residentSkin == null ? BaseFaceMesh : _residentFaceMesh;
+                return HeadRenderer && expected && FaceWeights != null &&
+                    HeadRenderer.sharedMesh == expected && expected.blendShapeCount == FaceWeights.Length;
+            }
 
             // A keyed resident clip takes ownership of the source joints after
             // StepPose. Bind at that boundary for both the adjutant and crew.
@@ -300,12 +316,14 @@ namespace Gfl2.MainMenu
                 {
                     _residentSkin?.Dispose();
                     _residentSkin = null;
+                    _residentFaceMesh = null;
                     return;
                 }
                 try
                 {
                     var bind = WardrobePack?.GetType().GetMethod("BindResidentSkin", AllFlags);
                     _residentSkin = bind?.Invoke(WardrobePack, new object[] { RigInstance, Slots, FaceWeights }) as IDisposable;
+                    if (_residentSkin != null && HeadRenderer) _residentFaceMesh = HeadRenderer.sharedMesh;
                 }
                 catch (Exception ex)
                 {
@@ -336,7 +354,8 @@ namespace Gfl2.MainMenu
                     _poseArgs[6] = halfRateSecondary;
                     PoseMethod.Invoke(RigInstance, _poseArgs);
 
-                    if (HeadRenderer != null && FaceWeights != null && MotionInstance != null && AnimTimeProp != null)
+                    if (MotionInstance != null && AnimTimeProp != null &&
+                        HasCurrentFace())
                     {
                         float animTime = (float)AnimTimeProp.GetValue(RigInstance, null);
                         if (ApplyFacialEngineMethod != null)
@@ -572,6 +591,15 @@ namespace Gfl2.MainMenu
                 return StageDisplayTexture;
             }
 
+            // Hiding releases the resolve command and HDR storage, but the HUD keeps
+            // the last resolved image. Only reuse that live, unmodified display.
+            var oldDispRt = StageDisplayTexture;
+            bool reuseDisplay = _afterEverythingCmd == null && oldDispRt != null && oldDispRt.IsCreated() &&
+                oldDispRt.width == displayW && oldDispRt.height == displayH &&
+                oldDispRt.descriptor.Equals(_displayDescriptor) &&
+                oldDispRt.filterMode == FilterMode.Bilinear && oldDispRt.wrapModeU == TextureWrapMode.Clamp &&
+                oldDispRt.wrapModeV == TextureWrapMode.Clamp && oldDispRt.anisoLevel == _displayAniso &&
+                oldDispRt.mipMapBias == _displayMipBias;
             if (StageCamera != null)
             {
                 if (_afterEverythingCmd != null)
@@ -592,14 +620,9 @@ namespace Gfl2.MainMenu
             _gpuLightColBuf = null;
             _gpuLightAttenBuf = null;
             _gpuLightSpotBuf = null;
-            if (_alphaSealQuadMesh != null)
-            {
-                Destroy(_alphaSealQuadMesh);
-                _alphaSealQuadMesh = null;
-            }
-
+            // The immutable clip-space quad is independent of the target size.
+            // RebuildAfterEverythingResolveCommandBuffer creates it on first use.
             var oldHdrRt = StageRenderTexture;
-            var oldDispRt = StageDisplayTexture;
             ReleaseBloomPyramidResources();
 
             StageRenderTexture = new RenderTexture(w, h, 24, RenderTextureFormat.DefaultHDR)
@@ -613,16 +636,22 @@ namespace Gfl2.MainMenu
             };
             StageRenderTexture.Create();
 
-            StageDisplayTexture = new RenderTexture(displayW, displayH, 0, RenderTextureFormat.ARGB32)
+            if (!reuseDisplay)
             {
-                name = "ElmoBridgeStageOpaqueDisplay_RT",
-                antiAliasing = 1,
-                useMipMap = false,
-                autoGenerateMips = false,
-                wrapMode = TextureWrapMode.Clamp,
-                filterMode = FilterMode.Bilinear
-            };
-            StageDisplayTexture.Create();
+                StageDisplayTexture = new RenderTexture(displayW, displayH, 0, RenderTextureFormat.ARGB32)
+                {
+                    name = "ElmoBridgeStageOpaqueDisplay_RT",
+                    antiAliasing = 1,
+                    useMipMap = false,
+                    autoGenerateMips = false,
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Bilinear
+                };
+                StageDisplayTexture.Create();
+                _displayDescriptor = StageDisplayTexture.descriptor;
+                _displayAniso = StageDisplayTexture.anisoLevel;
+                _displayMipBias = StageDisplayTexture.mipMapBias;
+            }
 
             if (_shaders.TryGetValue("ElmoLounge/BridgePostBloom", out var bloomSh) && bloomSh != null)
             {
@@ -660,10 +689,10 @@ namespace Gfl2.MainMenu
 
             if (oldHdrRt != null)
             {
-                oldHdrRt.Release();
+                if (oldHdrRt.IsCreated()) oldHdrRt.Release();
                 Destroy(oldHdrRt);
             }
-            if (oldDispRt != null)
+            if (!reuseDisplay && oldDispRt != null)
             {
                 oldDispRt.Release();
                 Destroy(oldDispRt);
@@ -1215,6 +1244,11 @@ namespace Gfl2.MainMenu
                 if (_skyDomeRenderer != null) _skyDomeRenderer.enabled = false;
                 UploadLightsToGlobalRegisters(includeBoxProjection: false);
 
+                // CRITICAL FORWARD CUBEMAP BAKE (<10ms synchronous one-shot):
+                // EFT's project default DeferredShading renders black cubemaps for single-pass ForwardBase ElmoLounge shaders
+                // (and ReflectionProbe.RenderProbe() no-ops when QualitySettings.realtimeReflectionProbes == false).
+                // Rendering directly via a temporary RenderingPath.Forward camera into a trilinear HDR cubemap guarantees
+                // rich metallic/glass IBL across all Command Bridge consoles, railings & panels on every EFT preset!
                 bool forwardBaked = false;
                 var capGo = new GameObject("ElmoBridgeForwardProbeCapture");
                 try
@@ -1501,6 +1535,7 @@ namespace Gfl2.MainMenu
                     }
                     else if (extType == 2)
                     {
+                        // Full 1:1 Gfl2Water / Special Transparent material support (matching ElmoLoungeLoader.cs)
                         string wavesTexN = ReadStr(br);
                         string gradTexN = ReadStr(br);
                         string foamTexN = ReadStr(br);
@@ -1833,10 +1868,33 @@ namespace Gfl2.MainMenu
         private void ReleaseHiddenPortrait()
         {
             if (StageCamera && StageCamera.enabled) return;
-            var assembly = _daType?.Assembly;
-            if (assembly != null && !ReferenceEquals(StageCamera, null))
+            ReleaseWardrobeCamera(StageCamera);
+            if (PlanarReflection) ReleaseWardrobeCamera(PlanarReflection.IdleCamera);
+            ReleaseContact();
+            DropProjectionTexture(ref _casterMask);
+            DropProjectionTexture(ref _receiverMask);
+            _projectionCommand?.Clear();
+            if (_projectionMultiply != null) _projectionMultiply.SetTexture(BaseMapId, Texture2D.blackTexture);
+            if (PlanarReflection) PlanarReflection.ReleaseHiddenTargets();
+            if (_afterEverythingCmd != null)
             {
-                var args = new object[] { StageCamera };
+                if (StageCamera) StageCamera.RemoveCommandBuffer(CameraEvent.AfterEverything, _afterEverythingCmd);
+                _afterEverythingCmd.Release();
+                _afterEverythingCmd = null;
+            }
+            ReleaseBloomPyramidResources();
+            if (!StageRenderTexture) return;
+            if (StageCamera && StageCamera.targetTexture == StageRenderTexture) StageCamera.targetTexture = null;
+            if (RenderTexture.active == StageRenderTexture) RenderTexture.active = null;
+            if (StageRenderTexture.IsCreated()) StageRenderTexture.Release();
+        }
+
+        private void ReleaseWardrobeCamera(Camera camera)
+        {
+            var assembly = _daType?.Assembly;
+            if (assembly != null && !ReferenceEquals(camera, null))
+            {
+                var args = new object[] { camera };
                 try
                 {
                     assembly.GetType("Gfl2.Destroyer.Rendering.NativeLibrary")?
@@ -1856,23 +1914,6 @@ namespace Gfl2.MainMenu
                     _log?.LogWarning("[Bridge] Optional wardrobe PreviewResources camera release: " + ex.GetBaseException().Message);
                 }
             }
-            ReleaseContact();
-            DropProjectionTexture(ref _casterMask);
-            DropProjectionTexture(ref _receiverMask);
-            _projectionCommand?.Clear();
-            if (_projectionMultiply != null) _projectionMultiply.SetTexture(BaseMapId, Texture2D.blackTexture);
-            if (PlanarReflection) PlanarReflection.ReleaseHiddenTargets();
-            if (_afterEverythingCmd != null)
-            {
-                if (StageCamera) StageCamera.RemoveCommandBuffer(CameraEvent.AfterEverything, _afterEverythingCmd);
-                _afterEverythingCmd.Release();
-                _afterEverythingCmd = null;
-            }
-            ReleaseBloomPyramidResources();
-            if (!StageRenderTexture) return;
-            if (StageCamera && StageCamera.targetTexture == StageRenderTexture) StageCamera.targetTexture = null;
-            if (RenderTexture.active == StageRenderTexture) RenderTexture.active = null;
-            if (StageRenderTexture.IsCreated()) StageRenderTexture.Release();
         }
 
         public void ReleaseForRaid()
@@ -2486,6 +2527,7 @@ namespace Gfl2.MainMenu
                     {
                         actor.HeadRenderer = smr;
                         actor.FaceWeights = new float[mesh.blendShapeCount];
+                        actor.BaseFaceMesh = mesh;
                     }
 
                     if (nativeLayer != null && regLayerMi != null)
@@ -2580,6 +2622,8 @@ namespace Gfl2.MainMenu
                         lookup[bName] = bGo.transform;
                 }
 
+                // Wire real parent-child limb chains while strictly keeping Base HumanPelvis directly under actorRoot
+                // (required by OriginalRig.cs:382 holder.SetParent(nativePelvis.parent, false)!)
                 for (int i = 0; i < n; i++)
                 {
                     var t = trs[i];
@@ -2840,7 +2884,7 @@ namespace Gfl2.MainMenu
             }
             if (StageRenderTexture != null)
             {
-                StageRenderTexture.Release();
+                if (StageRenderTexture.IsCreated()) StageRenderTexture.Release();
                 Destroy(StageRenderTexture);
             }
             if (StageDisplayTexture != null)

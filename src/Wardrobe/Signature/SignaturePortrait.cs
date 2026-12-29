@@ -36,20 +36,26 @@ namespace Gfl2.Destroyer
         }
 
         private AppearancePack.PresentationSkin signatureSkin;
+        private AppearancePack.PerformanceProps performanceProps;
         private bool presentationChecked;
 
         private void ReleasePresentationSkin()
         {
+            performanceProps?.Dispose();
+            performanceProps = null;
             signatureSkin?.Dispose();
             signatureSkin = null;
             presentationChecked = false;
         }
 
-        private void BindPresentationSkin(OriginalRig rig, int id)
+        private void BindPresentationSkin(OriginalRig rig, int id, int layer)
         {
             if (presentationChecked || !bodyPacks.TryGetValue(id, out var pack) ||
                 !bodyRenderers.TryGetValue(id, out var renderers) || renderers.Count == 0) return;
             presentationChecked = true;
+            // Native props have their own verified skin. A costume with no
+            // optional body-weight patch must still receive its performance.
+            performanceProps = pack.OpenPerformanceProps(rig, layer, false);
             try
             {
                 signatureSkin = AppearancePack.PresentationSkin.Load(pack, rig);
@@ -132,8 +138,9 @@ namespace Gfl2.Destroyer
                 rig.PoseSignature(signatureReady);
                 if (signatureReady)
                 {
-                    BindPresentationSkin(rig, owner.Body.GetInstanceID());
-                    signatureAttachment.Tick(rig);
+                    BindPresentationSkin(rig, owner.Body.GetInstanceID(), layer);
+                    rig.SamplePerformanceProps(performanceProps);
+                    signatureAttachment.Tick(rig, performanceProps?.OwnsEntranceCue == true);
                 }
                 else ReleasePresentationSkin();
             }
@@ -153,6 +160,7 @@ namespace Gfl2.Destroyer
         private Transform hiddenRoot;
         private readonly Dictionary<Renderer, bool> hidden = new Dictionary<Renderer, bool>();
         private float scanAt;
+        private bool entrancePending;
 
         internal static GameObject Create(Transform root, SignatureBook book, SignatureBook.Look look, int layer,
             bool linearTarget = false, bool held = false, bool world = false, bool firstPerson=false)
@@ -180,16 +188,29 @@ namespace Gfl2.Destroyer
             if (prop != null) { prop.SetActive(false); Object.Destroy(prop); }
             bool entrance = prop == null;
             prop = next;
-            if (entrance && prop != null) SignatureVisual.PlayEntrance(prop,rig.RefitModelName);
+            entrancePending = entrance && prop != null;
             if (prop == null) Restore();
             return prop != null;
         }
 
-        internal void Tick(OriginalRig rig)
+        internal void Tick(OriginalRig rig, bool redirected)
         {
+            // Wait for the verified secondary socket. A missing optional file
+            // retains the original preview's fallback on the primary item.
+            if (entrancePending)
+            {
+                entrancePending = false;
+                if (!redirected) SignatureVisual.PlayEntrance(prop, rig.RefitModelName);
+            }
             // Integrated props have no external mount. In either case never overlay the vanilla preview.
             var root = rig.ResolveWeaponTransform();
-            if (root != hiddenRoot) { Restore(); hiddenRoot = root; scanAt = 0; }
+            // Changing only the optic leaves the preview root intact. Rebuild the mask
+            // before a detached part can be hidden on another weapon or item icon.
+            bool rebuild = root != hiddenRoot || (root == null && hidden.Count != 0);
+            if (!rebuild && root != null)
+                foreach (var pair in hidden)
+                    if (pair.Key == null || !pair.Key.transform.IsChildOf(root)) { rebuild = true; break; }
+            if (rebuild) { Restore(); hiddenRoot = root; scanAt = 0; }
             if (root != null && Time.unscaledTime >= scanAt)
             {
                 scanAt = Time.unscaledTime + .25f;
@@ -204,13 +225,14 @@ namespace Gfl2.Destroyer
         private void Restore()
         {
             foreach (var pair in hidden)
-                if (pair.Key != null) pair.Key.forceRenderingOff = pair.Value;
+                if (pair.Key != null && pair.Key.forceRenderingOff) pair.Key.forceRenderingOff = pair.Value;
             hidden.Clear();
             hiddenRoot = null;
         }
 
         public void Dispose()
         {
+            entrancePending = false;
             Restore();
             if (prop != null) { prop.SetActive(false); Object.Destroy(prop); }
             prop = null;

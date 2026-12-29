@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+#pragma warning disable 0649
 
 namespace Gfl2.Destroyer
 {
     internal sealed partial class SecondaryPhysics
     {
+
         private static bool TryParseDenseClothGridCoord(string name, out string groupKey, out int col, out int row)
         {
             groupKey = null; col = 0; row = 0;

@@ -17,6 +17,7 @@ namespace Gfl2.Destroyer.Rendering
             w != null && w.TryCast<global::HideoutGameWorld>() != null;
         private static void Postfix(EFT.GameWorld __instance){
             playable=__instance;
+            RaidProfilePump.Begin(__instance);
             if(__instance!=null && !IsHideoutWorld(__instance))
                 WardrobeUI.Current?.ReleaseForBattleRaid();
         }

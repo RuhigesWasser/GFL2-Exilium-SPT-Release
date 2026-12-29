@@ -10,6 +10,7 @@ namespace Gfl2.Destroyer
 {
     internal sealed partial class WardrobePage
     {
+
         private string DescribeSquadResonanceShort()
         {
             if (plugin.Affinity == null) return "";
@@ -38,6 +39,7 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // ===================== PROTOTYPE-FAITHFUL MODAL ROUTER (`prototype_v38_clean.html` lines 553-578, 656-685, 1528-1565) =====================
         private void RenderActiveModals()
         {
             if (modalHost == null) return;
@@ -174,6 +176,7 @@ namespace Gfl2.Destroyer
             });
         }
 
+        // Exact `affinityTooltip` / Affinity Rules Card from `prototype_v38_clean.html` lines 167-212 & 656-685
         private void RenderGrowthGuideModal()
         {
             var scrim = Box(modalHost, "GuideScrim", 0, 0, width, height);

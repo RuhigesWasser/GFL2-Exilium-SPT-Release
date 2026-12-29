@@ -3,18 +3,71 @@ using UnityEngine.Rendering;
 
 namespace Gfl2.Destroyer.Rendering
 {
+    // One byref view, never shared between subjects. The probe stays in the caller's
+    // storage, so Evaluate, AddDirectionalLight and writes through this view see the
+    // same coefficients. Validate both directions on a private value once, not a rig.
+    internal readonly ref struct ProbeRows501
+    {
+        private readonly Span<SphericalHarmonicsL2> probe;
+        private readonly Span<float> rows;
+        internal static readonly bool Direct;
+
+        static ProbeRows501()
+        {
+            try
+            {
+                SphericalHarmonicsL2 test = default;
+                var one = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref test, 1);
+                if (System.Runtime.InteropServices.MemoryMarshal.AsBytes(one).Length != 27 * sizeof(float)) return;
+                var raw = System.Runtime.InteropServices.MemoryMarshal.Cast<SphericalHarmonicsL2, float>(one);
+                for (int i = 0; i < 27; i++) test[i / 9, i % 9] = i + 1;
+                for (int i = 0; i < 27; i++) if (raw[i] != i + 1) return;
+                for (int i = 0; i < 27; i++) raw[i] = -i - 0.25f;
+                for (int i = 0; i < 27; i++) if (test[i / 9, i % 9] != -i - 0.25f) return;
+                Direct = true;
+            }
+            catch (Exception) { Direct = false; }
+        }
+
+        internal ProbeRows501(ref SphericalHarmonicsL2 sh)
+        {
+            probe = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref sh, 1);
+            rows = Direct ? System.Runtime.InteropServices.MemoryMarshal.Cast<SphericalHarmonicsL2, float>(probe) : default;
+        }
+
+        internal float this[int channel, int coefficient]
+        {
+            get
+            {
+                if (Direct && (uint)channel < 3u && (uint)coefficient < 9u)
+                    return rows[9 * channel + coefficient];
+                return probe[0][channel, coefficient];
+            }
+            set
+            {
+                if (Direct && (uint)channel < 3u && (uint)coefficient < 9u)
+                    rows[9 * channel + coefficient] = value;
+                else
+                    probe[0][channel, coefficient] = value;
+            }
+        }
+    }
     // The scene contributes a single energy measurement. All colour ratios
     // and directional coefficients stay those of the blended source probes.
     internal static class Gfl2Ambient
     {
-        internal static float Luminance(SphericalHarmonicsL2 sh) =>
-            sh[0,0]*.2126f+sh[1,0]*.7152f+sh[2,0]*.0722f;
+        internal static float Luminance(SphericalHarmonicsL2 sh)
+        {
+            var rows = new ProbeRows501(ref sh);
+            return rows[0,0]*.2126f+rows[1,0]*.7152f+rows[2,0]*.0722f;
+        }
 
         internal static void AddProbe(ref SphericalHarmonicsL2 result,float[] a,float[] b,float t,float weight)
         {
+            var resultRows=new ProbeRows501(ref result);
             for(int c=0;c<3;c++)for(int j=0;j<9;j++){
                 int k=9*c+j;
-                result[c,j]+=(a[k]+(b[k]-a[k])*t)*weight;
+                resultRows[c,j]+=(a[k]+(b[k]-a[k])*t)*weight;
             }
         }
 
@@ -67,9 +120,11 @@ namespace Gfl2.Destroyer.Rendering
             measured=Math.Max(0f,measured);
             float gain=RoomEnergy(measured,localProbe,available,interior,openness,white)/y;
             float delta=measured/y-gain;
+            var sourceRows=new ProbeRows501(ref source);
+            var removedRows=new ProbeRows501(ref removed);
             if(delta>0f)
-                for(int c=0;c<3;c++)for(int j=0;j<9;j++)removed[c,j]=source[c,j]*delta;
-            for(int c=0;c<3;c++)for(int j=0;j<9;j++)source[c,j]*=gain;
+                for(int c=0;c<3;c++)for(int j=0;j<9;j++)removedRows[c,j]=sourceRows[c,j]*delta;
+            for(int c=0;c<3;c++)for(int j=0;j<9;j++)sourceRows[c,j]*=gain;
             return source;
         }
     }

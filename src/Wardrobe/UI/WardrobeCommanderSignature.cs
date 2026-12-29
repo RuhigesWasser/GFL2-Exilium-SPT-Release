@@ -109,6 +109,8 @@ namespace Gfl2.Destroyer
             }
             try
             {
+                // One explicit Apply both saves the preview and enables the selected category.
+                // Keep the draft separate until the store commits, even when disk I/O fails.
                 var committed=commanderPlan.Copy();
                 committed.enabled=true;
                 committed.For(commanderType).enabled=true;

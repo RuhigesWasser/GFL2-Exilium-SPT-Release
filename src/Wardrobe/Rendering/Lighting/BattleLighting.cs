@@ -26,10 +26,14 @@ namespace Gfl2.Destroyer.Rendering
         }
     }
 
+    // The optional receiver changes the meaning of the positive alpha of _DstSceneDiffuse.
+    // Only the audited GFL2 programs can use this fast path. Other consumers keep the
+    // original measured gain, including old add-eye programs that multiply their RGB by it.
     internal sealed class BattleLighting : IDisposable
     {
         internal const string BundleName = "gfl2-raid-lighting-l1.bundle";
-
+        // This is also the shader ABI revision. A pre-MRT test bundle must
+        // never be allowed to leave the face output unwritten.
         internal const string BundleSha256 = "C91C79A8A7FF447EF7F55290C8C5C6F175CDFB3363BF3517F1767CA8B1A953F9";
         private static volatile int compatible;
         private static string root, reason;

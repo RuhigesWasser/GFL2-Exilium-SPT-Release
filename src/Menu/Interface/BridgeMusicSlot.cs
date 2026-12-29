@@ -127,13 +127,14 @@ namespace Gfl2.MainMenu
                     BridgeMusicFallback.TryReadState(out _musicSelectedId,out _musicSelectedTitle,out _musicPlaying,out _musicMuted);
                 }
                 track=_musicSelectedTitle;
+                if(MusicModalOpen)TickMusicTurntable();
                 if(_record){
                     if(_musicPlaying && !_musicMuted)
                         _record.rectTransform.Rotate(0f,0f,-32f*Mathf.Min(0.05f,Time.unscaledDeltaTime));
                 }
             }
 
-            track=ExiliumLanguage.Display(string.IsNullOrWhiteSpace(track)?"音乐":track);
+            track=ExiliumTypography.Display(string.IsNullOrWhiteSpace(track)?"音乐":track);
             _trackInk.color=available?CloudInk:EtchedInk;
             var tint=available?LightInk:EtchedInk;
             if(_record.color!=tint)_record.color=tint;

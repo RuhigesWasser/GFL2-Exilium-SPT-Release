@@ -122,6 +122,94 @@ namespace Newtonsoft.Json
             }
         }
 
+        // Native surface DTO only. Keep the shared converters, field mapping, numeric rules and parser.
+        // A short read is not EOF. Metadata is an optional hint, never a reason to reread the source.
+        internal static T ReadNativeManifest501<T>(string path)
+        {
+            using System.IO.Stream input = System.IO.File.OpenRead(path);
+            return ReadNativeManifestStream501<T>(input);
+        }
+
+        internal static T ReadNativeManifestStream501<T>(System.IO.Stream input)
+        {
+            const int limit = 256 * 1024;
+            long hint;
+            try { hint = input.CanSeek ? input.Length : -1; }
+            catch (Exception e) when (e is NotSupportedException || e is System.IO.IOException ||
+                                      e is NotImplementedException || e is InvalidOperationException) { hint = -1; }
+            if (hint <= 0 || hint > limit)
+                return ReadNativeText501<T>(input);
+
+            byte[] bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Max(1024, Math.Min(limit, (int)hint + 1)));
+            try
+            {
+                // Reproduce StreamReader's first read, including any split BOM boundaries.
+                int count = input.Read(bytes, 0, 1024);
+                if (count == 0) return default;
+                if (bytes[0] != (byte)'{')
+                {
+                    using var prefixed = new Prefix501(bytes, count, input);
+                    return ReadNativeText501<T>(prefixed);
+                }
+                while (true)
+                {
+                    if (count == bytes.Length)
+                    {
+                        // An exact power of two or a length underestimate. Keep the original
+                        // prefix and stream the remainder through the same text decoder.
+                        using var rest = new Prefix501(bytes, count, input);
+                        return ReadNativeText501<T>(rest);
+                    }
+                    int n = input.Read(bytes, count, bytes.Length - count);
+                    if (n == 0) break;
+                    count += n;
+                }
+                ReadOnlySpan<byte> content = bytes.AsSpan(0, count);
+                if (System.Text.Ascii.IsValid(content))
+                    return JsonSerializer.Deserialize<T>(content, ReadOpts);
+                // Honor BOM detection, replacement fallback and the old whitespace/null rule.
+                using var buffered = new System.IO.MemoryStream(bytes, 0, count, false);
+                return ReadNativeText501<T>(buffered);
+            }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
+        }
+
+        private static T ReadNativeText501<T>(System.IO.Stream input)
+        {
+            using var r = new System.IO.StreamReader(input, System.Text.Encoding.UTF8, true, 1024, leaveOpen: true);
+            return DeserializeObject<T>(r.ReadToEnd());
+        }
+
+
+        private sealed class Prefix501 : System.IO.Stream
+        {
+            readonly byte[] bytes;
+            readonly int count;
+            readonly System.IO.Stream tail;
+            int cursor;
+            internal Prefix501(byte[] bytes, int count, System.IO.Stream tail)
+            {
+                this.bytes=bytes; this.count=count; this.tail=tail;
+            }
+            public override int Read(byte[] dst, int offset, int length)
+            {
+                if (cursor >= count) return tail.Read(dst, offset, length);
+                int n = Math.Min(count-cursor,length);
+                Array.Copy(bytes,cursor,dst,offset,n);
+                cursor += n;
+                return n;
+            }
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override long Seek(long n, System.IO.SeekOrigin o) => throw new NotSupportedException();
+            public override void SetLength(long n) => throw new NotSupportedException();
+            public override void Write(byte[] b,int o,int n) => throw new NotSupportedException();
+        }
+
         internal static T DeserializeObject<T>(string json)
         {
             if (string.IsNullOrWhiteSpace(json)) return default;
@@ -799,3 +887,4 @@ namespace SPT.Common.Utils
         }
     }
 }
+

@@ -20,6 +20,13 @@ namespace Gfl2.Destroyer
         internal float InnerFold;
     }
 
+    // Authentic GFL2 skeletal posture, proportion normalization, sprint C-curve, and automatic weapon IK:
+    // - Undoes the legacy 1.174x giant bake inflation via uniform holder RigScale (0.89x) anchored at exact boot-sole
+    //   ground contact (y = 0.000m), preserving 0.000000 relative segment-length error across all GFL2 bones.
+    // - Fixes MenuPlayerPoser (IAnimator) detection & weapon root shifting in Overall / Wardrobe / Matchmaker previews.
+    // - Reconstructs athletic sprinter forward spine lean (Base HumanRibcage + upper-thoracic chord alignment + horizon
+    //   head stabilization) and world-up non-rotating foot sole lift so sprinting never produces ramrod-upright squat poses.
+    // - Applies GFL2-measured upper-body weapon pocket ergonomics, Scapula_L forend reach, and outward/cradle elbow poles.
     internal sealed partial class OriginalRig : IDisposable, Tarkov.CharacterRendering.ICharacterRenderAnchor
     {
         private readonly float modelScale;

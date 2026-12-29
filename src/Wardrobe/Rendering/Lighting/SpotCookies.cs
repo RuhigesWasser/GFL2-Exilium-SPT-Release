@@ -30,3 +30,4 @@ namespace Gfl2.Destroyer.Rendering
         public void Dispose(){if(Atlas!=null){Atlas.Release();Object.Destroy(Atlas);Atlas=null;}}
     }
 }
+

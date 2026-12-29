@@ -9,8 +9,33 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
+    /// <summary>
+    /// Step-0 Pure-Code Squad Interactive Voice Director (`SquadInteractiveDirector`):
+    ///   1. Commander Tactical Command Relay (`Alt+1..6` + all 30+ EFT Y-menu/F1 phrases):
+    ///      - Commander speaks the order first (for Male Commander on `Alt+1..6` hotkeys, or natively on EFT `Say`),
+    ///        then waits `clipDur + 0.22s` before dispatching 1 Primary Doll Reply (strict zero-overlap serialization).
+    ///      - High-intensity orders (`PushAssault`, `EmergencyRegroup`, `CoverMe`, `NeedHelp`, `CalloutSniper`)
+    ///        always append 1 crisp Secondary Wingman chime-in (`+0.22s` after Primary) when >=2 idle dolls are nearby.
+    ///      - Routine orders occasionally (`25%`, 14s wingman CD) append 1 Secondary Wingman short chime-in.
+    ///      - Rapid order switching (`<= 0.80s`) debounces & cancels stale queued replies; same-order spam (`<= 3.0s`)
+    ///        downgrades to a crisp `QuickAck`.
+    ///   2. Solo-to-Interactive Auto-Upgrade (`<= 32m` living squadmate present):
+    ///      - Upgrades all 24 `cmdr_easter_eggs` (10 map briefings, loot, empty boxes, weather, NVG, overweight,
+    ///        low mag, clutch survival, kill highlights, final-5s exfil) into 2-turn Commander -> Doll exchanges.
+    ///      - Attaches contextual Doll companion reactions to Commander combat actions (reload, jam/empty, trauma,
+    ///        heal, broken armor, grenade throw, threat spot, status fatigue, melee switch).
+    ///   3. Bidirectional Living-Companion Touches:
+    ///      - Reverse Commander -> Doll replies (`Ack_DollReload`, `Ack_DollHealOrHurt`, `Apology_FriendlyFire`, etc.).
+    ///      - `[F]` Doll Backpack open/close lines (`Bag_Open` / `Bag_Close`).
+    ///      - Calm stationary inventory/map lookout watch (`Idle_LookoutWatch`).
+    ///      - Full 2-turn Friendly-Fire apology loop & multi-doll `Protect_Commander` reaction.
+    ///   4. Multi-Take Shuffled Pools (`string[]` >= 2 takes per slot, `low` / `high` affinity tiers) backed by
+    ///      `Audio/interactions-tactical.json`, with clean semantic fallback to existing voice banks before TTS lands.
+    /// </summary>
     internal sealed class SquadInteractiveDirector : IDisposable
     {
+        #region JSON Manifest Models (`Audio/interactions-tactical.json`)
+        #pragma warning disable 0649
         [Serializable]
         internal sealed class DualTierPool
         {
@@ -30,6 +55,8 @@ namespace Gfl2.Destroyer
             public Dictionary<string, Dictionary<string, DualTierPool>> doll_companion_reactions;
             public Dictionary<string, Dictionary<string, string[]>> doll_map_briefing_replies;
         }
+        #pragma warning restore 0649
+        #endregion
 
         private sealed class ShuffledDeck
         {
@@ -179,6 +206,7 @@ namespace Gfl2.Destroyer
                 Instance = null;
         }
 
+        #region Tick & Serialized Relay Pump
         internal void Tick(GameWorld world, Player main, bool isRaidSettled)
         {
             if (world == null || main == null || owner?.Audio == null) return;
@@ -360,7 +388,9 @@ namespace Gfl2.Destroyer
             // No dedicated Idle_LookoutWatch wav ready yet -> recheck calmly later
             stationarySince = now;
         }
+        #endregion
 
+        #region 1. Commander Tactical Commands (Hold-Y Command Wheel + EFT Y-menu/F1 Phrases)
         /// <summary>
         /// Called when the player issues a tactical command from the Hold-Y Command Wheel.
         /// Speaks the Commander order FIRST (bespoke Male Commander takes or local Doll voice bank) and then
@@ -771,7 +801,9 @@ namespace Gfl2.Destroyer
                 candidate = primaryFb == EPhraseTrigger.Roger ? EPhraseTrigger.Ready : EPhraseTrigger.Roger;
             return candidate;
         }
+        #endregion
 
+        #region 2. Solo-to-Interactive Companion Upgrade & Reverse Commander Replies
         /// <summary>
         /// Called by `Gfl2InteractionEngine.TryPlayCmdrEaster` whenever a Commander solo easter egg
         /// (10 map briefings, loot, empty boxes, weather, NVG, overweight, low mag, clutch, 5-kill, headshot, final-5s exfil)
@@ -1197,7 +1229,9 @@ namespace Gfl2.Destroyer
 
             pendingRelays.Add(relay);
         }
+        #endregion
 
+        #region Internal Helpers & Pool Resolution
         private static string MapCmdrEasterKeyToCompanionSlot(string easterKey)
         {
             if (string.IsNullOrEmpty(easterKey)) return null;
@@ -1308,7 +1342,7 @@ namespace Gfl2.Destroyer
                 var hc = p.HealthController;
                 if (hc == null || !hc.IsAlive) continue;
                 if (CharacterAudio.IsPlayerDowned(p)) continue;
-                if (!owner.IsFriendlyActor(p.ProfileId, p.PlayerBody?.Equipment?.Id.ToString(), p)) continue;
+                if (!SquadVoiceFilter50.IsCompanion(owner, main, p)) continue;
 
                 float dSq = (p.Position - main.Position).sqrMagnitude;
                 if (dSq > maxSq) continue;
@@ -1465,7 +1499,9 @@ namespace Gfl2.Destroyer
         {
             cooldowns[key] = now + durationSec;
         }
+        #endregion
 
+        #region Audition Catalog Integration (`interactions-tactical.json` -> Refitting Room Voice Appreciation)
         private static readonly (string Key, string Cat, string Badge, string Title)[] CmdrCommandAuditionMeta =
         {
             ("Order_FollowHoldFire",   "daily",  "号令·隐蔽", "小队号令 · 随行隐蔽停火"),
@@ -1723,5 +1759,6 @@ namespace Gfl2.Destroyer
 
             return list;
         }
+        #endregion
     }
 }
