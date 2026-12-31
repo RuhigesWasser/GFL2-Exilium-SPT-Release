@@ -33,8 +33,9 @@ namespace Gfl2.Destroyer
         internal bool HasUnsavedHubOutfit =>
             screenState == RefitScreen.L2_DollHub &&
             loungeChoice != null &&
-            committedHubChoice != null &&
-            !string.Equals(loungeChoice.Id, committedHubChoice.Id, StringComparison.Ordinal);
+            (activeSlotKey == WardrobeAssignments.RemotePlayer
+                ? !string.Equals(loungeChoice.Id, plugin.Assignments.GetRawRule(activeSlotKey), StringComparison.Ordinal)
+                : committedHubChoice != null && !string.Equals(loungeChoice.Id, committedHubChoice.Id, StringComparison.Ordinal));
 
         internal void ReturnToFriendlyL1()
         {

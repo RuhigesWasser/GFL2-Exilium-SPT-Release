@@ -693,6 +693,16 @@ namespace Gfl2.Destroyer
             return cmdSquads;
         }
 
+        private bool RemotePickerReady => screenState == RefitScreen.L2_CharPicker &&
+            activeSlotKey == WardrobeAssignments.RemotePlayer && !pickerPreviewPending;
+
+        private void SetRemoteMode(string mode)
+        {
+            if (!RemotePickerReady) return;
+            plugin.Assignments.Assign(WardrobeAssignments.RemotePlayer, mode);
+            ReturnToFriendlyL1();
+        }
+
         private void BuildFriendlyCharPickerScreen(RectTransform area, bool keepScroll)
         {
             pickerSpineRows.Clear();
@@ -707,7 +717,8 @@ namespace Gfl2.Destroyer
             var bar = Chamfer(area, "PickerDispatchBar", padX, padTop, innerW, 42f,
                 C(18, 23, 33, 228), C(11, 14, 21, 240), C(90, 106, 134, 96), 6f, 5f, 1f).rectTransform;
 
-            string bayCode = activeSlotKey == SelfKey
+            bool remote = activeSlotKey == WardrobeAssignments.RemotePlayer;
+            string bayCode = remote ? "CO-OP // TEAMMATES" : activeSlotKey == SelfKey
                 ? "BAY-00 // COMMAND LEAD"
                 : (activeSlotKey == WardrobeAssignments.OwnScav ? "SCAV // COVERT OPS" : ("BAY-0" + activeSlotKey.Replace("escort.", "") + " // ESCORT SLOT"));
             var chip = Chamfer(bar, "BayChip", 10f, 8f, 168f, 26f, C(48, 28, 16), C(28, 16, 10), Accent, 4f, 4f, 1f).rectTransform;
@@ -716,9 +727,23 @@ namespace Gfl2.Destroyer
             var curHolder = ResolveCurrentEquippedChoiceForSlot(activeSlotKey);
             string holderStr = curHolder?.Character != null ? curHolder.Character.name : "未指派";
             string targetDesc = ExiliumLanguage.Choice("正在调配：", "Assign to ") + ExiliumLanguage.Display(DescribeSlotDisplayName(activeSlotKey)) + ExiliumLanguage.Choice("（当前在岗：", " (Current: ") + ExiliumLanguage.Display(holderStr) + ExiliumLanguage.Choice("）", ")");
-            ConsoleText(bar, "TargetDesc", targetDesc, 190f, 0f, IsEscortPreview ? 356f : 480f, 42f, 13, Ink, TextAnchor.MiddleLeft, true, 11);
+            if (remote && curHolder == null)
+                targetDesc = plugin.Assignments.GetRawRule(activeSlotKey) == WardrobeAssignments.Original
+                    ? ExiliumLanguage.Choice("当前：塔科夫原版外观", "Current: EFT original")
+                    : ExiliumLanguage.Choice("当前：同步队友外观", "Current: Synced");
+            ConsoleText(bar, "TargetDesc", targetDesc, 190f, 0f, remote ? 286f : IsEscortPreview ? 356f : 480f, 42f, 13, Ink, TextAnchor.MiddleLeft, true, 11);
 
-            if (IsEscortPreview)
+            if (remote)
+            {
+                ConsoleButton(bar, "CoopSync", "secondary", 484f, 5f, 108f, 32f, null, ExiliumLanguage.Choice("同步少前", "Sync"), () => SetRemoteMode(null), 13);
+                ConsoleButton(bar, "CoopOriginal", "secondary", 600f, 5f, 108f, 32f, null, ExiliumLanguage.Choice("原版外观", "Original"), () => SetRemoteMode(WardrobeAssignments.Original), 13);
+                ConsoleButton(bar, "CoopOutfit", "secondary", 716f, 5f, 108f, 32f, null, ExiliumLanguage.Choice("更换衣装", "Outfit"), () =>
+                {
+                    if (RemotePickerReady && loungeChoice != null && CanDispatchSearchChoice)
+                        OpenDollHub(activeSlotKey, loungeChoice, DollHubTab.Outfit, RefitScreen.L2_CharPicker);
+                }, 13);
+            }
+            else if (IsEscortPreview)
             {
                 ConsoleButton(bar, "Replay", "secondary", 560f, 5f, 128f, 32f, "refresh", PickerMotionLabel(false), () => PlayPickerMotion(false), 13);
                 ConsoleButton(bar, "Inspect", "secondary", 696f, 5f, 128f, 32f, "eye", PickerMotionLabel(true), () => PlayPickerMotion(true), 13);

@@ -553,7 +553,7 @@ namespace Gfl2.Destroyer
         {
             if (string.IsNullOrEmpty(syncedSelection)) return null;
             string raw = GetRawRule(RemotePlayer);
-            if (string.IsNullOrEmpty(raw) || raw == DefaultEnemy)
+            if (string.IsNullOrEmpty(raw) || raw == DefaultEnemy || raw == SyncPmc)
                 return showSynced ? syncedSelection : null;
             if (raw == Original) return null;
             var pool = ParseCustomPool(RemotePlayer, raw);

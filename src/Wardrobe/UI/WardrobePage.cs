@@ -782,7 +782,7 @@ namespace Gfl2.Destroyer
             switch (screenState)
             {
                 case RefitScreen.L1_Friendly:
-                    CycleRemoteCoopSyncMode();
+                    OpenCharacterPicker(WardrobeAssignments.RemotePlayer);
                     break;
 
                 case RefitScreen.L2_Growth:
@@ -914,32 +914,6 @@ namespace Gfl2.Destroyer
                     HandleHostileL2Socket2Click();
                     break;
             }
-        }
-
-        private void CycleRemoteCoopSyncMode()
-        {
-            string raw = plugin.Assignments.GetRawRule(WardrobeAssignments.RemotePlayer);
-            if (string.IsNullOrEmpty(raw) || raw == WardrobeAssignments.SyncPmc)
-            {
-                var fallbackDoll = plugin.Catalog.PlayableCharacters.FirstOrDefault(c => c != null && !c.selfOnly);
-                var pick = fallbackDoll != null ? FirstVariantChoice(fallbackDoll, fallbackDoll.skins[0]) : plugin.Catalog.FirstPlayable;
-                if (pick != null)
-                {
-                    plugin.Assignments.Assign(WardrobeAssignments.RemotePlayer, pick.Id);
-                    EnqueueSystemToast("联机协战", ExiliumLanguage.Choice("联机队友：指定人形 · ", "Co-op Doll · ") + ExiliumLanguage.Display(pick.Character.name), "可随时再次点击切换为原版或同步少前", "accent");
-                }
-            }
-            else if (raw != WardrobeAssignments.Original)
-            {
-                plugin.Assignments.Assign(WardrobeAssignments.RemotePlayer, WardrobeAssignments.Original);
-                EnqueueSystemToast("联机协战", "联机队友：塔科夫原版外观", "局内联机协战队友将显示原版装备模型", "muted");
-            }
-            else
-            {
-                plugin.Assignments.Assign(WardrobeAssignments.RemotePlayer, WardrobeAssignments.SyncPmc);
-                EnqueueSystemToast("联机协战", "联机队友：同步少前形象", "自动接收并渲染队友所选少前2人形穿搭", "ok");
-            }
-            RefreshTopGantryState();
         }
 
         private void GuardLeaveCurrentScreen(Action nextAction)

@@ -15,6 +15,8 @@
 - 统一服务端模组署名与许可信息。
 
 ### 二、整备室、全队等级与角色战斗系统
+
+- 修复联机协战只能指定首位人形、切回同步后不显示队友外观的问题。点击联机队友外观即可搜索、预览和指定人形，也可更换衣装。选择「同步少前」可恢复队友自己的外观，选择「原版外观」可显示塔科夫装备。指定结果仅在本机对联机队友统一生效，不占用 AI 护航位。
 - 整备室新增「全队等级」切换（Lv.3 / Lv.5），同步生效于战局内的素体防护、职业特性与专武阶位。
 - 新增人形素体护甲减伤与脱战被动恢复能力，在安全脱战且未处于流血或受击状态时缓慢恢复非黑毁部位，不额外消耗战地医疗次数。
 - 实装 Demo 版分职业战斗特性、弹道与武器操控加成、医疗战地救治以及指挥官被动加成。
@@ -38,7 +40,7 @@
 - 优化战局明暗过渡、室内外光照及头发、脸部与眼部受光，修复 HBAO 下角色面部偏黑问题；优化专武与角色模型之间的光照对齐衔接；改进 DX11 / DX12 渲染兼容性与加载异常回退。
 
 ### 五、音频与背景音乐
-- 本分支的战局指挥官语音（含呼吸、受伤与死亡语音）跟随游戏的「聊天音量」。队友语音仍叠加 F12 的 `TeammateVoiceVolume`，敌方语音保持原有音量。
+- 战局指挥官语音（含呼吸、受伤与死亡语音）跟随游戏的「聊天音量」。队友语音仍叠加 F12 的 `TeammateVoiceVolume`，敌方语音保持原有音量。
 - 在 F12 的「GFL2 Character Wardrobe → Audio」中，`SelfFootstepVolume` 调整第一人称自身脚步，`TeammateFootstepVolume` 调整护航队友及同组联机玩家的脚步。两项均为 0–1.5 倍，默认 1，0 静音，下一步生效。两项独立于聊天音量，只改变本机播放，保留敌方脚步和 AI 听觉。
 - 衣柜、舰桥与艾莫号音频选项补充中文悬停提示，沿用已有配置键。
 - 新增战局内友军/护航队友语音独立音量控制，支持在游戏声音设置的「聊天音量」与 F12 配置菜单中即时调节并叠乘生效（同时服从游戏整体音量，不影响敌方语音、枪声与脚步声）。
@@ -59,6 +61,8 @@
 - Unified server mod contributor attribution and license metadata.
 
 ### 2. Refitting Room, Squad Tier & Doll Combat Systems
+
+- Fixed co-op appearance selection being locked to the first Doll and failing to resume sync. Open the co-op appearance picker to search, preview and confirm a Doll or change her outfit. Choose Sync to show each teammate's own selection or Original to show EFT gear. The override applies locally to co-op teammates and leaves AI escort slots unchanged.
 - Added a Squad Tier selector (Lv.3 / Lv.5) in the Refitting Room header that switches frame armor, class traits, and signature weapon tier together for the next sortie.
 - Added frame armor mitigation and passive out-of-combat limb recovery (restores non-blacked limbs gradually while safely out of combat and not bleeding, without consuming field care charges).
 - Implemented Demo class traits, ballistics and handling bonuses, automated medic field care, and commander passives.
@@ -82,7 +86,7 @@
 - Refined raid dark/bright lighting transitions, indoor/outdoor ambient response, and hair/face/eye illumination; fixed HBAO darkening on character faces; aligned signature weapon lighting with character ambient response; improved DX11 / DX12 rendering compatibility and safe rollback on asset attach failure.
 
 ### 5. Audio & Soundtrack
-- In this branch, in-raid commander voice lines, breathing, pain and death sounds follow Chat Volume. Ally voices retain the additional F12 `TeammateVoiceVolume` multiplier. Enemy voices are unchanged.
+- In-raid commander voice lines, breathing, pain and death sounds follow Chat Volume. Ally voices retain the additional F12 `TeammateVoiceVolume` multiplier. Enemy voices are unchanged.
 - In F12 under GFL2 Character Wardrobe → Audio, `SelfFootstepVolume` controls first-person footsteps and `TeammateFootstepVolume` controls escorts and co-op squadmates. Both take effect on the next step and range from 0 (mute) to 1.5, with 1 as the default. These local playback controls are independent of Chat Volume and leave enemy footsteps and AI hearing unchanged.
 - Added Chinese hover tips for wardrobe, bridge and Elmo audio settings. Existing configuration keys are preserved.
 - Added independent live volume control for in-raid allied and escort teammate voices, stacking EFT's Chat Volume setting with an F12 configuration multiplier while obeying Overall Volume without affecting enemy voices, gunshots, or footsteps.
