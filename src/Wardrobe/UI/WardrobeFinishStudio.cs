@@ -42,11 +42,10 @@ namespace Gfl2.Destroyer
             show.gameObject.AddComponent<RectMask2D>();
             var raw=Box(show,"InteractiveWeapon",0,0,1152,360).gameObject.AddComponent<RawImage>();
             raw.raycastTarget=true;
-            signatureViewer=new SignatureViewer(raw){AutoHome=studioAutoHome};
+            signatureViewer=new SignatureViewer(raw, LateTickSignatureViews){AutoHome=studioAutoHome};
             Surface(area,"rail",0,495,1208,305);
             signatureControls=Box(area,"SignatureControls",0,0,LogicW,StageH);
             RefreshSignaturePreview(true);
-            DrawSignatureControls();
         }
 
         private void TickStudioWires()
@@ -154,7 +153,7 @@ namespace Gfl2.Destroyer
 
         private void DrawSignatureControls()
         {
-            if(!signatureControls)return;
+            if(!signatureControls || pendingSignatureReset.HasValue)return;
             var root=signatureControls;
             Clear(root);
             studioWires.Clear();
@@ -179,7 +178,7 @@ namespace Gfl2.Destroyer
             Image(badge,"Rarity",6,45,72,2,basis.rank>=5?C(249,182,51):basis.rank==4?C(194,147,240):C(123,187,218));
             DrawFinishArt(badge,"ModelSymbol",basis,5,5,74,37);
             ConsoleText(root,"Type",person+"   /   "+group+ExiliumLanguage.Choice("幻化    ·    专武原型"," Skin    ·    Base Weapon"),127,8,452,23,13,ConsoleSoft);
-            signatureTitle=ConsoleText(root,"WeaponTitle",titleSkin,126,29,460,36,25,Color.white);
+            ConsoleText(root,"WeaponTitle",titleSkin,126,29,460,36,25,Color.white);
             string state=!signaturePreviewReady?"预览不可用":dirty?"正在预览":!applied?"正在使用原枪":commander?"本类已启用":"已应用";
             ConsoleText(root,"AppliedState",state,600,13,240,23,15,dirty?ConsoleAmber:applied?ConsoleTeal:ConsoleSoft,TextAnchor.MiddleRight);
             if(commander)
@@ -207,10 +206,9 @@ namespace Gfl2.Destroyer
                 ConsoleText(root,"Scope",ExiliumLanguage.Choice("仅调整 "+person+" 的专武外观","Weapon skin for "+person+" only"),495,35,345,25,13,ConsoleSoft,TextAnchor.MiddleRight,false);
                 if(IsEscortPreview)
                 {
-                    ConsoleButton(root,"Replay","secondary",865,17,148,40,"refresh","重播出场",()=>plugin.ReplaySignature(),14);
-                    ConsoleButton(root,"Inspect","secondary",1029,17,148,40,"eye","人形检视",()=>{
-                        if(!plugin.InspectSignature())EnqueueSystemToast("人形检视","该人形暂无可用的检视动作","","muted");
-                    },14);
+                    var viewer=signatureViewer;
+                    ConsoleButton(root,"Replay","secondary",865,17,148,40,"refresh","重播出场",()=>QueueSignatureMotion(viewer,false),14,signaturePreviewReady);
+                    ConsoleButton(root,"Inspect","secondary",1029,17,148,40,"eye","人形检视",()=>QueueSignatureMotion(viewer,true),14,signaturePreviewReady);
                 }
                 else
                 {
@@ -244,7 +242,7 @@ namespace Gfl2.Destroyer
                 }
                 TickStudioWires();
             }
-            signatureHint=ConsoleText(root,"Guide",signaturePreviewReady?"拖动旋转    /    滚轮缩放":"外观加载失败，请重新选择",31,472,370,30,13,signaturePreviewReady?ConsoleSoft:ConsoleAmber,TextAnchor.MiddleLeft,false);
+            ConsoleText(root,"Guide",signaturePreviewReady?"拖动旋转    /    滚轮缩放":"外观加载失败，请重新选择",31,472,370,30,13,signaturePreviewReady?ConsoleSoft:ConsoleAmber,TextAnchor.MiddleLeft,false);
             if(!signaturePreviewReady)
                 ConsoleText(root,"FailedPreview","未能读取模型，请切换外观或撤销",244,261,720,58,22,ConsolePale,TextAnchor.MiddleCenter);
             var auto=Box(root,"AutoHome",837,474,196,28);

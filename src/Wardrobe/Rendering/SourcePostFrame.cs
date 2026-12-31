@@ -127,6 +127,9 @@ internal sealed class SourcePostFrame : IDisposable
 
 	internal bool HostBloom;
 
+	// Set on every camera pass. The same authored grade is shared with inventory previews.
+	internal float ExposureOffsetEv;
+
 	private readonly ShadowTransitionHistory edgeHistory;
 
 	internal RenderTexture EdgeResult { get; private set; }
@@ -515,7 +518,7 @@ internal sealed class SourcePostFrame : IDisposable
 		m.EnableKeyword("_HDR_GRADING");
 		m.SetTexture("_CameraColorTexture", source);
 		m.SetTexture("_InternalLut", renderTexture);
-		m.SetVector("_Lut_Params", new Vector4(1f / (float)renderTexture.width, 1f / (float)renderTexture.height, (float)renderTexture.height - 1f, Mathf.Pow(2f, post.exposure)));
+		m.SetVector("_Lut_Params", new Vector4(1f / (float)renderTexture.width, 1f / (float)renderTexture.height, (float)renderTexture.height - 1f, Mathf.Pow(2f, post.exposure + ExposureOffsetEv)));
 		m.SetTexture("_UserLut", (texture != null) ? texture : Texture2D.blackTexture);
 		m.SetVector("_UserLut_Params", (texture != null) ? new Vector4(1f / (float)texture.width, 1f / (float)texture.height, (float)texture.height - 1f, post.lookupStrength) : Vector4.zero);
 		Color color = SourceEnvironments.Rgb(post.vignetteColor);

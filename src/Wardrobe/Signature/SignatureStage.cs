@@ -17,6 +17,7 @@ namespace Gfl2.Destroyer
         private readonly Material bloom;
         private float next;
         private readonly float interval;
+        private bool rendering, disposed;
 
         internal SignatureStage(int index, int width, int height, int fps)
         {
@@ -57,16 +58,25 @@ namespace Gfl2.Destroyer
 
         internal bool Due => Time.unscaledTime >= next;
         internal bool LinearTarget => hdr != null;
-        internal void Render()
+        internal bool TryRender()
         {
+            if (rendering || disposed || Camera == null || Texture == null) return false;
             var old = RenderTexture.active;
+            rendering = true;
             try
             {
                 Camera.Render();
-                if (hdr != null) ResolveGlow();
+                if (disposed) return false;
+                if (hdr != null && bloom != null) ResolveGlow();
                 next = Time.unscaledTime + interval;
+                return true;
             }
-            finally { RenderTexture.active = old; }
+            finally
+            {
+                RenderTexture.active = old;
+                rendering = false;
+                if (disposed) ReleaseResources();
+            }
         }
 
         private readonly RenderTexture[] levels = new RenderTexture[4];
@@ -109,6 +119,14 @@ namespace Gfl2.Destroyer
 
         public void Dispose()
         {
+            if (disposed) return;
+            disposed = true;
+            // Camera callbacks may close the page while Unity still owns the target.
+            if (!rendering) ReleaseResources();
+        }
+
+        private void ReleaseResources()
+        {
             if (Camera != null) { PreviewResources.Restore(Camera); Camera.targetTexture = null; }
             if (Root != null) { Root.SetActive(false); Object.Destroy(Root); }
             if (bloom != null) Object.Destroy(bloom);
@@ -121,6 +139,8 @@ namespace Gfl2.Destroyer
     {
         internal Action<float, float, float> Move;
         internal Action<bool> Contact;
+        internal Action Draw;
+        private void LateUpdate() => Draw?.Invoke();
         public void OnPointerDown(PointerEventData e) => Contact?.Invoke(true);
         public void OnPointerUp(PointerEventData e) => Contact?.Invoke(false);
         private void OnDisable() => Contact?.Invoke(false);
@@ -155,7 +175,7 @@ namespace Gfl2.Destroyer
         }
         private readonly Light key, rim;
 
-        internal SignatureViewer(RawImage view)
+        internal SignatureViewer(RawImage view, Action draw)
         {
             target = view;
             target.color = Color.clear;
@@ -166,6 +186,7 @@ namespace Gfl2.Destroyer
             rim = StudioLamp("Rim", new Color(.73f,.85f,1f), 1.35f);
             stage.Camera.orthographic = false;
             stage.Camera.fieldOfView = 20f;
+            spin.Draw = draw;
         }
 
         private Light StudioLamp(string name, Color color, float intensity)
@@ -180,15 +201,20 @@ namespace Gfl2.Destroyer
             return lamp;
         }
 
-        internal bool Show(SignatureBook book, SignatureBook.Look look, bool reset)
+        internal void Clear()
         {
-            target.color = Color.clear;
-            bool replacing = subject != null;
-            modelName=book.Skin(look.skin)?.model;
-            var next = SignatureAttachment.Create(stage.Root.transform, book, look, SignatureStage.Layer,stage.LinearTarget);
+            if (target != null) { target.color = Color.clear; target.texture = null; }
             if (subject != null) { subject.SetActive(false); Object.Destroy(subject); }
-            subject = next;
-            target.texture = null;
+            subject = null;
+            modelName = null;
+        }
+
+        internal bool RenderLook(SignatureBook book, SignatureBook.Look look, bool reset)
+        {
+            bool replacing = subject != null;
+            Clear();
+            modelName=book.Skin(look.skin)?.model;
+            subject = SignatureAttachment.Create(stage.Root.transform, book, look, SignatureStage.Layer,stage.LinearTarget);
             if (subject == null) return false;
             var bounds = new Bounds();
             bool found = false;
@@ -200,7 +226,7 @@ namespace Gfl2.Destroyer
             if (!found || bounds.size.sqrMagnitude < .000001f) return false;
             var span = bounds.size;
             center = bounds.center;
-            front = SignatureVisual.ViewerBasis(book.Skin(look.skin).model) * Quaternion.Euler(0,180,0);
+            front = SignatureVisual.ViewerBasis(modelName) * Quaternion.Euler(0,180,0);
             var right = front * Vector3.right;
             var up = front * Vector3.up;
             float width = Vector3.Dot(span, new Vector3(Mathf.Abs(right.x), Mathf.Abs(right.y), Mathf.Abs(right.z)));
@@ -208,7 +234,7 @@ namespace Gfl2.Destroyer
             size = Mathf.Max(height * .77f, width / stage.Camera.aspect * .61f);
             if (reset) Reset(); else Frame();
             if (replacing) SignatureVisual.PlaySwitch(subject,reset);
-            stage.Render();
+            if (!stage.TryRender() || target == null) return false;
             target.texture = stage.Texture;
             target.color = Color.white;
             return true;
@@ -259,16 +285,16 @@ namespace Gfl2.Destroyer
 
         internal void Tick()
         {
-            if (target != null && target.texture != null && stage.Due)
+            if (subject != null && target != null && target.texture != null && stage.Due)
             {
                 TickReturn();
-                stage.Render();
+                stage.TryRender();
             }
         }
         public void Dispose()
         {
             if (target != null) { target.color = Color.clear; target.texture = null; }
-            if(spin!=null){spin.Move=null;spin.Contact=null;}
+            if(spin!=null){spin.Move=null;spin.Contact=null;spin.Draw=null;}
             stage.Dispose();
         }
     }

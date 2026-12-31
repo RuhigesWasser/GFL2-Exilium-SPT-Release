@@ -12,7 +12,7 @@ namespace Gfl2.Destroyer
         private bool signatureChecked;
         private OriginalRig signatureRig;
         private SignatureAttachment signatureAttachment;
-        private string signatureDraftOwner;
+        private string signatureDraftOwner, signatureBoundOwner;
         private SignatureBook.Look signatureDraft;
         private int signatureRevision;
         private int appliedSignatureRevision = -1;
@@ -82,12 +82,14 @@ namespace Gfl2.Destroyer
             ++signatureRevision;
         }
 
-        internal void ReplaySignature()
+        internal bool PlaySignatureMotion(string owner, bool inspect)
         {
-            if (signatureRig != null && signatureRig.Alive) signatureRig.ReplaySignature();
+            if (owner != signatureDraftOwner || owner != signatureBoundOwner || !signatureReady ||
+                appliedSignatureRevision != signatureRevision || signatureRig == null || !signatureRig.Alive) return false;
+            if (inspect) return signatureRig.InspectSignature();
+            signatureRig.ReplaySignature();
+            return true;
         }
-
-        internal bool InspectSignature() => signatureRig != null && signatureRig.Alive && signatureRig.InspectSignature();
 
         internal void EndSignaturePreview(OriginalRig rig = null)
         {
@@ -101,6 +103,7 @@ namespace Gfl2.Destroyer
             }
             signatureAttachment = null;
             signatureRig = null;
+            signatureBoundOwner = null;
             signatureReady = false;
             appliedSignatureRevision = -1;
         }
@@ -126,13 +129,14 @@ namespace Gfl2.Destroyer
                     signatureRig = rig;
                     signatureAttachment = new SignatureAttachment();
                 }
-                if (appliedSignatureRevision != signatureRevision)
+                if (appliedSignatureRevision != signatureRevision || signatureBoundOwner != doll.id)
                 {
                     rig.PoseSignature(true);
                     var look = signatureDraftOwner == doll.id && signatureDraft != null ? signatureDraft : Signatures.Read(doll);
                     bool native = bodyPacks.TryGetValue(owner.Body.GetInstanceID(), out var activePack) &&
                         activePack.OriginalLibrary?.Layer?.Active == true;
                     signatureReady = signatureAttachment.Set(rig, Signatures, look, layer, native);
+                    signatureBoundOwner = doll.id;
                     appliedSignatureRevision = signatureRevision;
                 }
                 rig.PoseSignature(signatureReady);

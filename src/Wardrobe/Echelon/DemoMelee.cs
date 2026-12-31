@@ -58,6 +58,7 @@ namespace Gfl2.ExiliumProgression.Client
         internal static void ResetRaid()
         {
             meleeLeapStates.Clear();
+            DemoFrame.ResetRaid();
             DemoFrameArmor.ResetRaid();
             ExiliumWeaponAudioOverride.ResetRaidCache();
         }

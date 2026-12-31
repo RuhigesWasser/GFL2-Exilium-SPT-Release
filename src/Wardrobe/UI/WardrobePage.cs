@@ -1632,7 +1632,8 @@ internal sealed partial class WardrobePage : IDisposable
 		RectTransform parent = LockerDraw.Box(area, "EscortGantryZone", x, y, 748f, num3);
 		RectTransform parent2 = LockerDraw.Box(parent, "GantryHeader", 0f, 0f, 748f, 26f);
 		V5Label(parent2, "H2", "外勤随行整备工位", 2f, 0f, 144f, 24f, 15, LockerDraw.C(222, 230, 244), TextAnchor.MiddleLeft, bold: true);
-		V5Label(parent2, "SubEn", "ESCORT HANGAR BAYS // 01-04", 150f, 2f, 240f, 22f, 10, LockerDraw.C(112, 126, 148), TextAnchor.MiddleLeft, bold: true, tech: true);
+		V5Label(parent2, "SubEn", "ESCORT BAYS // 01-04", 150f, 2f, 162f, 22f, 10, LockerDraw.C(112, 126, 148), TextAnchor.MiddleLeft, bold: true, tech: true);
+		BuildDemoTierSelector(parent2);
 		RectTransform parent3 = LockerDraw.Box(parent2, "SortieStatus", 552f, 1f, 194f, 24f);
 		LockerDraw.Image(parent3, "Pip", 26f, 8.5f, 6f, 6f, LockerDraw.Green);
 		l1SortieCountLabel = V5Label(parent3, "CntLbl", "", 38f, 0f, 154f, 24f, 12, LockerDraw.C(214, 226, 240), TextAnchor.MiddleRight, bold: true);
@@ -2223,8 +2224,9 @@ internal sealed partial class WardrobePage : IDisposable
 		WardrobeChoice wardrobeChoice = ResolveCurrentEquippedChoiceForSlot(activeSlotKey);
 		string text = ((wardrobeChoice?.Character != null) ? wardrobeChoice.Character.name : "未指派");
 		string value2 = ExiliumLanguage.Choice("正在调配：","Assign: ") + ExiliumLanguage.Display(DescribeSlotDisplayName(activeSlotKey)) + ExiliumLanguage.Choice("（当前在岗："," (Current: ") + ExiliumLanguage.Display(text) + ExiliumLanguage.Choice("）",")");
-		V5Label(rectTransform, "TargetDesc", value2, 190f, 0f, 480f, 42f, 13, LockerDraw.Ink, TextAnchor.MiddleLeft, bold: true);
-		pickerScopeValueLabel = V5Label(rectTransform, "ScopeVal", "检索范围：全部所属小队", num - 320f, 0f, 306f, 42f, 12, LockerDraw.C(196, 208, 226), TextAnchor.MiddleRight, bold: true);
+		V5Label(rectTransform, "TargetDesc", value2, 190f, 0f, 428f, 42f, 13, LockerDraw.Ink, TextAnchor.MiddleLeft, bold: true);
+		BuildDollSearch(rectTransform, 626f, 5f, 240f, RefreshFriendlyDollSearch, PreviewSinglePickerResult);
+		pickerScopeValueLabel = V5Label(rectTransform, "ScopeVal", "检索范围：全部所属小队", 876f, 0f, 266f, 42f, 12, LockerDraw.C(196, 208, 226), TextAnchor.MiddleRight, bold: true);
 		float num2 = 70f;
 		float num3 = 800f - num2 - 18f;
 		RectTransform rectTransform3 = LockerDraw.Chamfer(area, "PickerFramelessSpine", 26f, num2, 264f, num3, LockerDraw.C(12, 16, 23, 242), LockerDraw.C(8, 11, 16, 248), LockerDraw.C(168, 184, 208, 30), 6f, 6f, 1f, LockerDraw.Accent).rectTransform;
@@ -2401,7 +2403,7 @@ internal sealed partial class WardrobePage : IDisposable
 		LockerDraw.Clear(pickerGridScroll.Content);
 		pickerCardsV5.Clear();
 		bool allowSelfOnly = activeSlotKey == "self" || activeSlotKey == "self.scav";
-		List<WardrobeCharacter> list = plugin.Catalog.PlayableCharacters.Where((WardrobeCharacter c) => c != null && (allowSelfOnly || !c.selfOnly) && c.skins != null && c.skins.Length != 0).ToList();
+		List<WardrobeCharacter> list = plugin.Catalog.PlayableCharacters.Where((WardrobeCharacter c) => c != null && (allowSelfOnly || !c.selfOnly) && c.skins != null && c.skins.Length != 0 && DollMatchesSearch(c)).ToList();
 		List<RefitV3SquadSpec> orderedSquadsForActivePickerSeat = GetOrderedSquadsForActivePickerSeat();
 		List<WardrobeCharacter> source = ((selectedSquadFilter == "all") ? list : list.Where((WardrobeCharacter c) => string.Equals(RefitV3MetaStore.GetCharacterSquad(plugin.Catalog.Root, c.id).key, selectedSquadFilter, StringComparison.OrdinalIgnoreCase)).ToList());
 		Dictionary<string, int> squadOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -2500,6 +2502,7 @@ internal sealed partial class WardrobePage : IDisposable
 			int num11 = Mathf.CeilToInt((float)list3.Count / 5f);
 			num2 += (float)num11 * 204f + 12f;
 		}
+		if (pickerCardsV5.Count == 0 && dollSearchQuery.Length != 0) DrawDollSearchEmpty(pickerGridScroll, 838f);
 		pickerGridScroll.SetHeight(num2 + 10f);
 		if (keepScroll)
 		{
@@ -2510,6 +2513,7 @@ internal sealed partial class WardrobePage : IDisposable
 			pickerGridScroll.Top();
 		}
 		SyncPickerCardSelectionVisualsV5();
+		RefreshTopGantryState();
 	}
 
 	private void OnPickerCardClickedV5(WardrobeCharacter ch, WardrobeSkin preferredSkin)
@@ -2572,7 +2576,7 @@ internal sealed partial class WardrobePage : IDisposable
 
 	private void ConfirmCharacterPickerDispatch()
 	{
-		if (loungeChoice != null)
+		if (loungeChoice != null && CanDispatchSearchChoice)
 		{
 			WardrobeChoice choice = loungeChoice;
 			string slotKey = activeSlotKey;
@@ -3394,6 +3398,7 @@ internal sealed partial class WardrobePage : IDisposable
 
 	internal void CloseHostileMimicryOverlay()
 	{
+		ResetDollSearch();
 		PlayUiSfx(ElmoSfx.MainframeCartInsert);
 		hl2MimicOverlayOpen = false;
 		if (hl2MimicOverlayRoot != null)
@@ -4158,6 +4163,7 @@ internal sealed partial class WardrobePage : IDisposable
 
 	private void OpenHl2MimicryDrawerOverlay(WardrobeTarget target)
 	{
+		ResetDollSearch();
 		PlayUiSfx(ElmoSfx.CloudSectorSwap, 0.74f);
 		StopVoiceAudition();
 		hl2DraftMode = EnemyAssignmentMode.Custom;
@@ -4230,6 +4236,14 @@ internal sealed partial class WardrobePage : IDisposable
 		float num4 = 302f;
 		float num5 = num - num4 - 14f;
 		mimicryAvatarScroll = new LockerList(rectTransform, "MimicDollMatrixScroll", num4, num3, num5, h);
+		BuildDollSearch(rectTransform, 740f, 11f, num - 960f,
+			() => RefreshMimicDollSearch(target, list, focusChar, num5), null);
+		DrawMimicCards(target, list.Where(DollMatchesSearch).ToList(), focusChar, num5, value);
+	}
+
+	private void DrawMimicCards(WardrobeTarget target, List<WardrobeCharacter> list, WardrobeCharacter focusChar, float num5, float value)
+	{
+		if (list.Count == 0) DrawDollSearchEmpty(mimicryAvatarScroll, num5);
 		float num6 = Mathf.Floor((num5 - 12f - 40f) / 6f);
 		float num7 = num6 + 26f;
 		for (int num8 = 0; num8 < list.Count; num8++)
@@ -4271,7 +4285,7 @@ internal sealed partial class WardrobePage : IDisposable
 		}
 		float num12 = (float)Mathf.CeilToInt((float)list.Count / 6f) * (num7 + 8f) + 10f;
 		mimicryAvatarScroll.SetHeight(num12);
-		if (keepScroll)
+		if (value > 0f)
 		{
 			mimicryAvatarScroll.Content.anchoredPosition = new Vector2(0f, Mathf.Clamp(value, 0f, Mathf.Max(0f, num12 - mimicryAvatarScroll.Height)));
 		}
@@ -5841,6 +5855,7 @@ internal sealed partial class WardrobePage : IDisposable
 			UpdateStageViewportTransform(size);
 		}
 		float dt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0005f, 0.05f);
+		TickDollSearch();
 		TickVoiceAudition();
 		TickCoreAnimations(dt);
 		TickV5GlobalChoreography(dt);
@@ -6193,7 +6208,8 @@ case RefitScreen.L2_Signature: label="◁ 返回"; textCol=Ink; label2=Signature
 			label = "◁ 返回";
 			textCol = LockerDraw.C(232, 236, 244);
 			string text = ((loungeChoice?.Character != null) ? loungeChoice.Character.name : "人形");
-			label2 = ExiliumLanguage.Choice("确认派遣 · ","Assign ") + ExiliumLanguage.Display(text);
+			label2 = CanDispatchSearchChoice ? ExiliumLanguage.Choice("确认派遣 · ","Assign ") + ExiliumLanguage.Display(text)
+				: ExiliumLanguage.Choice("请选择人形", "Select a Doll");
 			textCol2 = LockerDraw.C(byte.MaxValue, 244, 230);
 			glowCol2 = new Color(0.95f, 0.44f, 0.12f, 0.28f);
 			break;
@@ -6478,6 +6494,7 @@ case RefitScreen.L2_Signature: if (!SignatureDirty || SaveSignature()) ReturnToF
 			return;
 		}
 		ReleaseSignatureViews();
+		if (screenState != RefitScreen.L2_CharPicker && !hl2MimicOverlayOpen) ResetDollSearch();
         if(screenState!=RefitScreen.L2_Signature && (signatureDoll!=null || IsCommanderSignature)) {
             plugin.PreviewSignature(null,null); signatureDoll=null; ClearCommanderSession();
         }
@@ -7546,6 +7563,7 @@ case RefitScreen.L2_Signature: BuildSignatureScreen(activeScreenPane); break;
 		PlayUiSfx(ElmoSfx.PickerTick);
 		activeSlotKey = slotKey ?? "self";
 		screenState = RefitScreen.L2_CharPicker;
+		ResetDollSearch();
 		selectedSquadFilter = "all";
 		WardrobeChoice wardrobeChoice = ResolveCurrentEquippedChoiceForSlot(activeSlotKey);
 		bool flag = activeSlotKey == "self" || activeSlotKey == "self.scav";

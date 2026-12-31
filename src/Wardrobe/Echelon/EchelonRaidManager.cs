@@ -23,6 +23,7 @@ using Newtonsoft.Json;
 using SPT.Common.Http;
 using UnityEngine;
 using UnityEngine.AI;
+using DemoFrame = Gfl2.ExiliumProgression.Client.DemoFrame;
 
 #pragma warning disable 0649
 namespace Gfl2.Destroyer
@@ -36,6 +37,7 @@ namespace Gfl2.Destroyer
     [Serializable]
     internal sealed class EchelonSlotPayload
     {
+        [JsonIgnore] internal int requestedTier;
         public int seat;
         public string dollId;
         public string nickname;
@@ -49,6 +51,7 @@ namespace Gfl2.Destroyer
     internal sealed class EchelonPreparePayload
     {
         public int protocol = 1;
+        public int demoTier;
         public string location;
         public EchelonSlotPayload[] slots;
     }
@@ -56,6 +59,7 @@ namespace Gfl2.Destroyer
     [Serializable]
     internal sealed class EchelonGeneratedMemberDto
     {
+        [JsonIgnore] internal int confirmedTier;
         public int seat;
         public int aid;
         public string profileId;
@@ -73,6 +77,7 @@ namespace Gfl2.Destroyer
     internal sealed class EchelonPrepareResponse
     {
         public int protocol;
+        public int demoTier;
         public string error;
         public EchelonGeneratedMemberDto[] members;
     }
@@ -588,6 +593,7 @@ namespace Gfl2.Destroyer
             Gfl2.ExiliumProgression.Client.DemoFrameArmor.Tick();
             SyncDynamicFriendlyAlliesPeriodic(gw, mainPlayer);
             Rescue?.Tick(mainPlayer);
+            DemoFieldCare.Tick(mainPlayer);
             TickSweepClearAutoReturn(gw, mainPlayer);
 
             // Per-Doll heartbeat fallback: drives any Doll whose BigBrain custom layer hasn't polled within 1.25s
@@ -698,6 +704,7 @@ namespace Gfl2.Destroyer
 
                 result.Add(new EchelonSlotPayload
                 {
+                    requestedTier = DemoFrame.NormalizeTier(cfg.DemoTier),
                     seat = seat,
                     dollId = dollId,
                     nickname = charName,
@@ -727,7 +734,8 @@ namespace Gfl2.Destroyer
                 if (!ReferenceEquals(player, Commander) || !string.Equals(Location, location, StringComparison.OrdinalIgnoreCase)
                     || slots.Count != Slots.Count) return false;
                 for (int i = 0; i < slots.Count; i++)
-                    if (slots[i].seat != Slots[i].seat || slots[i].dollId != Slots[i].dollId)
+                    if (slots[i].seat != Slots[i].seat || slots[i].dollId != Slots[i].dollId ||
+                        slots[i].requestedTier != Slots[i].requestedTier)
                         return false;
                 return true;
             }
@@ -774,6 +782,7 @@ namespace Gfl2.Destroyer
                     var reqPayload = new EchelonPreparePayload
                     {
                         protocol = 1,
+                        demoTier = slots[0].requestedTier,
                         location = locId,
                         slots = slots.ToArray()
                     };
@@ -800,8 +809,26 @@ namespace Gfl2.Destroyer
                 var objectsFactory = Singleton<ObjectsFactory>.Instantiated ? Singleton<ObjectsFactory>.Instance : null;
                 if (objectsFactory == null) return null;
 
+                // The old 4.1.6 server has no echo and equips the entire squad at rank three.
+                int confirmedTier = DemoFrame.NormalizeTier(resp.demoTier);
+                if (confirmedTier == 5 && slots[0].requestedTier != 5)
+                {
+                    Rendering.Plugin.Log?.LogWarning("[Escort416] Discarded a stale Lv.5 squad response.");
+                    return null;
+                }
+                if (confirmedTier != slots[0].requestedTier)
+                    Rendering.Plugin.Log?.LogWarning($"[Escort416] Requested Lv.{slots[0].requestedTier}, server supplied Lv.{confirmedTier}.");
+
                 // Do not bind actors here. A different mod may still claim a seat during loading.
-                var orderedMembers = resp.members.Where(x => x != null && !string.IsNullOrEmpty(x.profileJson)).OrderBy(x => x.seat).ToList();
+                var orderedMembers = new List<EchelonGeneratedMemberDto>(slots.Count);
+                foreach (var slot in slots)
+                {
+                    var entry = Array.Find(resp.members, x => x != null && x.seat == slot.seat &&
+                        string.Equals(x.dollId, slot.dollId, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrEmpty(x.profileJson));
+                    if (entry != null) orderedMembers.Add(entry);
+                }
+                if (orderedMembers.Count == 0) return null;
                 var orderedDollIds = orderedMembers.Select(x => x.dollId ?? "").ToList();
                 try { EchelonRuntime.PrepareSquadRoster?.Invoke(orderedDollIds); }
                 catch (Exception rkEx) { Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] PrepareSquadRoster warning: " + rkEx.Message); }
@@ -822,7 +849,8 @@ namespace Gfl2.Destroyer
                             descriptor.Info.MemberCategory = EMemberCategory.UniqueId;
                             descriptor.Info.SelectedMemberCategory = EMemberCategory.UniqueId;
                         }
-                        EchelonRuntime.PrepareGrowthProfile?.Invoke(descriptor, dto.dollId);
+                        dto.confirmedTier = confirmedTier;
+                        DemoFrame.PrepareProfile(descriptor, dto.dollId, confirmedTier);
                         profile = new Profile(descriptor);
                     }
                     catch (Exception pe)
@@ -952,7 +980,9 @@ namespace Gfl2.Destroyer
                 if (SpawnerInSpawnProcessField == null)
                     throw new MissingFieldException("BotSpawner", "_inSpawnProcess");
 
-                Rendering.Plugin.Log?.LogInfo($"[Escort416] deploy map={locId} seats={preparedList.Count} waitMs={timer.ElapsedMilliseconds}");
+                // A discarded preload must never change the active world's damage or armor rules.
+                DemoFrame.BeginRaid(preparedList[0].Dto.confirmedTier);
+                Rendering.Plugin.Log?.LogInfo($"[Escort416] deploy map={locId} seats={preparedList.Count} tier={DemoFrame.Tier} waitMs={timer.ElapsedMilliseconds}");
                 foreach (var (dto, profile) in preparedList)
                 {
                     AppearanceLifecycle.RememberProfileRole(profile);
@@ -2287,7 +2317,7 @@ namespace Gfl2.Destroyer
                     continue;
                 }
 
-                // Match exact BigBrain priority ladder: 165 Urgent -> 155 HoldFire -> 125 CombatOrder -> 39 AreaSweep -> 38 PeaceFollow
+                // Match BigBrain: 165 Urgent -> 155 HoldFire -> 125 CombatOrder -> 112 Melee -> 61 AreaSweep -> 38 PeaceFollow
                 bool urgentControl = EchelonRuntime.EvaluateEchelonUrgentControl(m);
                 if (urgentControl)
                 {
@@ -2343,6 +2373,13 @@ namespace Gfl2.Destroyer
             // Release any Sniper SweepObserver / OverwatchSweepAligned state if all AreaSweep walkers finished or were reassigned
             if (EchelonRuntime.ActiveSweepMode != EchelonSweepMode.None)
             {
+                // A higher priority layer can take control without polling the sweep layer at all.
+                for (int i = 0; i < members.Count; i++)
+                {
+                    var m = members[i];
+                    if (m?.Order == EchelonOrder.AreaSweep && m.IsAlive && now - m.SweepLastWalkAt > 1f)
+                        EchelonRuntime.PauseSweep(m, "other-layer");
+                }
                 EchelonRuntime.ReleaseSweepObserversIfFinished();
             }
             else
@@ -2847,7 +2884,7 @@ namespace Gfl2.Destroyer
             }
         }
 
-        private static EchelonMemberState FindLookedAtDoll(Player mainPlayer, float maxDist)
+        private EchelonMemberState FindLookedAtDoll(Player mainPlayer, float maxDist)
         {
             var cam = EFT.CameraControl.CameraManager.Exist ? EFT.CameraControl.CameraManager.Instance.Camera : Camera.main;
             Vector3 origin = cam != null ? cam.transform.position : (mainPlayer.Position + Vector3.up * 1.5f);
@@ -2869,6 +2906,7 @@ namespace Gfl2.Destroyer
                 float angle = Vector3.Angle(fwd, delta / d);
                 float allowAng = downed ? 34f : 25f;
                 if (angle > allowAng) continue;
+                if (downed && !Rescue.CanPlayerReviveDoll(mainPlayer, m)) continue;
                 float score = (downed ? -10f : 0f) + d + angle * 0.05f;
                 if (score < bestScore)
                 {

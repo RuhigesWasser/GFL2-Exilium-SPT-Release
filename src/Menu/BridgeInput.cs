@@ -43,9 +43,14 @@ internal static class BridgeInput
 
 	private static bool MenuCommand(ECommand __0, ref InputNode.ETranslateResult __result)
 	{
+		SchemeADeckHud activeHud = Plugin.ActiveHud;
+		if (activeHud && activeHud.EditingDutySearch)
+		{
+			__result = InputNode.ETranslateResult.BlockAll;
+			return false;
+		}
 		if (__0 == ECommand.ToggleInventory)
 		{
-			SchemeADeckHud activeHud = Plugin.ActiveHud;
 			if ((bool)activeHud && activeHud.BlocksInventoryShortcut)
 			{
 				__result = InputNode.ETranslateResult.Block;

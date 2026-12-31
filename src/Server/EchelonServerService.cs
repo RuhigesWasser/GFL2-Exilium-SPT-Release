@@ -76,6 +76,7 @@ public sealed partial class EchelonServerService
 			string text2 = ((text == "Bear") ? "pmcBEAR" : "pmcUSEC");
 			int num = Math.Clamp(pmcData.Info?.Level ?? 30, 20, 79);
 			string location = (string.IsNullOrWhiteSpace(request.location) ? "factory4_day" : request.location);
+			int demoTier = request.demoTier == 5 ? 5 : 3;
 			List<EchelonGeneratedMember> list = new List<EchelonGeneratedMember>(4);
 			List<EscortPreview> list2 = new List<EscortPreview>(4);
 			HashSet<int> hashSet = new HashSet<int>();
@@ -114,7 +115,7 @@ public sealed partial class EchelonServerService
 						botBase.Info.MemberCategory = MemberCategory.UniqueId;
 						botBase.Info.SelectedMemberCategory = MemberCategory.UniqueId;
 					}
-					CustomizeDollInventory(botBase, item);
+					CustomizeDollInventory(botBase, item, demoTier);
 					try
 					{
 						botCache.CacheBot(botBase);
@@ -149,6 +150,7 @@ public sealed partial class EchelonServerService
 			return JsonSerializer.Serialize(new
 			{
 				protocol = 1,
+				demoTier,
 				members = list.ToArray()
 			});
 		}
@@ -164,7 +166,7 @@ public sealed partial class EchelonServerService
 		}
 	}
 
-	private void CustomizeDollInventory(BotBase bot, EchelonSlotRequest slot)
+	private void CustomizeDollInventory(BotBase bot, EchelonSlotRequest slot, int demoTier)
 	{
 		if (bot.Inventory?.Items != null && bot.Inventory.Equipment.HasValue)
 		{
@@ -173,20 +175,19 @@ public sealed partial class EchelonServerService
 			ReplaceEquipmentSlotWithSingleItem(items, text, "Backpack", PickFirstValidTemplate(PreferredBackpacks));
 			string dollId = slot.dollId;
             string slug = ExtractDollSlug(dollId ?? "");
-            var spec = Gfl2.ExiliumProgression.Server.ExiliumSignatureWeaponDatabase.Instance?.ResolveEscortSignatureLoadout(slug, text);
-            if (spec == null)
-                throw new InvalidOperationException("No tier 3 equipment record for " + slug);
-            bool melee = spec["isMeleeOnly"] is true;
             RemoveSlotSubtree(items, text, "FirstPrimaryWeapon");
             RemoveSlotSubtree(items, text, "SecondPrimaryWeapon");
             RemoveSlotSubtree(items, text, "Holster");
-            if (melee)
+            if (IsMeleeDoll(dollId))
             {
                 PopulateRigAndMedSupplies(items, text, null, null, 0, 1, 2, false, false);
                 log.Info($"[GFL2-Echelon] {slug}: Melee weapon, scabbard only.");
             }
             else
             {
+                var spec = Gfl2.ExiliumProgression.Server.ExiliumSignatureWeaponDatabase.Instance?.ResolveDemoLoadout(slug, text, demoTier);
+                if (spec == null)
+                    throw new InvalidOperationException($"No tier {demoTier} equipment record for " + slug);
                 var tree = (List<Item>)spec["weaponItems"]!;
                 var mag = new MongoId((string)spec["magTpl"]!);
                 var ammo = new MongoId((string)spec["ammoTpl"]!);
@@ -953,6 +954,60 @@ public sealed partial class EchelonServerService
 		return null;
 	}
 
+	private List<Item> SelectLootAttachments(List<Item> parsed)
+	{
+		var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var hadChildren = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var unique = new Dictionary<string, Item>(StringComparer.OrdinalIgnoreCase);
+		foreach (var item in parsed)
+		{
+			if (item == null) continue;
+			string id = item.Id.ToString();
+			present.Add(id);
+			if (!string.IsNullOrEmpty(item.ParentId)) hadChildren.Add(item.ParentId);
+			if (!item.Id.IsEmpty && templates.Items.ContainsKey(item.Template))
+				unique.TryAdd(id, item);
+		}
+
+		// The carrier's bag is normally absent. An in-batch parent that failed
+		// validation must not turn its children into independent mail rewards.
+		var children = unique.Values.ToLookup(item => item.ParentId ?? "", StringComparer.OrdinalIgnoreCase);
+		var pending = new Queue<Item>(unique.Values.Where(item =>
+			string.IsNullOrEmpty(item.ParentId) || !present.Contains(item.ParentId)));
+		var accepted = new List<Item>(unique.Count);
+		while (pending.TryDequeue(out var parent))
+		{
+			string parentId = parent.Id.ToString();
+			var template = templates.Items[parent.Template];
+			var props = template.Properties;
+			HashSet<string>? occupied = null;
+			bool hasChildren = false;
+			foreach (var child in children[parentId])
+			{
+				string? slot = child.SlotId;
+				if (string.IsNullOrWhiteSpace(slot) || slot == "hideout") continue;
+				// Only a single attachment point is exclusive. 4.1.6 uses Location
+				// for both indexed ammo stacks and grid positions.
+				if (child.Location == null &&
+					props?.Slots?.Any(s => s?.Name == slot && !(s.MaxCount > 1) && !(s.Properties?.MaxStackCount > 1)) == true &&
+					props.Grids?.Any(g => g?.Name == slot) != true &&
+					props.Cartridges?.Any(c => c?.Name == slot) != true &&
+					props.StackSlots?.Any(s => s?.Name == slot) != true)
+				{
+					occupied ??= new HashSet<string>(StringComparer.Ordinal);
+					if (!occupied.Add(slot)) continue;
+				}
+				pending.Enqueue(child);
+				hasChildren = true;
+			}
+			// SPT refills an empty box. Do not regenerate rejected ammunition.
+			if (!hasChildren && hadChildren.Contains(parentId) && template.Parent == BaseClasses.AMMO_BOX)
+				continue;
+			accepted.Add(parent);
+		}
+		return accepted;
+	}
+
 	public string SettleCarriedLoot(MongoId session, EchelonSettleRequest request)
 	{
 		try
@@ -965,81 +1020,48 @@ public sealed partial class EchelonServerService
 					count = 0
 				});
 			}
-			PruneSettledRaids();
-			if (!string.IsNullOrWhiteSpace(request.raidId))
+			var parsed = jsonUtil.Deserialize<List<Item>>(request.itemsJson);
+			if (parsed == null)
+				return JsonSerializer.Serialize(new { protocol = 1, count = 0, error = "Invalid items" });
+			var accepted = SelectLootAttachments(parsed);
+			if (accepted.Count == 0)
+				return JsonSerializer.Serialize(new { protocol = 1, count = 0 });
+
+			// The traversal emits parents before their children, so remap in one pass.
+			var idMap = new Dictionary<string, MongoId>(StringComparer.OrdinalIgnoreCase);
+			var attachments = new List<Item>(accepted.Count);
+			int rootCount = 0;
+			foreach (var original in accepted)
 			{
-				string key = string.Concat(session, ":", request.raidId);
-				if (!settledRaidIds.TryAdd(key, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+				var item = original with { Id = new MongoId() };
+				idMap.Add(original.Id.ToString(), item.Id);
+				if (!string.IsNullOrEmpty(original.ParentId) && idMap.TryGetValue(original.ParentId, out var parent))
 				{
-					return JsonSerializer.Serialize(new
-					{
-						protocol = 1,
-						count = 0,
-						duplicate = true
-					});
-				}
-			}
-			List<Item> list = jsonUtil.Deserialize<List<Item>>(request.itemsJson);
-			if (list == null || list.Count == 0)
-			{
-				return JsonSerializer.Serialize(new
-				{
-					protocol = 1,
-					count = 0
-				});
-			}
-			Dictionary<MongoId, TemplateItem> itemDb = templates.Items;
-			List<Item> list2 = list.Where((Item i) => i != null && itemDb.ContainsKey(i.Template)).ToList();
-			if (list2.Count == 0)
-			{
-				return JsonSerializer.Serialize(new
-				{
-					protocol = 1,
-					count = 0
-				});
-			}
-			Dictionary<string, MongoId> dictionary = new Dictionary<string, MongoId>(StringComparer.Ordinal);
-			foreach (Item item2 in list2)
-			{
-				dictionary[item2.Id.ToString()] = new MongoId();
-			}
-			List<Item> list3 = new List<Item>(list2.Count);
-			int num = 0;
-			foreach (Item item3 in list2)
-			{
-				Item item = item3 with
-				{
-					Id = dictionary[item3.Id.ToString()]
-				};
-				if (!string.IsNullOrEmpty(item3.ParentId) && dictionary.TryGetValue(item3.ParentId, out var value))
-				{
-					item.ParentId = value.ToString();
+					item.ParentId = parent.ToString();
 				}
 				else
 				{
 					item.ParentId = null;
 					item.SlotId = null;
 					item.Location = null;
-					num++;
+					rootCount++;
 				}
-				list3.Add(item);
+				attachments.Add(item);
 			}
-			if (list3.Count == 0 || num == 0)
-			{
-				return JsonSerializer.Serialize(new
-				{
-					protocol = 1,
-					count = 0
-				});
-			}
-			string value2 = ((request.escortNames != null && request.escortNames.Length != 0) ? string.Join("、", request.escortNames.Where((string n) => !string.IsNullOrWhiteSpace(n))) : "外勤小队");
-			string message = $"【艾莫号·整备室】指挥官，外勤小队（{value2}）携行的 {num} 件物资，美玲已经帮您清点入库啦，请查收附件~";
-			mailService.SendSystemMessageToPlayer(session, message, list3, 604800L);
-			log.Info($"[GFL2-Echelon] Delivered {num} root item(s) ({list3.Count} total nodes) via system mail to {session}.");
+			string carriers = ((request.escortNames != null && request.escortNames.Length != 0) ? string.Join("、", request.escortNames.Where((string n) => !string.IsNullOrWhiteSpace(n))) : "外勤小队");
+			string message = $"【艾莫号·整备室】指挥官，外勤小队（{carriers}）携行的 {rootCount} 件物资，美玲已经帮您清点入库啦，请查收附件~";
+			// Invalid requests may be retried. Once delivery starts, even an exception
+			// does not prove the mail wasn't committed.
+			PruneSettledRaids();
+			if (!string.IsNullOrWhiteSpace(request.raidId) &&
+				!settledRaidIds.TryAdd(session + ":" + request.raidId, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+				return JsonSerializer.Serialize(new { protocol = 1, count = 0, duplicate = true });
+			mailService.SendSystemMessageToPlayer(session, message, attachments, 604800L);
+			log.Info($"[GFL2-Echelon] Delivered {rootCount} root item(s) ({attachments.Count} total nodes) via system mail to {session}.");
 			return JsonSerializer.Serialize(new
 			{
 				protocol = 1,
-				count = num
+				count = rootCount
 			});
 		}
 		catch (Exception ex)

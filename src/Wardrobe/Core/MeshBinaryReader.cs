@@ -284,102 +284,116 @@ namespace Gfl2.Destroyer
             }
         }
 
-        // Add vertices only after WaistSkinning has finished writing its original-size buffers.
-        private void FitSockLining(OutfitPart data)
-            {
-                int groups = data.MaterialIds.Length;
-                int skin = -1, shell = -1;
-                for (int g = 0; g < groups; g++)
-                {
-                    string name = descriptions[data.MaterialIds[g]].Name;
-                    if (name == "c_FaelynnSSR01_slg_body_skinuber") skin = g;
-                    if (name == "c_FaelynnSSR0101_slg_P1_body1_silkstock_ubertrans") shell = g;
-                }
-                if (skin >= 0 && shell >= 0)
-                {
-                    var mesh = data.Mesh;
-                    var verts = mesh.vertices; var normals = mesh.normals; var tangents = mesh.tangents;
-                    var uv = mesh.uv; var nativeUV2 = mesh.uv2; var nativeColors = mesh.colors; var weights = mesh.boneWeights;
-                    int[] inner = mesh.GetTriangles(skin);
-                    int added = ExtendSockLining(ref inner, mesh.GetTriangles(shell), ref verts,
-                        ref normals, ref tangents, ref uv, ref nativeUV2, ref nativeColors, ref weights);
-                    if (added > 0)
-                    {
-                        mesh.vertices = verts; mesh.normals = normals; mesh.tangents = tangents;
-                        mesh.uv = uv; mesh.uv2 = nativeUV2; mesh.colors = nativeColors;
-                        mesh.boneWeights = weights;
-                        mesh.SetTriangles(inner, skin, false);
-                        mesh.RecalculateBounds();
-                    }
-                }
-            }
+        // The motion tables describe only the authored vertices. Track the exact
+        // suffix appended after WaistSkinning finishes its original-size buffers.
+        private int sockLiningVertexCount;
 
-        // P1 has matching ankle loops 0.94 mm apart. Continue the inner skin
-        // down to the toes without changing the outer stocking's material or UV.
+        private void FitSockLining(OutfitPart data)
+        {
+            int skin = -1, shell = -1;
+            for (int g = 0; g < data.MaterialIds.Length; g++)
+            {
+                string name = descriptions[data.MaterialIds[g]].Name;
+                if (name == "c_FaelynnSSR01_slg_body_skinuber") skin = g;
+                if (name == "c_FaelynnSSR0101_slg_P1_body1_silkstock_ubertrans") shell = g;
+            }
+            if (skin < 0 || shell < 0) return;
+
+            var mesh = data.Mesh;
+            var verts = mesh.vertices; var normals = mesh.normals; var tangents = mesh.tangents;
+            var uv = mesh.uv; var nativeUV2 = mesh.uv2; var nativeColors = mesh.colors; var weights = mesh.boneWeights;
+            int originalCount = verts.Length;
+            int[] inner = mesh.GetTriangles(skin);
+            int added = ExtendSockLining(ref inner, mesh.GetTriangles(shell), ref verts,
+                ref normals, ref tangents, ref uv, ref nativeUV2, ref nativeColors, ref weights);
+            if (added == 0) return;
+            mesh.vertices = verts; mesh.normals = normals; mesh.tangents = tangents;
+            mesh.uv = uv; mesh.uv2 = nativeUV2; mesh.colors = nativeColors;
+            mesh.boneWeights = weights;
+            mesh.SetTriangles(inner, skin, false);
+            mesh.RecalculateBounds();
+            sockLiningVertexCount = verts.Length - originalCount;
+        }
+
+        // The skin stops at 268 mm. Keep its animated ankle indices and extend
+        // only the inner surface to the toes, without touching the stocking.
         internal static int ExtendSockLining(ref int[] skin, int[] shell, ref Vector3[] v,
             ref Vector3[] normals, ref Vector4[] tangents, ref Vector2[] uv, ref Vector2[] uv2,
             ref Color[] colors, ref BoneWeight[] weights)
         {
-            const float top = .269f, inset = .00094f;
+            if (shell.Length != 7514 * 3) return 0;
+            const float split = .280f, inset = .00094f;
             var rim = new HashSet<int>();
-            foreach (int id in skin) if (v[id].y < top) rim.Add(id);
-            if (rim.Count != 38 || shell.Length != 7514 * 3) return 0;
-            var remap = new Dictionary<int,int>();
-            var added = new List<int>();
-            var faces = new List<int>();
-            int sample = -1;
+            foreach (int id in skin)
+            {
+                if (v[id].y >= split) continue;
+                if (Mathf.Abs(v[id].y - .268f) > .001f || colors[id].a != 0f) return 0;
+                rim.Add(id);
+            }
+            if (rim.Count != 38) return 0;
+
+            var foot = new List<int>(4696 * 3);
+            var lower = new HashSet<int>();
+            var upper = new HashSet<int>();
             for (int i = 0; i < shell.Length; i += 3)
             {
-                if (v[shell[i]].y >= top || v[shell[i+1]].y >= top || v[shell[i+2]].y >= top) continue;
-                for (int k = i; k < i + 3; k++)
-                {
-                    int id = shell[k];
-                    if (!remap.TryGetValue(id, out int inner))
-                    {
-                        if (v[id].y > .265f)
-                        {
-                            inner = -1;
-                            float best = .0012f * .0012f;
-                            foreach (int r in rim)
-                            {
-                                float d = (v[r] - v[id]).sqrMagnitude;
-                                // Each ankle has two coincident vertices at the UV seam.
-                                float u = uv[id].x - (v[id].x > 0f ? .5f : 0f);
-                                if (d < best && Mathf.Abs(uv[r].x - (.58f + .84f * u)) < .10f)
-                                { best = d; inner = r; }
-                            }
-                            if (inner < 0) return 0;
-                            rim.Remove(inner);
-                            if (sample < 0 || Mathf.Abs(uv[inner].x - .8f) < Mathf.Abs(uv[sample].x - .8f))
-                                sample = inner;
-                        }
-                        else
-                        {
-                            inner = v.Length + added.Count;
-                            added.Add(id);
-                        }
-                        remap.Add(id, inner);
-                    }
-                    faces.Add(inner);
-                }
+                int a = shell[i], b = shell[i + 1], c = shell[i + 2];
+                bool below = v[a].y < split && v[b].y < split && v[c].y < split;
+                var side = below ? lower : upper;
+                side.Add(a); side.Add(b); side.Add(c);
+                if (below) { foot.Add(a); foot.Add(b); foot.Add(c); }
             }
-            if (rim.Count != 0 || sample < 0 || faces.Count != 4696 * 3 || added.Count != 2458) return 0;
-            int start = v.Length, size = start + added.Count;
+            if (foot.Count != 4696 * 3 || lower.Count != 2496) return 0;
+            upper.IntersectWith(lower);
+            if (upper.Count != 38) return 0;
+
+            // Each side has 18 positions but 19 UV indices at the seam.
+            // The two feet occupy different U ranges on the stocking atlas.
+            var positions = v;
+            var tex = uv;
+            int CompareRim(int a, int b)
+            {
+                int side = (positions[a].x > 0).CompareTo(positions[b].x > 0);
+                return side != 0 ? side : tex[a].x.CompareTo(tex[b].x);
+            }
+            var outer = new List<int>(upper);
+            var inner = new List<int>(rim);
+            outer.Sort(CompareRim);
+            inner.Sort(CompareRim);
+            var remap = new Dictionary<int, int>(lower.Count);
+            for (int i = 0; i < outer.Count; i++)
+            {
+                int a = outer[i], b = inner[i];
+                if ((v[a].x > 0) != (i >= 19) || (v[b].x > 0) != (i >= 19) ||
+                    (v[a] - normals[a].normalized * inset - v[b]).sqrMagnitude > .00015f * .00015f ||
+                    Mathf.Abs(uv[b].y - .035f) > .0001f) return 0;
+                remap.Add(a, b);
+            }
+
+            int first = skin.Length, size = v.Length;
+            Array.Resize(ref skin, first + foot.Count);
+            for (int i = 0; i < foot.Count; i++)
+            {
+                int src = foot[i];
+                if (!remap.TryGetValue(src, out int dst)) remap.Add(src, dst = size++);
+                skin[first + i] = dst;
+            }
             Array.Resize(ref v, size); Array.Resize(ref normals, size); Array.Resize(ref tangents, size);
             Array.Resize(ref uv, size); Array.Resize(ref uv2, size); Array.Resize(ref colors, size);
             Array.Resize(ref weights, size);
-            for (int k = 0; k < added.Count; k++)
+            foreach (var pair in remap)
             {
-                int i = start + k, id = added[k];
-                v[i] = v[id] - normals[id] * inset;
+                int id = pair.Key, i = pair.Value;
+                if (i < positions.Length) continue;
+                v[i] = v[id] - normals[id].normalized * inset;
                 normals[i] = normals[id]; tangents[i] = tangents[id]; weights[i] = weights[id];
-                // The skin atlas ends at the ankle. Sample a neutral texel on the ring.
-                uv[i] = uv[sample]; uv2[i] = uv2[sample]; colors[i] = colors[id]; colors[i].a = colors[sample].a;
+                uv2[i] = uv2[id]; colors[i] = colors[id]; colors[i].a = 0f;
+
+                int start = v[id].x > 0 ? 19 : 0;
+                float u = Mathf.InverseLerp(tex[outer[start]].x, tex[outer[start + 18]].x, tex[id].x);
+                uv[i] = Vector2.Lerp(tex[inner[start]], tex[inner[start + 18]], u);
             }
-            int first = skin.Length;
-            Array.Resize(ref skin, first + faces.Count);
-            faces.CopyTo(skin, first);
-            return faces.Count / 3;
+            return foot.Count / 3;
         }
 
         private static Vector3[] ReadVec3Array(BinaryReader reader, int count)

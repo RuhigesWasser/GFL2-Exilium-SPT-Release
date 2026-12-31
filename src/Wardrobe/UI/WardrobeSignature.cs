@@ -15,9 +15,12 @@ namespace Gfl2.Destroyer
         private SignatureBook.Socket signatureSlot;
         private SignatureViewer signatureViewer;
         private RectTransform signatureControls;
-        private Text signatureTitle, signatureHint;
         private int signaturePage;
         private bool signaturePreviewReady;
+        private Action pendingSignatureOpen;
+        private int signatureOpenFrame;
+        private bool? pendingSignatureReset;
+        private bool? pendingSignatureInspection;
         private const int FinishesPerPage = 7;
         private bool SignatureDirty => screenState == RefitScreen.L2_Signature &&
             (IsCommanderSignature ? !commanderPlan.Same(commanderSaved) :
@@ -27,6 +30,12 @@ namespace Gfl2.Destroyer
         {
             if (choice?.Character == null) return;
             if (choice.Character.selfOnly || slotKey == SelfKey || slotKey == "self.scav") return;
+            signatureOpenFrame = Time.frameCount;
+            pendingSignatureOpen = () => EnterSignatureStudio(slotKey, choice);
+        }
+
+        private void EnterSignatureStudio(string slotKey, WardrobeChoice choice)
+        {
             ClearCommanderSession();
             commanderQuery=""; browseFilter=0; commanderPickBase=false;
             var book = plugin.Signatures;
@@ -79,6 +88,10 @@ namespace Gfl2.Destroyer
 
         private void ReleaseSignatureViews()
         {
+            pendingSignatureOpen = null;
+            pendingSignatureReset = null;
+            pendingSignatureInspection = null;
+            signaturePreviewReady = false;
             studioWires.Clear();
             signatureViewer?.Dispose();
             signatureViewer = null;
@@ -86,34 +99,80 @@ namespace Gfl2.Destroyer
 
         private void TickSignatureViews()
         {
-            if (screenState == RefitScreen.L2_Signature)
+            if (pendingSignatureOpen == null || Time.frameCount == signatureOpenFrame) return;
+            var open = pendingSignatureOpen;
+            pendingSignatureOpen = null;
+            if (screenState != RefitScreen.L1_Friendly) return;
+            try { open(); }
+            catch (Exception e)
             {
-                try { signatureViewer?.Tick(); TickStudioWires(); }
-                catch (Exception e)
-                {
-                    signatureViewer?.Dispose();
-                    signatureViewer = null;
-                    signaturePreviewReady = false;
-                    if(signatureHint)signatureHint.text = ExiliumLanguage.Display("模型预览不可用");
-                    DrawSignatureControls();
-                    Rendering.Plugin.Log?.LogWarning("Signature viewer: " + e);
-                }
+                Rendering.Plugin.Log?.LogWarning("Signature studio: " + e);
+                if (screenState == RefitScreen.L2_Signature) ReturnToFriendlyL1();
+                EnqueueSystemToast("专武外观", "外观加载失败，请重新选择", "", "muted");
             }
         }
 
         private void RefreshSignaturePreview(bool reset)
         {
-            var book = plugin.Signatures;
-            var skin = book.Skin(signatureLook.skin);
-            if(signatureTitle)signatureTitle.text=CommanderTitle(book.Skin(IsCommanderSignature?CommanderEntry.baseSkin:signatureDoll.skinId)??skin);
-            bool ready = false;
-            try { ready = signatureViewer?.Show(book, signatureLook, reset) == true; }
-            catch (Exception e) { Rendering.Plugin.Log?.LogWarning("Signature model " + skin.model + ": " + e); }
-            signaturePreviewReady = ready;
-            if (IsCommanderSignature) MarkCommanderPreview(ready);
-            else if (ready) plugin.PreviewSignature(signatureDoll.id, signatureLook.Copy());
-            if(signatureHint)signatureHint.text=ExiliumLanguage.Display(ready?"拖动旋转   /   滚轮缩放":"外观未能加载，请重新选择");
-            RefreshTopGantryState();
+            // Keep only the latest look. Changing the weapon also resets the camera
+            // if another attachment is selected before the next draw.
+            signaturePreviewReady = false;
+            pendingSignatureInspection = null;
+            pendingSignatureReset = reset || pendingSignatureReset == true;
+        }
+
+        private void QueueSignatureMotion(SignatureViewer viewer, bool inspect)
+        {
+            if (viewer == signatureViewer && signaturePreviewReady) pendingSignatureInspection = inspect;
+        }
+
+        // Called by the studio's own SignatureSpin.LateUpdate, outside button callbacks.
+        private void LateTickSignatureViews()
+        {
+            var viewer = signatureViewer;
+            if (screenState != RefitScreen.L2_Signature || viewer == null) return;
+            bool changed = pendingSignatureReset.HasValue;
+            try
+            {
+                if (changed)
+                {
+                    bool reset = pendingSignatureReset.Value;
+                    pendingSignatureReset = null;
+                    bool ready = viewer.RenderLook(plugin.Signatures, signatureLook, reset);
+                    if (signatureViewer != viewer || pendingSignatureReset.HasValue) return;
+                    signaturePreviewReady = ready;
+                }
+                else viewer.Tick();
+            }
+            catch (Exception e)
+            {
+                Rendering.Plugin.Log?.LogWarning("Signature viewer: " + e);
+                if (signatureViewer != viewer || pendingSignatureReset.HasValue) return;
+                signaturePreviewReady = false;
+                changed = true;
+            }
+            if (changed)
+            {
+                if (!signaturePreviewReady) viewer.Clear();
+                if (IsCommanderSignature) MarkCommanderPreview(signaturePreviewReady);
+                else if (signaturePreviewReady) plugin.PreviewSignature(signatureDoll.id, signatureLook.Copy());
+                else plugin.PreviewSignature(null, null);
+                DrawSignatureControls();
+                RefreshTopGantryState();
+            }
+            else if (signatureViewer == viewer)
+            {
+                TickStudioWires();
+                if (!pendingSignatureInspection.HasValue) return;
+                bool inspect = pendingSignatureInspection.Value;
+                pendingSignatureInspection = null;
+                try
+                {
+                    if (!plugin.PlaySignatureMotion(signatureDoll.id, inspect) && inspect)
+                        EnqueueSystemToast("人形检视", "该人形暂无可用的检视动作", "", "muted");
+                }
+                catch (Exception e) { Rendering.Plugin.Log?.LogWarning("Signature motion: " + e); }
+            }
         }
 
         private SignatureBook.Finish[] SignatureOptions()
@@ -184,7 +243,6 @@ namespace Gfl2.Destroyer
             }
             PlayUiSfx(ElmoSfx.PickerTick, .65f);
             RefreshSignaturePreview(slot == 0);
-            DrawSignatureControls();
         }
 
         private int SelectedSignatureFinish => signatureLook.At(signatureSlot?.slot ?? 0);

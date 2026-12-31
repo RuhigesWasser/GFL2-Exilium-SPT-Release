@@ -53,6 +53,8 @@ namespace Gfl2.Destroyer
         public Vector3 TacticalWaypoint;
         public Queue<Vector3> SweepRoute;
         public float SweepNodeUntil;
+        internal float SweepLastWalkAt;
+        internal string SweepPauseReason;
         internal Vector3 SweepOrigin;
         internal float SweepRadius;
         public float SweepPauseUntil;
@@ -108,6 +110,7 @@ namespace Gfl2.Destroyer
         public float UrgentRegroupUntil;
         public float CommandIssuedTime = -99f;
         public bool LeashRecallActive;
+        internal FollowCombatStep CombatStep;
         internal int FollowContactFrame = -1;
         internal bool FollowContact;
         public bool AssaultPerimeterRecallActive;
@@ -884,6 +887,7 @@ namespace Gfl2.Destroyer
 
         public static void ClearRaidState()
         {
+            DemoFieldCare.ResetRaid();
             Gfl2.ExiliumProgression.Client.ExiliumCombatEngine.ResetRaid();
             CommanderLastStandUsed = false;
             CommanderLastHitTime = -99f;
@@ -1760,6 +1764,12 @@ namespace Gfl2.Destroyer
                 }
             }
 
+            internal static bool HasComponent(BotOwner bot)
+            {
+                EnsureInitialized();
+                return TryGetBotComponent(bot) != null;
+            }
+
             public static bool ReleaseSainControl(BotOwner bot, bool onlyIfActive, bool resetDecisions, bool clearEnemy, bool dropAds)
             {
                 EnsureInitialized();
@@ -1948,8 +1958,12 @@ namespace Gfl2.Destroyer
         public static void OnOrderIssued(EchelonMemberState member, bool clearDistantEnemy, bool clearAllEnemies)
         {
             if (member == null || !member.IsAlive) return;
+            EndCombatStep(member);
+            member.CombatStep = default;
             float now = Time.time;
             bool leftSweep = member.Order != EchelonOrder.AreaSweep && member.SweepRoute != null;
+            if (leftSweep && member.SweepRoute.Count > 0)
+                Rendering.Plugin.Log?.LogInfo($"[Echelon/Sweep] t={now:F1} seat={member.Seat} cancelled by={member.Order} left={member.SweepRoute.Count}");
             if (member.Order != EchelonOrder.AreaSweep) member.SweepRoute = null;
             member.SweepObserverActive = false;
             ClearTacticalAndCombatOrders(member);
@@ -2126,6 +2140,9 @@ namespace Gfl2.Destroyer
             if (member == null || !member.IsAlive || member.IsDowned || member.Commander == null || member.BotOwner == null)
                 return false;
 
+            if (member.CombatStep.Active && !ContinueCombatStep(member, Time.time))
+                EndCombatStep(member);
+
             if (member.IsBagOpenByCommander || member.MedicRequestedUntil > Time.time)
                 return true;
 
@@ -2287,6 +2304,9 @@ namespace Gfl2.Destroyer
             // Yield to Priority-112 Melee Tactics for close-protection intercepts within leash.
             if (ShouldRunMeleeTacticsHook != null && ShouldRunMeleeTacticsHook(member))
                 return false;
+
+            if (!cmdMovingFast && (member.CombatStep.Active || PlanCombatStep(member, now)))
+                return true;
 
             // Vanguard Weapons-Free follow yields to SAIN on local contact within follow leash.
             if (HasVanguardFollowContact(member)) return false;
@@ -3553,7 +3573,7 @@ namespace Gfl2.Destroyer
             }
 
             // Keep AreaSweep Dolls on their own sweep/hold behavior even when EchelonHoldFireLayer (155)
-            // preempts EchelonSweepLayer (39) under HoldFire/ReturnFire, instead of pulling them into Follow.
+            // preempts EchelonSweepLayer under HoldFire/ReturnFire, instead of pulling them into Follow.
             if (member.Order == EchelonOrder.AreaSweep && !isUrgentOverride)
             {
                 if (CanWalkSweep(member))
@@ -3568,6 +3588,22 @@ namespace Gfl2.Destroyer
                     SyncStealthOrIdlePose(bot, member, defaultPose: 0.85f);
                 }
                 return;
+            }
+
+            if (member.CombatStep.Active)
+            {
+                if (!isUrgentOverride && ContinueCombatStep(member, now))
+                {
+                    ResetUnstuckTracker(member);
+                    if (!member.CombatStep.Issued)
+                    {
+                        IssueReliableBotMove(bot, member.CombatStep.Goal, true);
+                        member.CombatStep.Issued = true;
+                    }
+                    TickEchelonCombatEngagement(member, isMoving: true);
+                    return;
+                }
+                EndCombatStep(member);
             }
 
             bool mirrorCommander = ShouldMirrorCommander(member);

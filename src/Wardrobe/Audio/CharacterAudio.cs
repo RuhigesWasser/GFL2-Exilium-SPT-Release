@@ -243,6 +243,9 @@ internal sealed partial class CharacterAudio : IDisposable
 	private static int commanderAddressFilterMode;
 
 	[ThreadStatic]
+	private static SquadVoiceFilter squadVoiceFilter;
+
+	[ThreadStatic]
 	private static bool lastMapVoicePlayed;
 
 	[ThreadStatic]
@@ -662,6 +665,9 @@ internal sealed partial class CharacterAudio : IDisposable
 	}
 
 	internal bool PlayCustomTrigger(Player player, string triggerKey, bool urgent = false)
+		=> PlayTriggerCore(player, triggerKey, urgent, automatic: false);
+
+	private bool PlayTriggerCore(Player player, string triggerKey, bool urgent, bool automatic)
 	{
 		if (player == null || player.Speaker == null || string.IsNullOrEmpty(triggerKey))
 		{
@@ -735,7 +741,7 @@ internal sealed partial class CharacterAudio : IDisposable
 				}
 			}
 			customTriggerKeyOverride = triggerKey;
-			activeCallSource = "Mod.VoiceEvent";
+			activeCallSource = automatic ? "Mod.VoiceEvent.Auto" : "Mod.VoiceEvent";
 			lastMapVoicePlayed = false;
 			speaker.PlayDirect(ePhraseTrigger, 0);
 			if (lastMapVoicePlayed)
@@ -1763,6 +1769,7 @@ internal sealed partial class CharacterAudio : IDisposable
 			{
 				continue;
 			}
+			if (squadVoiceFilter.Reject(text2)) continue;
 			float num5 = GetGlobalClipLastStart(text2);
 			if (unscaledTime - num5 >= 11f)
 			{
@@ -5242,7 +5249,7 @@ internal sealed partial class CharacterAudio : IDisposable
 			LogTelemetry(player.Speaker, player, choice, disp, "Mod.VoiceEvent", gateKey, clipKey, "SKIPPED_PROB", "", 0f, "", "p=" + probability.ToString("F2"));
 			return false;
 		}
-		if (!PlayCustomTrigger(player, clipKey, urgent))
+		if (!PlayTriggerCore(player, clipKey, urgent, automatic: true))
 		{
 			LogTelemetry(player.Speaker, player, choice, disp, "Mod.VoiceEvent", gateKey, clipKey, "SKIPPED_PLAY_FAILED");
 			return false;
@@ -6324,6 +6331,10 @@ internal sealed partial class CharacterAudio : IDisposable
 				}
 			}
 			commanderAddressFilterMode = num3;
+			var previousFilter = squadVoiceFilter;
+			squadVoiceFilter = !disp.IsEnemyPack && string.IsNullOrEmpty(exactRelativeClipOverride) &&
+				SquadVoiceFilter.Applies(isLocal, manualLocalDemandInProgress, ExplicitEscortScriptedSay, flag, text, text2)
+				? new SquadVoiceFilter(characterAudio.owner) : default;
 			AudioClip audioClip2;
 			string selectedRelative;
 			try
@@ -6334,6 +6345,7 @@ internal sealed partial class CharacterAudio : IDisposable
 			{
 				disallowActiveGlobalClip = flag4;
 				commanderAddressFilterMode = num2;
+				squadVoiceFilter = previousFilter;
 			}
 			if (audioClip2 == null)
 			{

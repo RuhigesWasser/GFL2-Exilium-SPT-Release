@@ -27,8 +27,10 @@ namespace Gfl2.Destroyer
             if (mask != 0 && mode == EchelonSweepMode.AroundPlayer && EchelonRuntime.TrySampleSweepSeed(center, out var sweepSeed))
                 center = sweepSeed;
             var route = mask == 0 ? new List<Vector3>() : EchelonRuntime.BuildSweepRoute(center, sweepRadius, mode);
+            Rendering.Plugin.Log?.LogInfo($"[Echelon/Sweep] t={Time.time:F1} request mode={mode} target={target} voice={fromVoicePhrase} eligible={mask:X} nodes={route.Count} radius={sweepRadius:F0}");
             if (mask != 0 && route.Count == 0)
             {
+                Rendering.Plugin.Log?.LogInfo("[Echelon/Sweep] rejected reason=no-connected-nodes");
                 NotificationManagerClass_Notify((ExiliumLanguage.Active ? "No reachable sweep points on this floor. Check doors or choose another spot." : "清理区域内没有同层连通的巡查点，请检查门和落点"));
                 return;
             }
@@ -40,6 +42,7 @@ namespace Gfl2.Destroyer
             }
             if (walkers.Count == 0)
             {
+                Rendering.Plugin.Log?.LogInfo("[Echelon/Sweep] rejected reason=no-eligible-seats");
                 NotificationManagerClass_Notify((ExiliumLanguage.Active ? "No units available to sweep." : "当前没有可执行区域清理的队员"));
                 return;
             }
@@ -102,11 +105,14 @@ namespace Gfl2.Destroyer
                 m.SweepOrigin = center;
                 m.SweepRadius = sweepRadius;
                 m.SweepNodeUntil = 0f;
+                m.SweepLastWalkAt = Time.time;
+                m.SweepPauseReason = null;
                 m.SweepPauseUntil = 0f;
                 m.SweepSkippedNodes = 0;
                 m.UrgentRegroupUntil = 0f;
                 m.HoldFire = m.ReturnFire = false;
                 EchelonRuntime.OnOrderIssued(m, false, false);
+                Rendering.Plugin.Log?.LogInfo($"[Echelon/Sweep] t={Time.time:F1} seat={m.Seat} assigned nodes={m.SweepRoute.Count} observers={observerMask:X}");
                 appliedMask |= (1 << (m.Seat - 1));
             }
             for (int i = 0; i < observerList.Count; i++)
@@ -245,15 +251,60 @@ namespace Gfl2.Destroyer
             return route;
         }
 
-        public static bool CanWalkSweep(EchelonMemberState m) => m.IsAlive && !m.IsDowned &&
-            m.Order == EchelonOrder.AreaSweep && !m.HasUrgentRescueTask && !m.IsBagOpenByCommander &&
-            m.BotOwner?.Memory != null && !m.BotOwner.Memory.IsUnderFire && !m.BotOwner.Memory.HaveEnemy &&
-            !HasCloseCqbContact(m, 20f, 8f, out _);
+        internal static void PauseSweep(EchelonMemberState m, string reason)
+        {
+            if (m.SweepPauseReason != null) return;
+            m.SweepPauseReason = reason;
+            Rendering.Plugin.Log?.LogInfo($"[Echelon/Sweep] t={Time.time:F1} seat={m.Seat} paused reason={reason} left={m.SweepRoute?.Count}");
+        }
+
+        private static string SweepBlockReason(EchelonMemberState m)
+        {
+            if (m.IsDowned || m.HasUrgentRescueTask) return "rescue";
+            if (m.IsBagOpenByCommander) return "bag";
+            // Focus fire may yield to native combat while seeking a firing angle.
+            if (m.CombatOrder != EchelonCombatOrderType.None && HasActiveCombatOrder(m)) return "combat-order";
+            var bot = m.BotOwner;
+            var memory = bot?.Memory;
+            if (memory == null || bot.Mover == null) return "not-ready";
+            if (memory.IsUnderFire || bot.ShootData?.Shooting == true) return "combat";
+            if (bot.Medecine?.Using == true || IsMemberBusyWithGrenade(m)) return "busy";
+
+            // HaveEnemy only checks GoalEnemy != null. TimeLastSeen is shared by the group,
+            // so a sniper seeing a distant target must not keep every walker on hold.
+            var enemy = memory.GoalEnemy;
+            if (enemy?.Person?.HealthController?.IsAlive == true && !IsForbiddenNeutralTarget(enemy.Person))
+            {
+                if (enemy.IsVisible) return "visible";
+                if (enemy.HaveSeenPersonal && Time.time - enemy.PersonalLastSeenTime <= 3f) return "recent";
+            }
+            return HasCloseCqbContact(m, 20f, 8f, out _) ? "close-contact" : null;
+        }
+
+        public static bool CanWalkSweep(EchelonMemberState m)
+        {
+            if (m.Order != EchelonOrder.AreaSweep || !m.IsAlive) return false;
+            string reason = SweepBlockReason(m);
+            if (reason == null) return true;
+            PauseSweep(m, reason);
+            return false;
+        }
 
         public static void TickSweep(EchelonMemberState m)
         {
             if (!CanWalkSweep(m)) return;
             float now = Time.time;
+            // Only charge the node deadline while the patrol actually owns movement.
+            float gap = now - m.SweepLastWalkAt;
+            if (m.SweepPauseReason != null || gap > 1f)
+            {
+                if (m.SweepNodeUntil > 0f) m.SweepNodeUntil += gap;
+                ResetUnstuckTracker(m);
+                m.NextMoveCommandTime = 0f;
+                Rendering.Plugin.Log?.LogInfo($"[Echelon/Sweep] t={now:F1} seat={m.Seat} resumed after={gap:F1}s left={m.SweepRoute?.Count}");
+                m.SweepPauseReason = null;
+            }
+            m.SweepLastWalkAt = now;
             if (now < m.SweepPauseUntil) return;
             var route = m.SweepRoute;
             // The move request is throttled. Steering must follow the active
@@ -264,6 +315,7 @@ namespace Gfl2.Destroyer
             if (now < m.NextMoveCommandTime) return;
             if (route == null || route.Count == 0)
             {
+                Rendering.Plugin.Log?.LogInfo($"[Echelon/Sweep] t={now:F1} seat={m.Seat} complete skipped={m.SweepSkippedNodes}");
                 m.Order = EchelonOrder.Follow;
                 OnOrderIssued(m, true, false);
                 ReleaseSweepObserversIfFinished();
@@ -273,11 +325,13 @@ namespace Gfl2.Destroyer
             }
             Vector3 node = route.Peek();
             bool reached = (m.Player.Position - node).sqrMagnitude <= 4f;
-            if (reached || (m.SweepNodeUntil > 0f && now >= m.SweepNodeUntil) ||
-                !ConnectedSweepPoint(m.SweepOrigin, node, m.SweepRadius))
+            bool timedOut = m.SweepNodeUntil > 0f && now >= m.SweepNodeUntil;
+            if (reached || timedOut || !ConnectedSweepPoint(m.SweepOrigin, node, m.SweepRadius))
             {
                 if (!reached) m.SweepSkippedNodes++;
                 route.Dequeue();
+                string outcome = reached ? "reached" : timedOut ? "timeout" : "disconnected";
+                Rendering.Plugin.Log?.LogInfo($"[Echelon/Sweep] t={now:F1} seat={m.Seat} node={outcome} left={route.Count}");
                 m.SweepNodeUntil = 0f;
                 m.SweepPauseUntil = now + 0.6f;
                 EnsureEchelonMovementAuthority(m.BotOwner);
@@ -296,7 +350,10 @@ namespace Gfl2.Destroyer
                 return;
             }
             if (m.SweepNodeUntil <= 0f)
+            {
                 m.SweepNodeUntil = now + Mathf.Max(15f, Vector3.Distance(m.Player.Position, node) / 3f + 6f);
+                Rendering.Plugin.Log?.LogInfo($"[Echelon/Sweep] t={now:F1} seat={m.Seat} moving node={node} left={route.Count} staleGoal={m.BotOwner.Memory.HaveEnemy}");
+            }
             UpdateActiveMoveStuckTracker(m, now);
             if (TryAutoUnstuckIfNeeded(m, node, now)) return;
             if (now < m.NextMoveCommandTime) return;

@@ -86,6 +86,19 @@ internal sealed class WardrobeUI : IDisposable
 		}
 	}
 
+	[HarmonyPatch(typeof(InventoryScreen), "TranslateCommand", new Type[] { typeof(EFT.InputSystem.ECommand) })]
+	private static class DollSearchInput
+	{
+		[HarmonyPrefix]
+		private static bool Prefix(InventoryScreen __instance, ref EFT.InputSystem.InputNode.ETranslateResult __result)
+		{
+			if (current == null || !ReferenceEquals(__instance, current.screen) || !current.IsOpen ||
+				!current.page.IsDollSearchTyping) return true;
+			__result = EFT.InputSystem.InputNode.ETranslateResult.BlockAll;
+			return false;
+		}
+	}
+
 	[HarmonyPatch(typeof(TabGroup), "SelectionChangedHandler")]
 	private static class TabGroupSelectionGuard
 	{
@@ -664,6 +677,7 @@ internal sealed class WardrobeUI : IDisposable
 		current = this;
 		harmony.CreateClassProcessor(typeof(CharacterScreenOpening)).Patch();
 		harmony.CreateClassProcessor(typeof(CharacterScreenClosing)).Patch();
+		harmony.CreateClassProcessor(typeof(DollSearchInput)).Patch();
 		harmony.CreateClassProcessor(typeof(TabGroupSelectionGuard)).Patch();
 		harmony.CreateClassProcessor(typeof(TabGroupShowGuard)).Patch();
 		harmony.CreateClassProcessor(typeof(TabGroupSelectTabGuard)).Patch();

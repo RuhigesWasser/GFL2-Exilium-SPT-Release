@@ -676,7 +676,9 @@ namespace Gfl2.Destroyer
             switch (m.Order)
             {
                 case EchelonOrder.AreaSweep:
-                    statusText = ExiliumLanguage.Choice("区域巡查", "Patrol") + roe;
+                    statusText = (m.SweepPauseReason != null
+                        ? ExiliumLanguage.Choice("巡查暂停", "Patrol paused")
+                        : ExiliumLanguage.Choice("区域巡查", "Patrol")) + roe;
                     statusHex = "#F59E0B";
                     accent = new Color(0.96f, 0.62f, 0.04f, 0.96f);
                     return;

@@ -62,6 +62,8 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 	private string cachedLocationId = "";
 
 	private string cachedAllAssignedSig = "";
+	private int cachedRequestedTier;
+	private int cachedConfirmedTier;
 
 	private float cachedAtUnscaledTime = -999f;
 
@@ -236,7 +238,7 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 		}
 		lock (cacheLock)
 		{
-			if (cachedPreparedEntries.Count == 0)
+			if (cachedPreparedEntries.Count == 0 || cachedRequestedTier != activeSlots[0].requestedTier)
 			{
 				return null;
 			}
@@ -262,6 +264,7 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 			return new EchelonPrepareResponse
 			{
 				protocol = 1,
+				demoTier = cachedConfirmedTier,
 				members = list.ToArray()
 			};
 		}
@@ -399,7 +402,7 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 		}
 		return string.Join("|", from s in slots
 			orderby s.seat
-			select $"{s.seat}:{s.dollId}:{s.loadoutMode}:{s.armoryTpl}:{s.buildId}:{((s.snapshotJson != null) ? s.snapshotJson.Length : 0)}");
+			select $"{s.requestedTier}:{s.seat}:{s.dollId}:{s.loadoutMode}:{s.armoryTpl}:{s.buildId}:{((s.snapshotJson != null) ? s.snapshotJson.Length : 0)}");
 	}
 
 	private void BeginLobbyPreparation(MatchMakerAcceptScreen screen, IEftSession session, RaidSettings raidSettings)
@@ -452,6 +455,7 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 				string json = JsonConvert.SerializeObject(new EchelonPreparePayload
 				{
 					protocol = 1,
+					demoTier = list[0].requestedTier,
 					location = locId,
 					slots = list.ToArray()
 				});
@@ -465,7 +469,8 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 				{
 					try
 					{
-						BuildCachedEntriesOnMainThread(screen, locId, sig, respJson);
+						if (!token.IsCancellationRequested)
+							BuildCachedEntriesOnMainThread(screen, locId, sig, respJson, list[0].requestedTier);
 						tcs.TrySetResult(result: true);
 					}
 					catch (Exception exception)
@@ -496,7 +501,7 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 		}
 	}
 
-	private void BuildCachedEntriesOnMainThread(MatchMakerAcceptScreen screen, string locId, string sig, string respJson)
+	private void BuildCachedEntriesOnMainThread(MatchMakerAcceptScreen screen, string locId, string sig, string respJson, int requestedTier)
 	{
 		EchelonPrepareResponse echelonPrepareResponse = (string.IsNullOrEmpty(respJson) ? null : JsonConvert.DeserializeObject<EchelonPrepareResponse>(respJson));
 		MatchmakerPlayersController matchmakerPlayersController = (((UnityEngine.Object)(object)screen != null) ? (ScreenMatchmakerField?.GetValue(screen) as MatchmakerPlayersController) : null);
@@ -617,6 +622,8 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 		{
 			cachedLocationId = locId;
 			cachedAllAssignedSig = sig;
+			cachedRequestedTier = requestedTier;
+			cachedConfirmedTier = echelonPrepareResponse?.demoTier ?? 3;
 			cachedAtUnscaledTime = Time.unscaledTime;
 			cachedPreparedEntries.Clear();
 			cachedPreparedEntries.AddRange(list);

@@ -1968,6 +1968,7 @@ internal sealed class NativeLayer : IDisposable
 			value.Post.SceneReferred = (flag ? flag35 : (texture4 != null && ((subjectEnvironment5 != null) ? battleColor.UsesTone : memory.Value.displayOwnsTone)));
 			Vector2 highlightRange = ((!value.Post.SceneReferred) ? Vector2.zero : ((subjectEnvironment5 != null) ? battleColor.HighlightRange(unscaledTimeAsDouble) : ((memory.Value != null) ? memory.Value.highlightRange : Vector2.zero)));
 			value.Post.HostBloom = flag;
+			value.Post.ExposureOffsetEv = BattleLighting.ExposureFor(flag && !DiagUseOriginalShader, raidVision);
 			value.Post.Finish(value.Color, cam, worldPost, renderTexture2, renderTexture2, value.Aux, triangle, subjectEnvironment8, flag ? raidScissorRects : null);
 			if (flag)
 			{

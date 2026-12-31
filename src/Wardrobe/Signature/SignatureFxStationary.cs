@@ -151,6 +151,7 @@ namespace Gfl2.Destroyer
             Apply(0);
         }
         private void OnEnable() { started = Time.unscaledTime; }
+        internal void ResetGradient() { if (material) Apply(0); }
         private void Apply(float f)
         {
             var c = initial*gradient.Evaluate(f);
