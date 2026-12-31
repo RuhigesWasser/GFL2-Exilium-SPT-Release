@@ -11,20 +11,28 @@ using LogSource = Gfl2.Destroyer.Rendering.Plugin;
 
 namespace Gfl2.ExiliumProgression.Client
 {
-    // R6 ExiliumCombatEngine and RoleCombatRules, fixed to the Demo's tier 3
-    // frame. Role skills, neural keys and commander bonuses are separate axes.
+    // Keep the 4.1.6 damage hooks and use the rank confirmed by the equipment server.
     internal static class DemoFrameArmor
     {
-        private const int Tier = 3;
-        private static readonly float[] OuterCapacity = { 35f, 63f, 140f };
-        private static readonly float[] LinerCapacity = { 18f, 32f, 70f };
+        private static int Tier => DemoFrame.Tier;
         private static readonly Dictionary<EchelonMemberState, Frame> Frames = new Dictionary<EchelonMemberState, Frame>();
         private static bool enabled;
 
         internal sealed class Frame
         {
-            internal readonly float[] Outer = (float[])OuterCapacity.Clone();
-            internal readonly float[] Liner = (float[])LinerCapacity.Clone();
+            internal readonly int Rank = Tier;
+            internal readonly int OuterBonus;
+            internal readonly float[] OuterCapacity, LinerCapacity, Outer, Liner;
+            internal Frame(bool defender = false)
+            {
+                OuterBonus = defender && Rank == 5 ? 1 : 0;
+                // Use integer scaling before rounding the liner. A Lv.5 defender has exactly 27 head liner.
+                int head = (Rank + 4) * (OuterBonus == 1 ? 6 : 5);
+                OuterCapacity = new[] { (float)head, 9f * head / 5f, 4f * head };
+                LinerCapacity = Array.ConvertAll(OuterCapacity, n => (float)Math.Ceiling(n * .5f));
+                Outer = (float[])OuterCapacity.Clone();
+                Liner = (float[])LinerCapacity.Clone();
+            }
             internal float LastHit;
             internal float LastCheck;
         }
@@ -52,7 +60,7 @@ namespace Gfl2.ExiliumProgression.Client
                 if (fikaBot != null)
                     Patch(fikaBot, nameof(Player.ApplyExplosionDamageToArmor), nameof(ExplosionArmorPrefix));
                 enabled = true;
-                LogSource.Log?.LogInfo($"[Escort armor] Tier 3 escort armor enabled, FikaBot={fikaBot != null}");
+                LogSource.Log?.LogInfo($"[Escort armor] Escort armor enabled, FikaBot={fikaBot != null}");
             }
             catch (Exception e)
             {
@@ -62,6 +70,8 @@ namespace Gfl2.ExiliumProgression.Client
         }
 
         internal static void ResetRaid() => Frames.Clear();
+        internal static float LastHit(EchelonMemberState m) =>
+            Frames.TryGetValue(m, out var frame) ? frame.LastHit : float.NegativeInfinity;
 
         private static bool TryGetEscort(Player player, out EchelonMemberState member)
         {
@@ -101,7 +111,7 @@ namespace Gfl2.ExiliumProgression.Client
             float now = Time.time;
             if (now < member.InvulnerableUntil) return;
             if (!Frames.TryGetValue(member, out var frame))
-                Frames.Add(member, frame = new Frame());
+                Frames.Add(member, frame = new Frame(EchelonRuntime.RoleOf(member) == EchelonRole.Defender));
             damageInfo.Damage = Mitigate(frame, bodyPartType, colliderType, damageInfo.Damage, damageInfo.PenetrationPower, now);
         }
 
@@ -138,18 +148,19 @@ namespace Gfl2.ExiliumProgression.Client
         {
             if (suppressed) frame.LastHit = now;
             if (now - frame.LastCheck < 1f) return;
-            float start = Math.Max(frame.LastCheck, Math.Max(frame.LastHit, lastCombat) + 16f);
+            float start = Math.Max(frame.LastCheck, Math.Max(frame.LastHit, lastCombat) + (frame.Rank == 5 ? 14f : 16f));
             frame.LastCheck = now;
             if (now <= start) return;
-            float fraction = (now - start) * .036f;
+            float fraction = (now - start) * (frame.Rank == 5 ? .045f : .036f);
             for (int zone = 0; zone < 3; zone++)
             {
-                frame.Outer[zone] = Math.Min(OuterCapacity[zone], frame.Outer[zone] + fraction * OuterCapacity[zone]);
-                frame.Liner[zone] = Math.Min(LinerCapacity[zone], frame.Liner[zone] + fraction * LinerCapacity[zone]);
+                frame.Outer[zone] = Math.Min(frame.OuterCapacity[zone], frame.Outer[zone] + fraction * frame.OuterCapacity[zone]);
+                frame.Liner[zone] = Math.Min(frame.LinerCapacity[zone], frame.Liner[zone] + fraction * frame.LinerCapacity[zone]);
             }
         }
 
-        internal static int FrameClass(int zone, bool face) => zone != 0 ? 4 : face ? 2 : Tier;
+        internal static int FrameClass(int rank, int zone, bool face) =>
+            zone != 0 ? (rank == 5 ? 5 : 4) : face ? (rank == 5 ? 3 : 2) : rank;
 
         internal static float Mitigate(Frame frame, EBodyPart part, EBodyPartColliderType collider,
             float incomingDmg, float penPower, float now)
@@ -157,23 +168,23 @@ namespace Gfl2.ExiliumProgression.Client
             int zone = collider == EBodyPartColliderType.NeckFront || collider == EBodyPartColliderType.NeckBack ? 1 :
                 part == EBodyPart.Head ? 0 : part == EBodyPart.Chest || part == EBodyPart.Stomach ? 1 : 2;
             bool face = collider == EBodyPartColliderType.Eyes || collider == EBodyPartColliderType.Jaw;
-            int armorClass = FrameClass(zone, face);
+            int armorClass = FrameClass(frame.Rank, zone, face);
             frame.LastHit = frame.LastCheck = now;
-            float mult = ResolveLayer(ref frame.Outer[zone], OuterCapacity[zone], armorClass, penPower,
+            float mult = ResolveLayer(ref frame.Outer[zone], frame.OuterCapacity[zone], armorClass + frame.OuterBonus, penPower, frame.Rank,
                 zone == 0 && !face, out bool penetrated);
             if (penetrated)
-                mult *= ResolveLayer(ref frame.Liner[zone], LinerCapacity[zone], armorClass - 1, penPower, false, out _);
+                mult *= ResolveLayer(ref frame.Liner[zone], frame.LinerCapacity[zone], armorClass - 1, penPower, frame.Rank, false, out _);
             return Math.Min(incomingDmg, Math.Max(1f, incomingDmg * mult));
         }
 
         private static float ResolveLayer(ref float durability, float maximum, int armorClass, float penPower,
-            bool helmet, out bool penetrated)
+            int rank, bool helmet, out bool penetrated)
         {
             penetrated = true;
             if (durability <= 0f) return 1f;
-            const float wear = .52f;
+            float wear = rank == 5 ? .44f : .52f;
             float ratio = durability / maximum;
-            if (helmet && ratio > .20f && penPower < armorClass * 10f + 12f && Roll() < .14f)
+            if (helmet && ratio > .20f && penPower < armorClass * 10f + 12f && Roll() < (rank == 5 ? .22f : .14f))
             {
                 penetrated = false;
                 durability = Math.Max(0f, durability - 1.5f * wear);
@@ -187,7 +198,7 @@ namespace Gfl2.ExiliumProgression.Client
             {
                 penetrated = false;
                 durability = Math.Max(0f, durability - wear * Math.Max(2.5f, penPower * .26f));
-                return .208f;
+                return rank == 5 ? .156f : .208f;
             }
             float fraction = Math.Min(1f, Math.Max(0f, (10f - gap) / 20f));
             durability = Math.Max(0f, durability - wear * Math.Max(3f, penPower * .20f));

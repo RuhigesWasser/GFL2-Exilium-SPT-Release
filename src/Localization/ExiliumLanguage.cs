@@ -42,6 +42,28 @@ public static partial class ExiliumLanguage {
     public static string Display(string value) { return Find(UI,value,value); }
     public static string Choice(string chinese,string english) { return Active ? english : chinese; }
     public static string Term(string key,string original) { return Find(Terms,key,original); }
+    public static string NormalizeDollSearch(string value) {
+        if (String.IsNullOrWhiteSpace(value)) return "";
+        var clean = new System.Text.StringBuilder(value.Length);
+        // Search is independent of the active UI language. Fold accents and separators in names.
+        // uGUI can truncate pasted text between a surrogate pair at the character limit.
+        try { value = value.Normalize(System.Text.NormalizationForm.FormD); }
+        catch (ArgumentException) { }
+        foreach (char c in value)
+            if (Char.IsLetterOrDigit(c)) clean.Append(Char.ToLowerInvariant(c));
+        return clean.ToString();
+    }
+    public static bool MatchesDollSearch(string query,string id,string name) {
+        if (String.IsNullOrEmpty(query)) return true;
+        if (NormalizeDollSearch(name).Contains(query)) return true;
+        if (Terms.TryGetValue("doll/"+id,out var english) && NormalizeDollSearch(english).Contains(query)) return true;
+        if (name!=null && UI.TryGetValue(name,out var label) && label!=english && NormalizeDollSearch(label).Contains(query)) return true;
+        if (String.IsNullOrEmpty(id)) return false;
+        // The middle segment of gfl2.charolic.cn29186 is a useful alias for Krolik.
+        int start = id.StartsWith("gfl2.",StringComparison.OrdinalIgnoreCase) ? 5 : 0;
+        int end = id.IndexOf('.', start);
+        return NormalizeDollSearch(end<0 ? id.Substring(start) : id.Substring(start,end-start)).Contains(query);
+    }
     public static string Finish(int id,string original) {
         string key="weapon_skin/"+id;
         return Find(Terms,Terms.ContainsKey(key)?key:"weapon_part/"+id,original);

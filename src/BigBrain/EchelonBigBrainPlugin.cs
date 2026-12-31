@@ -70,8 +70,8 @@ namespace Gfl2.Destroyer.BigBrainBridge
                 //   165 = EchelonUrgent (bag open, medic request, urgent regroup, tactical waypoint/hold/overwatch/assault transit)
                 //   155 = EchelonHoldFire (strict Hold-Fire stealth ROE above SAIN, unlocking ONLY on <=4.5m point-blank CQB rush!)
                 //   125 = EchelonCombatOrder (crosshair Focus-Fire & sustained Point Suppression)
-                //   40..99 = Native EFT PMC/Raider + SAIN Tactical Combat Brain (full cover, lean, flank, grenade IQ!)
-                //   39  = EchelonSweep (AreaSweep grid patrol)
+                // 40743: stale GoalEnemy alone can activate PMC layers 50/60. CanWalkSweep
+                // yields on live contact. Requests (70), malfunctions (78) and danger (80) still win.
                 //   38  = EchelonPeaceFollow (beats ORBIT=19, LootingBots, and PeacefulRequest=30 100% of the time!)
                 BrainManager.AddCustomLayer(typeof(EchelonDownedLockLayer), TargetBrainNames, 180);
                 BrainManager.AddCustomLayer(typeof(EchelonRescueLayer), TargetBrainNames, 175);
@@ -79,10 +79,10 @@ namespace Gfl2.Destroyer.BigBrainBridge
                 BrainManager.AddCustomLayer(typeof(EchelonUrgentLayer), TargetBrainNames, 165);
                 BrainManager.AddCustomLayer(typeof(EchelonHoldFireLayer), TargetBrainNames, 155);
                 BrainManager.AddCustomLayer(typeof(EchelonCombatOrderLayer), TargetBrainNames, 125);
-                BrainManager.AddCustomLayer(typeof(EchelonSweepLayer), TargetBrainNames, 39);
+                BrainManager.AddCustomLayer(typeof(EchelonSweepLayer), TargetBrainNames, 61);
                 BrainManager.AddCustomLayer(typeof(EchelonPeaceFollowLayer), TargetBrainNames, 38);
                 EchelonRuntime.BigBrainBridgeActive = true;
-                Logger.LogInfo("[GFL2-Echelon] Bound BigBrain layers (Downed=180, Rescue=175, TacticalAction=170, Urgent=165, HoldFire=155, CombatOrder=125, AreaSweep=39, PeaceFollow=38).");
+                Logger.LogInfo("[GFL2-Echelon] Bound BigBrain layers (Downed=180, Rescue=175, TacticalAction=170, Urgent=165, HoldFire=155, CombatOrder=125, AreaSweep=61, PeaceFollow=38).");
             }
             catch (Exception e)
             {

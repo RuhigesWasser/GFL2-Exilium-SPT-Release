@@ -87,7 +87,7 @@ try {
     [IO.Directory]::Delete($work)
 }
 if ($Mode -eq 'Check') {
-    Write-Host 'Compile check complete. The eight reference assemblies cannot run in the game.'
+    Write-Host 'Compile check complete. The nine reference assemblies cannot run in the game.'
 } elseif ($Mode -eq 'Build') {
     Copy-RuntimeFiles -Runtime "$AssetRoot/Runtime" -OutputRoot $Output -Names $runtime
     Write-Host "Build complete. Install BepInEx and SPT_Runtime together from $Output"

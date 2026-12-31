@@ -249,6 +249,10 @@ namespace Gfl2.Destroyer
             animated.Add(material);
         }
         private void OnEnable() { start = Time.unscaledTime; }
+        internal void ResetClock()
+        {
+            foreach (var material in animated) if (material) material.SetFloat(ClockId,0);
+        }
         private void LateUpdate()
         {
             float now = Time.unscaledTime - start;

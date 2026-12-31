@@ -59,6 +59,7 @@ namespace Gfl2.Destroyer
                     CustomDrawer = DrawPerformanceStatus
                 }));
 
+            BindEscortSignatureCache();
             performanceTierConfig = Config.Bind("Performance", "PerformanceTier", PerformanceTier.Auto, new ConfigDescription(
                 "[局间/重进战局生效] 统一性能档位：Auto（按实际 D3D11 显存/内存/分辨率自动选择，绝不按 FPS 降画质）、Low（6GB / 1080p 全低）、Balanced（8-10GB / 1080p-2K 均衡）、High（12GB+ / 2K 高帧，自机 2048 + 护航 1024）、Ultra（16GB+ / 4K 全高，全员 2048）、Custom（完全独立使用下方自定义项）。局内切换会在退出战局后统一应用。",
                 null,

@@ -677,6 +677,66 @@ namespace Gfl2.Destroyer
             return false;
         }
 
+        // Unity replaces the list passed to GetComponentsInChildren. A slot may
+        // also own several Dress trees outside its model, sometimes overlapping.
+        private readonly List<Renderer> dressRendererScratch = new List<Renderer>(16);
+
+        private void AppendDressRenderers<T>(Component dress, GameObject scannedRoot, List<T> output) where T : Renderer
+        {
+            if (scannedRoot != null && dress.transform.IsChildOf(scannedRoot.transform)) return;
+            dress.GetComponentsInChildren(true, dressRendererScratch);
+            for (int i = 0; i < dressRendererScratch.Count; i++)
+            {
+                if (dressRendererScratch[i] is T r && r != null && !output.Contains(r))
+                    output.Add(r);
+            }
+            dressRendererScratch.Clear();
+        }
+
+        private static void ExcludeLootComponents<T>(PlayerBody.SlotView view, List<T> items) where T : Component
+        {
+            if (items.Count == 0) return;
+            var loot = new WearLootRoots(view);
+            for (int i = items.Count - 1; i >= 0; i--)
+                if (items[i] == null || loot.Contains(items[i])) items.RemoveAt(i);
+        }
+
+        private static void FinishWearScan<T>(PlayerBody.SlotView view, Transform bodyRoot, Transform stageRoot,
+            List<T> output, bool enabledOnly) where T : Renderer
+        {
+            ExcludeLootComponents(view, output);
+            if (output.Count != 0 || view._renderers == null) return;
+            // A model can contain only a loose loot prefab, with the actual worn
+            // renderers referenced separately by the slot.
+            var loot = new WearLootRoots(view);
+            foreach (var cached in view._renderers)
+                if (cached is T r && r != null && (!enabledOnly || r.enabled) &&
+                    !loot.Contains(r) && IsSlotNodeActive(r.gameObject, bodyRoot, stageRoot) && !output.Contains(r))
+                    output.Add(r);
+        }
+
+        private GameObject CollectSlotGear(PlayerBody.SlotView v, Transform bodyRoot, Transform stageRoot)
+        {
+            gearInspectRenderers.Clear();
+            GameObject rootGo = v._model != null && IsSlotNodeActive(v._model, bodyRoot, stageRoot) ? v._model :
+                (v.ParentedModel?.Value != null && IsSlotNodeActive(v.ParentedModel.Value, bodyRoot, stageRoot) ? v.ParentedModel.Value : null);
+            GameObject nameSource = rootGo;
+            if (rootGo != null)
+                rootGo.GetComponentsInChildren(true, gearInspectRenderers);
+            if (v.Dresses != null)
+            {
+                for (int i = 0; i < v.Dresses.Length; i++)
+                {
+                    var d = v.Dresses[i];
+                    if (d == null || !IsSlotNodeActive(d.gameObject, bodyRoot, stageRoot)) continue;
+                    if (nameSource == null) nameSource = d.gameObject;
+                    AppendDressRenderers(d, rootGo, gearInspectRenderers);
+                }
+            }
+            FinishWearScan(v, bodyRoot, stageRoot, gearInspectRenderers, enabledOnly: true);
+            return nameSource;
+        }
+
         private bool TryInspectActiveSlotGear(PlayerBody body, EFT.InventoryLogic.EquipmentSlot slot, out float maxMeshSpan, out string combinedNames)
         {
             maxMeshSpan = 0f;
@@ -684,33 +744,9 @@ namespace Gfl2.Destroyer
             if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || !HasWearModel(v)) return false;
             Transform bodyRoot = body.transform;
             Transform stageRoot = ResolveBodyStageRoot(body);
-            gearInspectRenderers.Clear();
-            GameObject rootGo = v._model != null && IsSlotNodeActive(v._model, bodyRoot, stageRoot) ? v._model :
-                (v.ParentedModel?.Value != null && IsSlotNodeActive(v.ParentedModel.Value, bodyRoot, stageRoot) ? v.ParentedModel.Value : null);
-            if (rootGo != null)
-            {
-                combinedNames = rootGo.name ?? string.Empty;
-                rootGo.GetComponentsInChildren(true, gearInspectRenderers);
-            }
-            if (v.Dresses != null)
-            {
-                for (int i = 0; i < v.Dresses.Length; i++)
-                {
-                    var d = v.Dresses[i];
-                    if (d == null || !IsSlotNodeActive(d.gameObject, bodyRoot, stageRoot)) continue;
-                    if (combinedNames.Length == 0) combinedNames = d.name ?? string.Empty;
-                    d.GetComponentsInChildren(true, gearInspectRenderers);
-                }
-            }
-            if (gearInspectRenderers.Count == 0 && v._renderers != null)
-            {
-                for (int i = 0; i < v._renderers.Length; i++)
-                {
-                    var r = v._renderers[i];
-                    if (r != null && r.enabled && IsSlotNodeActive(r.gameObject, bodyRoot, stageRoot)) gearInspectRenderers.Add(r);
-                }
-            }
+            var nameSource = CollectSlotGear(v, bodyRoot, stageRoot);
             if (gearInspectRenderers.Count == 0) return false;
+            if (nameSource != null) combinedNames = nameSource.name ?? string.Empty;
 
             int validRendererCount = 0;
             for (int i = 0; i < gearInspectRenderers.Count; i++)
@@ -820,29 +856,7 @@ namespace Gfl2.Destroyer
             if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || !HasWearModel(v)) return false;
             Transform bodyRoot = body.transform;
             Transform stageRoot = ResolveBodyStageRoot(body);
-            gearInspectRenderers.Clear();
-            GameObject rootGo = v._model != null && IsSlotNodeActive(v._model, bodyRoot, stageRoot) ? v._model :
-                (v.ParentedModel?.Value != null && IsSlotNodeActive(v.ParentedModel.Value, bodyRoot, stageRoot) ? v.ParentedModel.Value : null);
-            if (rootGo != null)
-                rootGo.GetComponentsInChildren(true, gearInspectRenderers);
-            if (v.Dresses != null)
-            {
-                for (int i = 0; i < v.Dresses.Length; i++)
-                {
-                    var d = v.Dresses[i];
-                    if (d != null && IsSlotNodeActive(d.gameObject, bodyRoot, stageRoot))
-                        d.GetComponentsInChildren(true, gearInspectRenderers);
-                }
-            }
-            if (gearInspectRenderers.Count == 0 && v._renderers != null)
-            {
-                for (int i = 0; i < v._renderers.Length; i++)
-                {
-                    var r = v._renderers[i];
-                    if (r != null && r.enabled && IsSlotNodeActive(r.gameObject, bodyRoot, stageRoot))
-                        gearInspectRenderers.Add(r);
-                }
-            }
+            CollectSlotGear(v, bodyRoot, stageRoot);
             for (int i = 0; i < gearInspectRenderers.Count; i++)
             {
                 if (!(gearInspectRenderers[i] is SkinnedMeshRenderer smr) || !smr.enabled) continue;
@@ -869,30 +883,7 @@ namespace Gfl2.Destroyer
             if (body?.SlotViews == null || !body.SlotViews.TryGetByKey(slot, out var v) || !HasWearModel(v)) return 0L;
             Transform bodyRoot = body.transform;
             Transform stageRoot = ResolveBodyStageRoot(body);
-            gearInspectRenderers.Clear();
-
-            GameObject rootGo = v._model != null && IsSlotNodeActive(v._model, bodyRoot, stageRoot) ? v._model :
-                (v.ParentedModel?.Value != null && IsSlotNodeActive(v.ParentedModel.Value, bodyRoot, stageRoot) ? v.ParentedModel.Value : null);
-            if (rootGo != null)
-                rootGo.GetComponentsInChildren(true, gearInspectRenderers);
-            if (v.Dresses != null)
-            {
-                for (int i = 0; i < v.Dresses.Length; i++)
-                {
-                    var d = v.Dresses[i];
-                    if (d != null && IsSlotNodeActive(d.gameObject, bodyRoot, stageRoot))
-                        d.GetComponentsInChildren(true, gearInspectRenderers);
-                }
-            }
-            if (gearInspectRenderers.Count == 0 && v._renderers != null)
-            {
-                for (int i = 0; i < v._renderers.Length; i++)
-                {
-                    var r = v._renderers[i];
-                    if (r != null && r.enabled && IsSlotNodeActive(r.gameObject, bodyRoot, stageRoot))
-                        gearInspectRenderers.Add(r);
-                }
-            }
+            CollectSlotGear(v, bodyRoot, stageRoot);
 
             long hash = 1469598103934665603L;
             int added = 0;
@@ -1301,6 +1292,7 @@ namespace Gfl2.Destroyer
                     fcIsSkinned = true;
                     fcGo.GetComponentsInChildren(true, skinnedSmrScratch);
                 }
+                var scannedRoot = fcIsSkinned ? fcGo : null;
                 if (fcSv.Dresses != null)
                 {
                     for (int i = 0; i < fcSv.Dresses.Length; i++)
@@ -1309,10 +1301,11 @@ namespace Gfl2.Destroyer
                         if (d != null && IsSlotNodeActive(d.gameObject, bodyRoot, stageRoot))
                         {
                             fcIsSkinned = true;
-                            d.GetComponentsInChildren(true, skinnedSmrScratch);
+                            AppendDressRenderers(d, scannedRoot, skinnedSmrScratch);
                         }
                     }
                 }
+                ExcludeLootComponents(fcSv, skinnedSmrScratch);
 
                 if (fcIsSkinned)
                 {
@@ -1341,6 +1334,7 @@ namespace Gfl2.Destroyer
                     Vector3 uprightOff = Quaternion.Inverse(savedRot) * savedPos;
                     rigidMfScratch.Clear();
                     fcGo.GetComponentsInChildren(true, rigidMfScratch);
+                    ExcludeLootComponents(fcSv, rigidMfScratch);
                     for (int i = 0; i < rigidMfScratch.Count; i++)
                     {
                         var mf = rigidMfScratch[i];
@@ -1366,6 +1360,7 @@ namespace Gfl2.Destroyer
                     (hwSv.ParentedModel?.Value != null && IsSlotNodeActive(hwSv.ParentedModel.Value, bodyRoot, stageRoot) ? hwSv.ParentedModel.Value : null);
                 bool hwIsSkinned = hwGo != null && hwGo.GetComponentInChildren<EFT.Visual.SkinDress>(true) != null;
                 if (hwIsSkinned) hwGo.GetComponentsInChildren(true, skinnedSmrScratch);
+                var scannedRoot = hwIsSkinned ? hwGo : null;
                 if (hwSv.Dresses != null)
                 {
                     for (int i = 0; i < hwSv.Dresses.Length; i++)
@@ -1374,10 +1369,11 @@ namespace Gfl2.Destroyer
                         if (d != null && IsSlotNodeActive(d.gameObject, bodyRoot, stageRoot))
                         {
                             hwIsSkinned = true;
-                            d.GetComponentsInChildren(true, skinnedSmrScratch);
+                            AppendDressRenderers(d, scannedRoot, skinnedSmrScratch);
                         }
                     }
                 }
+                ExcludeLootComponents(hwSv, skinnedSmrScratch);
 
                 if (hwIsSkinned)
                 {
@@ -1407,6 +1403,7 @@ namespace Gfl2.Destroyer
                     Vector3 uprightOff = Quaternion.Inverse(savedRot) * savedPos;
                     rigidMfScratch.Clear();
                     hwGo.GetComponentsInChildren(true, rigidMfScratch);
+                    ExcludeLootComponents(hwSv, rigidMfScratch);
                     for (int i = 0; i < rigidMfScratch.Count; i++)
                     {
                         var mf = rigidMfScratch[i];
@@ -1662,12 +1659,14 @@ namespace Gfl2.Destroyer
                 skinnedSmrScratch.Clear();
                 GameObject modelGo = sv._model != null && IsSlotNodeActive(sv._model, bodyRoot, stageRoot) ? sv._model :
                     (sv.ParentedModel?.Value != null && IsSlotNodeActive(sv.ParentedModel.Value, bodyRoot, stageRoot) ? sv.ParentedModel.Value : null);
+                GameObject scannedRoot = null;
                 if (modelGo != null)
                 {
                     if (!isHeadSlot || modelGo.GetComponentInChildren<EFT.Visual.SkinDress>(true) != null ||
                         modelGo.GetComponentInChildren<MeshRenderer>(true) == null)
                     {
                         modelGo.GetComponentsInChildren(true, skinnedSmrScratch);
+                        scannedRoot = modelGo;
                     }
                 }
                 if (sv.Dresses != null)
@@ -1676,20 +1675,12 @@ namespace Gfl2.Destroyer
                     {
                         var d = sv.Dresses[i];
                         if (d != null && IsSlotNodeActive(d.gameObject, bodyRoot, stageRoot))
-                            d.GetComponentsInChildren(true, skinnedSmrScratch);
+                            AppendDressRenderers(d, scannedRoot, skinnedSmrScratch);
                     }
                 }
-                if (skinnedSmrScratch.Count == 0 && sv._renderers != null)
-                {
-                    for (int i = 0; i < sv._renderers.Length; i++)
-                    {
-                        if (sv._renderers[i] is SkinnedMeshRenderer rSmr && IsSlotNodeActive(rSmr.gameObject, bodyRoot, stageRoot))
-                            skinnedSmrScratch.Add(rSmr);
-                    }
-                }
+                FinishWearScan(sv, bodyRoot, stageRoot, skinnedSmrScratch, enabledOnly: false);
                 if (skinnedSmrScratch.Count == 0) continue;
 
-                var lootRoots = new WearLootRoots(sv);
                 var warpMode = isHeadSlot
                     ? CommanderReverseGearMapper.SkinnedGearWarpMode.HeadHoodOrBalaclava
                     : (slot == EFT.InventoryLogic.EquipmentSlot.ArmBand
@@ -1700,7 +1691,6 @@ namespace Gfl2.Destroyer
                 {
                     var smr = skinnedSmrScratch[i];
                     if (smr == null) continue;
-                    if (lootRoots.Contains(smr)) continue;
                     string rName = smr.name ?? string.Empty;
                     if (ContainsAnyKeyword(rName, "shadow", "collider", "cull")) continue;
 

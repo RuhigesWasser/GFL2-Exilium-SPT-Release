@@ -609,7 +609,54 @@ namespace Gfl2.Destroyer
             if (gw?.MainPlayer != null && ReferenceEquals(person, gw.MainPlayer))
                 return EchelonRuntime.IsCommanderDowned || (activeInstance != null && activeInstance.IsKeepMeAlivePlayerDowned(gw.MainPlayer, forceFresh: true));
             string pid = person.ProfileId;
-            return EchelonRuntime.TryGetMember(pid, out var m) && m.IsDowned;
+            return EchelonRuntime.TryGetMember(pid, out var m) && m.IsDowned &&
+                   ReferenceEquals(m.Player, person) && InCurrentSquad(m);
+        }
+
+        // A seat or profile can be reused while an interaction or a rescue assignment is pending.
+        private static bool InCurrentSquad(EchelonMemberState member)
+        {
+            var members = EchelonRuntime.ActiveMembers;
+            for (int i = 0; i < members.Count; i++)
+                if (ReferenceEquals(members[i], member)) return true;
+            return false;
+        }
+
+        // The health hooks also receive hits outside the current PMC raid and on unrelated bots.
+        private static bool TryGetRescueActor(Player player, out EchelonMemberState member)
+        {
+            member = null;
+            if (player == null || !EchelonSettings.Current.MasterEnabled || !EchelonSettings.Current.EnableMutualRescue ||
+                EchelonRuntime.ActiveMembers.Count == 0) return false;
+            if (!player.IsYourPlayer && (!EchelonRuntime.TryGetMember(player.ProfileId, out member) ||
+                !ReferenceEquals(member.Player, player) || !InCurrentSquad(member))) return false;
+            var world = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
+            var commander = world?.MainPlayer;
+            return world != null && !(world is HideoutGameWorld) && commander != null && commander.IsYourPlayer &&
+                   ReferenceEquals(member == null ? player : member.Commander, commander) &&
+                   (commander.Side == EPlayerSide.Usec || commander.Side == EPlayerSide.Bear) &&
+                   !EchelonRaidManager.IsRemoteFikaClient();
+        }
+
+        private bool IsCurrentPatient(Player patient, EchelonMemberState expected)
+        {
+            if (!TryGetRescueActor(patient, out var member) || !ReferenceEquals(member, expected) ||
+                patient.HealthController?.IsAlive != true) return false;
+            if (member != null) return member.IsDowned && !member.AllowGenuineDeath;
+            return !EchelonRuntime.AllowCommanderGenuineDeath &&
+                   (hasExternalKeepMeAlive ? IsKeepMeAlivePlayerDowned(patient) : EchelonRuntime.IsCommanderDowned);
+        }
+
+        private static bool HasStandingRescuer(Player commander, EchelonMemberState patient = null)
+        {
+            var members = EchelonRuntime.ActiveMembers;
+            for (int i = 0; i < members.Count; i++)
+            {
+                var m = members[i];
+                if (m != null && !ReferenceEquals(m, patient) && ReferenceEquals(m.Commander, commander) && CanRescue(m))
+                    return true;
+            }
+            return false;
         }
 
         private bool IsInvulnerableOrDowned(Player player)
@@ -618,54 +665,44 @@ namespace Gfl2.Destroyer
             float now = Time.time;
             if (player.IsYourPlayer)
             {
-                if (EchelonRuntime.AllowCommanderGenuineDeath) return false;
-                return EchelonRuntime.IsCommanderDowned || now < EchelonRuntime.CommanderInvulnerableUntil;
+                if (EchelonRuntime.AllowCommanderGenuineDeath || hasExternalKeepMeAlive) return false;
+                return (EchelonRuntime.IsCommanderDowned || now < EchelonRuntime.CommanderInvulnerableUntil) &&
+                       TryGetRescueActor(player, out _);
             }
             if (EchelonRuntime.TryGetMember(player.ProfileId, out var m))
             {
                 if (m.AllowGenuineDeath) return false;
-                return m.IsDowned || now < m.InvulnerableUntil;
+                return (m.IsDowned || now < m.InvulnerableUntil) && TryGetRescueActor(player, out _);
             }
             return false;
         }
 
         private bool CanInterceptLethal(Player player, out EchelonMemberState dollState)
         {
-            dollState = null;
-            if (player == null) return false;
+            if (!TryGetRescueActor(player, out dollState)) return false;
             var cfg = EchelonSettings.Current;
-            if (!cfg.EnableMutualRescue) return false;
 
             if (player.IsYourPlayer)
             {
                 if (hasExternalKeepMeAlive) return false;
                 if (EchelonRuntime.AllowCommanderGenuineDeath) return false;
-                if (EchelonRaidManager.IsRemoteFikaClient()) return false;
                 if (EchelonRuntime.IsCommanderDowned) return true;
                 if (cfg.MaxCommanderRevivesPerRaid > 0 && EchelonRuntime.CommanderRevivesUsed >= cfg.MaxCommanderRevivesPerRaid)
                     return false;
-                return EchelonRuntime.HasAnyStandingRescuer();
+                return HasStandingRescuer(player);
             }
 
-            if (EchelonRuntime.TryGetMember(player.ProfileId, out dollState) && dollState != null)
+            if (dollState != null)
             {
                 if (dollState.AllowGenuineDeath) return false;
                 if (dollState.IsDowned) return true;
                 if (cfg.MaxDollRevivesPerRaid > 0 && dollState.DownedCountThisRaid >= cfg.MaxDollRevivesPerRaid)
                     return false;
                 // Only intercept doll death if Commander (not native-downed or KMA-downed) or at least one other doll is standing
-                var gw = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
-                var main = gw?.MainPlayer;
+                var main = dollState.Commander;
                 bool cmdDowned = EchelonRuntime.IsCommanderDowned || (hasExternalKeepMeAlive && IsKeepMeAlivePlayerDowned(main, forceFresh: true));
                 bool cmdStanding = main != null && main.HealthController != null && main.HealthController.IsAlive && !cmdDowned;
-                if (cmdStanding) return true;
-                var members = EchelonRuntime.ActiveMembers;
-                for (int i = 0; i < members.Count; i++)
-                {
-                    var other = members[i];
-                    if (other != null && !ReferenceEquals(other, dollState) && other.IsAlive && !other.IsDowned)
-                        return true;
-                }
+                return cmdStanding || HasStandingRescuer(main, dollState);
             }
             return false;
         }
@@ -854,7 +891,7 @@ namespace Gfl2.Destroyer
         }
 
         // ===================== COMPLETE REVIVE & 964-LINE VOICE TRIGGER =====================
-        internal void CompleteRevive(Player patient, Player rescuer)
+        private void CompleteRevive(Player patient, Player rescuer)
         {
             if (patient == null) return;
             float now = Time.time;
@@ -980,9 +1017,15 @@ namespace Gfl2.Destroyer
         }
 
         // ===================== PLAYER [F] REVIVE INTERACTION =====================
+        internal bool CanPlayerReviveDoll(Player mainPlayer, EchelonMemberState doll) =>
+            mainPlayer != null && doll != null && ReferenceEquals(doll.Commander, mainPlayer) &&
+            IsCurrentPatient(doll.Player, doll) && mainPlayer.HealthController?.IsAlive == true &&
+            !EchelonRuntime.IsCommanderDowned && !(hasExternalKeepMeAlive && IsKeepMeAlivePlayerDowned(mainPlayer)) &&
+            HasValidReviveContact(mainPlayer.Position, doll.Player.Position, 3.45f);
+
         internal void BeginPlayerReviveDoll(Player mainPlayer, EchelonMemberState doll)
         {
-            if (mainPlayer == null || doll == null || !doll.IsAlive || !doll.IsDowned || EchelonRuntime.IsCommanderDowned)
+            if (activePlayerReviveTarget != null || !CanPlayerReviveDoll(mainPlayer, doll))
                 return;
 
             activePlayerReviveTarget = doll;
@@ -1024,7 +1067,7 @@ namespace Gfl2.Destroyer
                     d.ReviveChannelStartTime = -1f;
                 }
                 if (!silent && d.IsAlive && d.IsDowned)
-                    EchelonRaidManager.NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"Revive interrupted: {d.Nickname}" : $"【施救中断】与 {d.Nickname} 距离过远或动作打断"));
+                    EchelonRaidManager.NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"Revive interrupted: {d.Nickname}" : $"【施救中断】无法继续救援 {d.Nickname}"));
                 nextArbitrationTime = 0f;
             }
         }
@@ -1039,23 +1082,10 @@ namespace Gfl2.Destroyer
             if (activePlayerReviveTarget != null)
             {
                 var tDoll = activePlayerReviveTarget;
-                if (!tDoll.IsAlive || !tDoll.IsDowned || tDoll.Player == null || EchelonRuntime.IsCommanderDowned)
-                {
-                    CancelPlayerReviveChannel(silent: true);
-                }
-                else
-                {
-                    float dist = Vector3.Distance(mainPlayer.Position, tDoll.Player.Position);
-                    bool sprinting = mainPlayer.Physical?.Sprinting == true;
-                    if (dist > 3.45f || sprinting)
-                    {
-                        CancelPlayerReviveChannel(silent: false);
-                    }
-                    else if (now - playerReviveStartTime >= (playerReviveRequiredDuration > 0.1f ? playerReviveRequiredDuration : PlayerReviveChannelSeconds))
-                    {
-                        CompleteRevive(tDoll.Player, mainPlayer);
-                    }
-                }
+                if (!CanPlayerReviveDoll(mainPlayer, tDoll) || mainPlayer.Physical?.Sprinting == true)
+                    CancelPlayerReviveChannel(silent: EchelonRuntime.IsCommanderDowned);
+                else if (now - playerReviveStartTime >= (playerReviveRequiredDuration > 0.1f ? playerReviveRequiredDuration : PlayerReviveChannelSeconds))
+                    CompleteRevive(tDoll.Player, mainPlayer);
             }
 
             // 1b. Restore previously-hostile BotsGroup aggro onto revived Commander after brief post-revive grace
@@ -1222,13 +1252,14 @@ namespace Gfl2.Destroyer
             try { mainPlayer?.ActiveHealthController?.Kill(EDamageType.HeavyBleeding); } catch { }
         }
 
-        private static bool HasValidReviveContact(Vector3 rescuerPos, Vector3 patientPos)
+        internal static bool HasValidReviveContact(Vector3 rescuerPos, Vector3 patientPos, float maxDistance = 2.35f)
         {
-            if (Vector3.Distance(rescuerPos, patientPos) > 2.35f) return false;
+            if (Vector3.Distance(rescuerPos, patientPos) > maxDistance) return false;
             if (Mathf.Abs(rescuerPos.y - patientPos.y) > 1.6f) return false;
             Vector3 patientChest = patientPos + Vector3.up * 0.50f;
-            return EchelonTacticalSight.Clear(rescuerPos + Vector3.up * 0.95f, patientChest) ||
-                   EchelonTacticalSight.Clear(rescuerPos + Vector3.up * 1.35f, patientChest);
+            // Rescue requires physical access. Transparent glass can still block both reach heights.
+            return !Physics.Linecast(rescuerPos + Vector3.up * 0.95f, patientChest, EchelonTacticalSight.SolidMask, QueryTriggerInteraction.Ignore) ||
+                   !Physics.Linecast(rescuerPos + Vector3.up * 1.35f, patientChest, EchelonTacticalSight.SolidMask, QueryTriggerInteraction.Ignore);
         }
 
         private bool HasValidActiveReviveGrace(string patientProfileId, float now)
@@ -1244,7 +1275,7 @@ namespace Gfl2.Destroyer
 
             if (!activeRescueAssignments.TryGetValue(patientProfileId, out var a) || a == null)
                 return false;
-            if (a.Rescuer == null || !a.Rescuer.IsAlive || a.Rescuer.IsDowned ||
+            if (!CanRescue(a.Rescuer) || !IsCurrentPatient(a.PatientPlayer, a.PatientDoll) ||
                 a.ChannelStartTime < 0f || (now - a.LastValidContactAt) > 0.65f)
             {
                 return false;
@@ -1264,7 +1295,8 @@ namespace Gfl2.Destroyer
             var members = EchelonRuntime.ActiveMembers;
             if (members.Count == 0) return;
 
-            bool cmdNeedRescue = EchelonRuntime.IsCommanderDowned || IsKeepMeAlivePlayerDowned(mainPlayer);
+            bool cmdNeedRescue = (EchelonRuntime.IsCommanderDowned || IsKeepMeAlivePlayerDowned(mainPlayer)) &&
+                                 IsCurrentPatient(mainPlayer, null);
             bool needed = cmdNeedRescue || activeRescueAssignments.Count != 0;
             for (int i = 0; !needed && i < members.Count; i++)
                 needed = members[i]?.IsDowned == true || members[i]?.HasUrgentRescueTask == true;
@@ -1280,6 +1312,11 @@ namespace Gfl2.Destroyer
                 string cmdId = mainPlayer.ProfileId ?? "";
                 RescueAssignment existingCmd = null;
                 activeRescueAssignments.TryGetValue(cmdId, out existingCmd);
+                if (existingCmd != null && !ReferenceEquals(existingCmd.PatientPlayer, mainPlayer))
+                {
+                    CancelAiRescue(existingCmd);
+                    existingCmd = null;
+                }
                 foreach (var assignment in activeRescueAssignments.Values)
                     if (assignment.PatientDoll != null) CancelAiRescue(assignment);
                 activeRescueAssignments.Clear();
@@ -1381,9 +1418,7 @@ namespace Gfl2.Destroyer
             {
                 var a = kv.Value;
                 bool patientOk = a?.PatientDoll != null &&
-                                 a.PatientDoll.IsAlive &&
-                                 a.PatientDoll.IsDowned &&
-                                 a.PatientDoll.Player != null &&
+                                 IsCurrentPatient(a.PatientPlayer, a.PatientDoll) &&
                                  !ReferenceEquals(activePlayerReviveTarget, a.PatientDoll);
                 bool rescuerOk = CanRescue(a?.Rescuer) && !ReferenceEquals(a.Rescuer, a.PatientDoll);
                 if (!patientOk || !rescuerOk)
@@ -1407,7 +1442,7 @@ namespace Gfl2.Destroyer
             for (int i = 0; i < members.Count; i++)
             {
                 var m = members[i];
-                if (m == null || !m.IsAlive || !m.IsDowned || m.Player == null) continue;
+                if (m == null || !m.IsDowned || !IsCurrentPatient(m.Player, m)) continue;
                 if (ReferenceEquals(activePlayerReviveTarget, m)) continue;
                 if (activeRescueAssignments.ContainsKey(m.ProfileId)) continue;
                 unassignedPatients.Add(m);
@@ -1490,7 +1525,8 @@ namespace Gfl2.Destroyer
         }
 
         private static bool CanRescue(EchelonMemberState m) =>
-            m != null && m.IsAlive && !m.IsDowned && !m.IsBagOpenByCommander && m.BotOwner != null;
+            m != null && !m.IsDowned && !m.AllowGenuineDeath && !m.IsBagOpenByCommander &&
+            InCurrentSquad(m) && m.IsAlive && m.BotOwner != null && m.BotOwner.BotState == EBotState.Active;
 
         internal static void NoteIncomingFire(IPlayer attacker)
         {
@@ -1679,7 +1715,10 @@ namespace Gfl2.Destroyer
             bool newContact = goal != null && goal.IsVisible && goal.Person?.HealthController?.IsAlive == true &&
                 EchelonOrders.RescueThreat(goal.Distance, goal.CanShoot ? goal.Distance : float.PositiveInfinity) &&
                 !EchelonRuntime.IsForbiddenNeutralTarget(goal.Person);
-            if (UnderPressure(rescuer) || newContact ||
+            if (!CanRescue(rescuer) || !ReferenceEquals(assignment.PatientPlayer, patient) ||
+                !IsCurrentPatient(patient, assignment.PatientDoll) ||
+                !ReferenceEquals(rescuer.Commander, assignment.PatientDoll?.Commander ?? patient) ||
+                UnderPressure(rescuer) || newContact ||
                 (lastIncomingAt >= assessedAt && Exposed(patient, lastIncomingFrom)))
             {
                 activeRescueAssignments.Remove(patId);

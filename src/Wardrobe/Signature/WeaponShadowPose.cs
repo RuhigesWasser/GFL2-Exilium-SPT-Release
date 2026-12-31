@@ -10,8 +10,11 @@ namespace Gfl2.Destroyer
 {
     internal sealed partial class FirstPersonHandPose
     {
+        // A late camera can retry the solve in the same frame. Only publish a
+        // fully written palette, even if that second attempt fails partway.
+        private int completedHandFrame = -1;
         internal bool ReadyForShadow(Player actor) =>
-            player == actor && Valid && updateFrame == Time.frameCount;
+            player == actor && Valid && completedHandFrame == Time.frameCount;
 
         internal string ShadowJoint(int index) => shape.SourceNames[index];
     }
@@ -24,8 +27,10 @@ namespace Gfl2.Destroyer
 
         private void ReleaseHeldShadow()
         {
-            heldShadow?.Dispose();
+            var previous = heldShadow;
             heldShadow = null;
+            try { previous?.Dispose(); }
+            catch (Exception ex) { WarnOnce("held-shadow-restore:" + ex.GetType().Name, "Shadow cleanup: " + ex.Message); }
         }
 
         private void UpdateHeldShadow()
@@ -78,7 +83,8 @@ namespace Gfl2.Destroyer
             private readonly Transform frame;
             private readonly Transform[] joints = new Transform[2 * SideCount];
             private readonly Link[] links;
-            private bool ready, bound;
+            private int solvedFrame = -1;
+            private bool bound;
 
             private struct Link
             {
@@ -145,31 +151,33 @@ namespace Gfl2.Destroyer
 
             internal bool Owns(Change c) => c == body || c == hands;
             internal bool Matches(PlayerBody owner) => body.Owner == owner && body.Renderer && hands.Renderer &&
-                body.Binding.Bones == original && hands.Binding.Hand.Palette == visible;
+                body.Binding?.Bones == original && hands.Binding?.Hand?.Palette == visible;
 
             internal void Pose(Player player)
             {
-                ready = frame && body.Renderer && body.Renderer.enabled && body.Renderer.gameObject.activeInHierarchy &&
+                solvedFrame = -1;
+                if (frame && links.Length != 0 && body.Renderer && body.Renderer.enabled && body.Renderer.gameObject.activeInHierarchy &&
                     body.Renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly &&
                     hands.Renderer && hands.Renderer.enabled && hands.Renderer.gameObject.activeInHierarchy &&
                     hands.Binding.Hand.ReadyForShadow(player) &&
-                    Solve(0) && Solve(SideCount);
+                    Solve(0) && Solve(SideCount)) solvedFrame = Time.frameCount;
                 ForCamera(true);
             }
 
             internal void ForCamera(bool main)
             {
-                bool use = main && ready && body.Renderer && body.Renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly;
+                bool use = main && solvedFrame == Time.frameCount && body.Renderer &&
+                    body.Renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly;
                 if (use == bound || !body.Renderer) return;
                 body.Renderer.bones = use ? shadow : original;
                 bound = use;
             }
 
-            internal void Reset() { ready = false; ForCamera(false); }
+            internal void Reset() { solvedFrame = -1; ForCamera(false); }
             public void Dispose()
             {
-                Reset();
-                if (frame) Object.Destroy(frame.gameObject);
+                try { Reset(); }
+                finally { if (frame) Object.Destroy(frame.gameObject); }
             }
 
             private bool Solve(int start)

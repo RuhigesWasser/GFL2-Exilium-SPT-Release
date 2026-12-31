@@ -75,8 +75,7 @@ namespace Gfl2.Destroyer
                 if (result != null) throw new InvalidDataException("Duplicate variant");
                 for (int slot = 0; slot < 3; slot++)
                 {
-                    var mesh = parts[slot].Mesh;
-                    if (mesh.vertexCount != r.ReadInt32() || PresentationSkin.Stamp(mesh) != r.ReadUInt32())
+                    if (!MatchesAuthoredGeometry(slot, r.ReadInt32(), r.ReadUInt32()))
                         throw new InvalidDataException("Hair geometry changed");
                 }
 

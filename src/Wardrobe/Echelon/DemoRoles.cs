@@ -11,6 +11,7 @@ namespace Gfl2.Destroyer {
                 case "biyoca": return EchelonOrders.RoleFromProfile("firepower");
                 case "cecilia": return EchelonOrders.RoleFromProfile("bulwark");
                 case "centaureissi": return EchelonOrders.RoleFromProfile("support_medic");
+                case "krolik":
                 case "charolic": return EchelonOrders.RoleFromProfile("vanguard_melee");
                 case "cheeta": return EchelonOrders.RoleFromProfile("support_medic");
                 case "cheyanne": return EchelonOrders.RoleFromProfile("sniper");

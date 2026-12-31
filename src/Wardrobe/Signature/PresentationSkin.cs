@@ -16,6 +16,17 @@ namespace Gfl2.Destroyer
         internal string PresentationVariant { get; set; }
         internal PresentationSkin ActivePresentation { get; private set; }
 
+        private int AuthoredVertexCount(int slot) =>
+            parts[slot].Mesh.vertexCount - (slot == 1 ? sockLiningVertexCount : 0);
+
+        // Both motion tables identify the ordered source mesh, before any sock lining.
+        private bool MatchesAuthoredGeometry(int slot, int count, uint hash)
+        {
+            Mesh mesh = parts[slot].Mesh;
+            return mesh && count > 0 && count == AuthoredVertexCount(slot) &&
+                   PresentationSkin.Stamp(mesh, count) == hash;
+        }
+
         // Extra transfers performed at load time are absent from the packaged
         // mesh. Retain only changed vertices, never a second copy of every outfit.
         private readonly Dictionary<int, BoneWeight>[] simulationTransfers = new Dictionary<int, BoneWeight>[3];
@@ -134,14 +145,14 @@ namespace Gfl2.Destroyer
 
             // Check the ordered position buffer in addition to names, slot, vertex
             // count and variant. Equal-size clothing variants are not interchangeable.
-            internal static uint Stamp(Mesh mesh)
+            internal static uint Stamp(Mesh mesh, int count)
             {
                 Vector3[] points = mesh.vertices;
                 uint sum = 0, factor = 1;
                 FloatBits word = default;
                 unchecked
                 {
-                    for (int i = 0; i < points.Length; i++)
+                    for (int i = 0; i < count; i++)
                     {
                         word.Value = points[i].x; sum += word.Bits * factor++;
                         word.Value = points[i].y; sum += word.Bits * factor++;
@@ -182,8 +193,7 @@ namespace Gfl2.Destroyer
                         uint hash = file.ReadUInt32();
                         int index = file.ReadInt32();
                         if (!use) continue;
-                        Mesh mesh = pack.parts[slot].Mesh;
-                        if (!mesh || mesh.vertexCount != count || Stamp(mesh) != hash)
+                        if (!pack.MatchesAuthoredGeometry(slot, count, hash))
                             throw new InvalidDataException("Geometry changed at slot " + slot);
                         if (index >= 0) wanted.Add(index, slot);
                     }
@@ -220,7 +230,8 @@ namespace Gfl2.Destroyer
                 var palette = new List<int>(piece.Bones);
                 var bind = new List<Matrix4x4>(piece.Mesh.bindposes);
                 var weights = piece.Mesh.boneWeights;
-                if (bind.Count != palette.Count || weights.Length != piece.Mesh.vertexCount || count > weights.Length)
+                int sourceCount = pack.AuthoredVertexCount(slot);
+                if (bind.Count != palette.Count || weights.Length != piece.Mesh.vertexCount || count > sourceCount)
                     throw new InvalidDataException("Invalid presentation mesh");
                 if (pack.simulationTransfers[slot] != null)
                     foreach (var saved in pack.simulationTransfers[slot]) weights[saved.Key] = saved.Value;
@@ -243,7 +254,7 @@ namespace Gfl2.Destroyer
                 for (int j = 0; j < count; j++)
                 {
                     int v = file.ReadInt32();
-                    if (v <= last || v >= weights.Length) throw new InvalidDataException("Bad vertex index");
+                    if (v <= last || v >= sourceCount) throw new InvalidDataException("Bad vertex index");
                     last = v;
                     int a = file.ReadUInt16(), b = file.ReadUInt16(), c = file.ReadUInt16(), d = file.ReadUInt16();
                     int x = file.ReadUInt16(), y = file.ReadUInt16(), z = file.ReadUInt16(), w = file.ReadUInt16();

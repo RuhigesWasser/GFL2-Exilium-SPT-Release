@@ -34,6 +34,17 @@ internal sealed class BattleLighting : IDisposable
 
     internal static float EscortFaceBounce { get; private set; }
 
+	private static float raidBrightnessEv;
+
+	private static float ClampEv(float value) => float.IsNaN(value) || float.IsInfinity(value)
+		? 0f : Mathf.Clamp(value, -0.6f, 1.5f);
+
+	internal static float ExposureFor(bool worldCamera, RaidVision vision)
+	{
+		if (raidBrightnessEv == 0f || !worldCamera || vision.Intensified || vision.Thermal) return 0f;
+		return RaidWorldReady.IsBattleRaid ? raidBrightnessEv : 0f;
+	}
+
 	internal static bool Enabled { get; private set; }
 
 	internal static bool Reproject { get; private set; }
@@ -74,6 +85,11 @@ internal sealed class BattleLighting : IDisposable
                 new AcceptableValueRange<float>(0f, 1f)));
         EscortFaceBounce = bounce.Value;
         bounce.SettingChanged += delegate { EscortFaceBounce = bounce.Value; };
+		var brightness = config.Bind("Rendering", "RaidBrightnessEv", 0f,
+			new ConfigDescription("战局角色亮度补偿，实时生效。0 保持原亮度，不影响藏身处、夜视和热成像。 / Raid character exposure (EV). Live, 0 = unchanged. Excludes hideout, night vision and thermal.",
+				new AcceptableValueRange<float>(-0.6f, 1.5f)));
+		raidBrightnessEv = ClampEv(brightness.Value);
+		brightness.SettingChanged += delegate { raidBrightnessEv = ClampEv(brightness.Value); };
         ConfigEntry<bool> low = config.Bind("Rendering", "LowLightResponseL3", defaultValue: true, "战局极暗处的环境光连续衰减。关闭可对照原有暗部，不影响直射灯、主光和轮廓设置。");
 		LowLight = low.Value;
 		low.SettingChanged += delegate

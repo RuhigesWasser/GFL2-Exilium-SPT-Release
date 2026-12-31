@@ -9,6 +9,7 @@ using SPTarkov.Server.Core.DI;
 using SPTarkov.Server.Core.Models.Common;
 using SPTarkov.Server.Core.Models.Eft.Common;
 using SPTarkov.Server.Core.Models.Eft.Common.Tables;
+using SPTarkov.Server.Core.Models.Spt.Config;
 using SPTarkov.Server.Core.Models.Spt.Mod;
 using SPTarkov.Server.Core.Models.Spt.Tables;
 using SPTarkov.Server.Core.Models.Utils;
@@ -105,6 +106,7 @@ namespace Gfl2.ExiliumProgression.Server
             public string Caliber = "";
         }
 
+        private readonly QuestConfig quests;
         private readonly CustomItemService customItemService;
         private readonly TemplateTable templates;
         private readonly GlobalTable globals;
@@ -118,12 +120,14 @@ namespace Gfl2.ExiliumProgression.Server
         private volatile bool initialized;
 
         public ExiliumSignatureWeaponDatabase(
+            QuestConfig questConfig,
             CustomItemService customItems,
             TemplateTable templateTable,
             GlobalTable globalTable,
             LocaleTable localeTable,
             ISptLogger<ExiliumSignatureWeaponDatabase> logger)
         {
+            quests = questConfig;
             customItemService = customItems;
             templates = templateTable;
             globals = globalTable;
@@ -696,6 +700,9 @@ namespace Gfl2.ExiliumProgression.Server
                     log.Warning($"[ExiliumSigWeapons] Clone failed for {internalName}: {(res.Errors != null ? string.Join("; ", res.Errors) : "unknown")}");
                     return false;
                 }
+                // Keep registered squad equipment out of repeatable quest rewards and handovers.
+                foreach (var group in quests.RepeatableQuests)
+                    group.RewardBlacklist.Add(new MongoId(newTplStr));
                 zhLocaleOverrides[newTplStr + " Name"] = dispName;
                 zhLocaleOverrides[newTplStr + " ShortName"] = shortName;
                 zhLocaleOverrides[newTplStr + " Description"] = desc;
@@ -753,8 +760,11 @@ namespace Gfl2.ExiliumProgression.Server
         }
 
         public Dictionary<string, object?>? ResolveEscortSignatureLoadout(string slug, string equipmentId)
+            => ResolveDemoLoadout(slug, equipmentId, 3);
+
+        internal Dictionary<string, object?>? ResolveDemoLoadout(string slug, string equipmentId, int tier)
         {
-            const int effFrameTier = 3;
+            int effFrameTier = tier == 5 ? 5 : 3;
             if (!initialized || !roster.TryGetValue(slug, out var meta)) return null;
             if (string.Equals(meta.tacticalClass, "vanguard_melee", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(meta.weaponClass, "BLADE", StringComparison.OrdinalIgnoreCase))

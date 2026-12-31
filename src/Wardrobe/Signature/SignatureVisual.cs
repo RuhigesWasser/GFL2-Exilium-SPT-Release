@@ -290,6 +290,7 @@ namespace Gfl2.Destroyer
                 int stride = version == 2 ? 18 : 12;
                 if ((version != 1 && version != 2) || count < 1 || count > 1000000 || groups < 1 || groups > 256 ||
                     count * stride * 4L > r.BaseStream.Length - 12) throw new InvalidDataException("Bad mesh");
+                if (lease.World && !lease.FirstPerson) lease.PayloadBytes+=r.BaseStream.Length;
                 var positions = new Vector3[count];
                 var normals = new Vector3[count];
                 var uv = new Vector2[count];
@@ -398,6 +399,7 @@ namespace Gfl2.Destroyer
                 int levels = r.ReadInt32(), linear = r.ReadInt32();
                 if (version != 1 || w<=0 || h<=0 || w>8192 || h>8192 || levels<1 || levels>14 ||
                     r.BaseStream.Length > 67108864) throw new InvalidDataException("Bad texture");
+                if (lease.World && !lease.FirstPerson) lease.PayloadBytes+=r.BaseStream.Length;
                 var tex = new Texture2D(w,h,(TextureFormat)format,levels,linear!=0);
                 lease.Textures.Add(id,tex);
                 tex.name = "Signature_" + id.Substring(0,12);
@@ -460,6 +462,8 @@ namespace Gfl2.Destroyer
     internal sealed class SignatureVisualLease : MonoBehaviour
     {
         internal bool LinearTarget, Held, World, FirstPerson;
+        // Unique mesh and texture inputs per lease. This is a budget, not a VRAM measurement.
+        internal long PayloadBytes;
         internal string SceneTextures;
         internal bool HasLayeredBody;
         internal HandEnvelope HandHull;

@@ -6,6 +6,7 @@ namespace Gfl2.Destroyer;
 public sealed class EchelonConfigFile
 {
 	public int Version = 3;
+	public int DemoTier = 3;
         public bool RecoverLootFromDownedDolls = true;
         public bool EnableMutualRescue = true;
         public float DollBleedoutSeconds = 120f;

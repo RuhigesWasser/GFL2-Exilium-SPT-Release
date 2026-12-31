@@ -39,6 +39,8 @@ namespace Gfl2.Destroyer
             internal int Touched;
             internal bool Visible;
             internal float KeepUntil;
+            internal long SleepingBytes;
+            internal int SleepingFrame=-1;
         }
 
         private readonly Dictionary<int, WorldDoll> worldDolls = new Dictionary<int, WorldDoll>();
@@ -103,6 +105,12 @@ namespace Gfl2.Destroyer
 
         private void ClearWorldDolls()
         {
+            if (sleptViews>0)
+            {
+                Logger.LogInfo($"[EscortSignatureCache] parked={sleptViews} restored={resumedViews} peakInputBytes={peakSleepingPayload}");
+                sleptViews=resumedViews=0;
+                peakSleepingPayload=0;
+            }
             foreach (var entry in worldDolls.Values)
             {
                 entry.View.ReleaseDollArm();
@@ -205,7 +213,7 @@ namespace Gfl2.Destroyer
                 UpdateWorldDoll(pair.Key,pair.Value,local,main,worldDollFrustum,optic,true);
             worldDollExpired.Clear();
             foreach (var pair in worldDolls)
-                if (pair.Value.Touched != frame) worldDollExpired.Add(pair.Key);
+                if (pair.Value.Touched != frame && pair.Value.SleepingFrame != frame) worldDollExpired.Add(pair.Key);
             foreach (int id in worldDollExpired)
             {
                 worldDolls[id].View.ReleaseDollArm();
@@ -236,6 +244,9 @@ namespace Gfl2.Destroyer
                 if (!IsWorldDollParticipant(owner,player,remote,self)) return;
 
                 worldDolls.TryGetValue(id,out var entry);
+                bool sleeping=entry!=null && entry.SleepingBytes>0;
+                if (sleeping) entry.SleepingFrame=-1;
+                bool pastGrace=false;
                 bool visible = true;
                 Camera prepareCamera=primary;
                 if (!self)
@@ -253,29 +264,50 @@ namespace Gfl2.Destroyer
                     {
                         if (!defer) return;
                         deferredWorldDolls.Add(id);
-                        if (entry==null || now>=entry.KeepUntil) return;
+                        if (entry==null) return;
+                        pastGrace=now>=entry.KeepUntil;
+                        if ((pastGrace || sleeping) && !CanSleep(entry,local,player,now)) return;
                     }
                 }
 
                 if (!WorldDollModel(owner,player,remote,out var tree,out var anchor,out var item))
                 {
-                    ParkDoll(entry,owner,rig,remote,doll.id,frame);
+                    if (!sleeping && !pastGrace) ParkDoll(entry,owner,rig,remote,doll.id,frame);
                     return;
                 }
                 // A replacement firearm must never look like a firing sword.
-            if (doll.type==7 && CommanderCategory.Resolve(item)!=7)
-            {
-                ParkDoll(entry,owner,rig,remote,doll.id,frame);
-                return;
-            }
-            bool replace = entry == null || entry.Owner != owner || entry.Rig != rig || entry.Remote != remote ||
-                    entry.Character != doll.id || !entry.View.Matches(player,tree,anchor,item);
+                if (doll.type==7 && CommanderCategory.Resolve(item)!=7)
+                {
+                    if (!sleeping && !pastGrace) ParkDoll(entry,owner,rig,remote,doll.id,frame);
+                    return;
+                }
+                bool replace = entry == null || entry.Owner != owner || entry.Rig != rig || entry.Remote != remote ||
+                    entry.Character != doll.id || !(sleeping ? entry.View.SameSleepingHost(player,tree,anchor,item)
+                                                             : entry.View.Matches(player,tree,anchor,item));
                 SignatureBook.Look look = null;
                 if (!replace && entry.Revision != Signatures.Revision)
                 {
                     look = Signatures.Read(doll);
                     replace = !look.Same(entry.Look);
                     if (!replace) entry.Revision = Signatures.Revision;
+                }
+                if (!visible && (pastGrace || sleeping))
+                {
+                    if (!replace && (sleeping || SleepDoll(entry)))
+                    {
+                        // A sleeping weapon must not count as an active hand pose or an animation driver.
+                        entry.Touched=-1;
+                        entry.Visible=false;
+                        entry.SleepingFrame=frame;
+                    }
+                    return;
+                }
+                bool resumed=false;
+                if (sleeping)
+                {
+                    resumed=!replace && CanSleep(entry,local,player,now) && entry.View.TryWake(Signatures,prepareCamera);
+                    replace=!resumed;
+                    if (resumed) { entry.SleepingBytes=0; ++resumedViews; }
                 }
                 if (replace)
                 {
@@ -300,7 +332,7 @@ namespace Gfl2.Destroyer
                 entry.Visible = false;
                 if (!visible) { entry.View.Park(Time.unscaledTimeAsDouble); return; }
                 entry.KeepUntil = now + 1.25f;
-                try { entry.View.Prepare(Signatures,prepareCamera); }
+                try { if (!resumed) entry.View.Prepare(Signatures,prepareCamera); }
                 catch { entry.View.ReleaseDollArm(); entry.View.Suspend(); throw; }
                 if (!entry.View.Root) { entry.View.ReleaseDollArm(); return; }
                 entry.Visible = true;

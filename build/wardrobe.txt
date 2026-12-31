@@ -122,6 +122,7 @@ Character/CameraWindow.cs
 Character/CharacterArchiveCatalog.cs
 Character/CharacterArchiveEntry.cs
 Audio/CharacterAudio.cs
+Audio/SquadVoiceFilter.cs
 Character/CompassAirdropBridge.cs
 Character/CustomizationFallback.cs
 Character/DefaultPortraitFraming.cs
@@ -189,6 +190,7 @@ UI/WardrobeActors.cs
 UI/WardrobeArchiveStore.cs
 UI/WardrobeAssignments.cs
 UI/WardrobePage.cs
+UI/WardrobeDollSearch.cs
 UI/WardrobeTarget.cs
 UI/WardrobeUI.cs
 UI/WardrobeVoiceEvents.cs
@@ -255,6 +257,10 @@ Rendering/SubjectEnvironment.cs
 Rigging/CommanderRigPipeline.cs
 Echelon/DemoFrame.cs
 Echelon/DemoFrameArmor.cs
+Echelon/DemoFieldCare.cs
+Echelon/EchelonCombatPursuit.cs
+UI/WardrobeDemoTier.cs
+Signature/SignatureOwnerHold.cs
 Echelon/DemoMelee.cs
 Echelon/EchelonRaidManager.cs
 Echelon/EchelonTacticalHud.cs

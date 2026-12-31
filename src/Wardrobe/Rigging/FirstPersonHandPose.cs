@@ -69,6 +69,7 @@ namespace Gfl2.Destroyer
         {
             if((last==Time.frameCount && !sync) || !Valid)return;
             last=Time.frameCount;
+            completedHandFrame=-1;
             for(int i=0;i<Total;i++)
             {
                 if(!driver[i]){if(shape.Required[i]){needsRebind=true;return;} q[i]=Quaternion.identity;}
@@ -108,6 +109,7 @@ namespace Gfl2.Destroyer
                 float held=Mathf.SmoothStep(0,1,confidence[0])*(1-lastGestureBlend);
                 Palette[shape.WristWear].SetPositionAndRotation(p[Wrist],Quaternion.Slerp(q[Wrist],aligned,held));
             }
+            completedHandFrame=Time.frameCount;
         }
 
         private void SolveSide(int start,Camera camera)

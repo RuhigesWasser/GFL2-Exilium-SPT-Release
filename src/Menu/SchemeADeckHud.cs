@@ -19,7 +19,7 @@ using UnityEngine.UI;
 
 namespace Gfl2.MainMenu;
 
-internal sealed class SchemeADeckHud : MonoBehaviour
+internal sealed partial class SchemeADeckHud : MonoBehaviour
 {
 	private sealed class Pin
 	{
@@ -74,6 +74,9 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 
 		[JsonIgnore]
 		internal TextMeshProUGUI Title;
+
+		[JsonIgnore]
+		internal TextMeshProUGUI Count;
 
 		[JsonIgnore]
 		internal readonly List<BridgeSceneStage.CharacterOptionItem> Members = new List<BridgeSceneStage.CharacterOptionItem>();
@@ -1911,6 +1914,7 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 		Box((RectTransform)obj.transform, 1092f, 168f, 18f, 676f);
 		obj.AddComponent<DutyScrollHandle>().Initialize(_dutyScroll);
 		_dutyCrest = DutyArt(rectTransform2, "DutyCrest", null, 42f, 872f, 57f, 57f);
+		BuildDutySearch(rectTransform2);
 		_dutyName = Ink(rectTransform2, "DollName", "", 116f, 867f, 403f, 37f, 24.5f, CloudInk, TextAlignmentOptions.MidlineLeft, bold: true);
 		_dutyGroup = Ink(rectTransform2, "DollSquad", "", 117f, 904f, 394f, 23f, 15.5f, EtchedInk);
 		PlateButton(rectTransform2, "Duty_Cancel", "cancel", ExiliumLanguage.Display("取消"), 706f, 873f, 143f, 55f, delegate
@@ -2036,7 +2040,7 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 			DutyArt(gameObject.transform, "Crest", "Theme/" + team.logo, 12f, (num2 - 31f) / 2f, 30f, 30f);
 			string text = (string.IsNullOrEmpty(ExiliumLanguage.Display(team.shortName)) ? ExiliumLanguage.Display(team.name) : ExiliumLanguage.Display(team.shortName));
 			team.Title = Ink(gameObject.transform, "Unit", text, 51f, 0f, 142f, num2, 16.3f, EtchedInk);
-			Ink(gameObject.transform, "Size", team.Members.Count.ToString(), 192f, 0f, 25f, num2, 15f, EtchedInk, TextAlignmentOptions.Center);
+			team.Count = Ink(gameObject.transform, "Size", team.Members.Count.ToString(), 192f, 0f, 25f, num2, 15f, EtchedInk, TextAlignmentOptions.Center);
 		}
 		foreach (DutyTile tile in _tiles)
 		{
@@ -2090,7 +2094,7 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 			team2.Title.color = (flag ? CloudInk : EtchedInk);
 			team2.Title.fontStyle = (flag ? FontStyles.Bold : FontStyles.Normal);
 		}
-		int count = team.Members.Count;
+		int count = FilterDutyTeam(team);
 		int num = ((count <= 2 || count == 4) ? 2 : ((count <= 6) ? 3 : ((count <= 8) ? 4 : 5)));
 		float num2 = Mathf.Min(2f, 5f / (float)num);
 		_gridRowStep = 169f * num2;
@@ -2106,11 +2110,11 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 			_unitCallsign.text = ExiliumLanguage.Display(team.en);
 		}
 		_dutyScope.text = ExiliumLanguage.Display(team.name);
-		_dutyCount.text = ExiliumLanguage.Display(team.Members.Count + ExiliumLanguage.Display(" 名人形"));
+		_dutyCount.text = count + ExiliumLanguage.Display(" 名人形");
 		int num6 = 0;
 		foreach (DutyTile tile in _tiles)
 		{
-			bool flag2 = team == _teams[0] || team.Members.Contains(tile.Choice);
+			bool flag2 = MatchesDutyQuery(tile.Choice) && (team == _teams[0] || team.Members.Contains(tile.Choice));
 			tile.Root.gameObject.SetActive(flag2);
 			if (flag2)
 			{
@@ -2151,6 +2155,8 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 		{
 			return;
 		}
+		if (EditingDutySearch && !string.IsNullOrEmpty(Input.compositionString))
+			_dutyCompositionFrame = Time.frameCount;
 		SizeDuty();
 		int num = 5;
 		float y = _adjutantListContainer.anchoredPosition.y;
@@ -2220,7 +2226,8 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 		_dutyGroup.text = ExiliumLanguage.Display((characterOptionItem == null) ? "" : ExiliumLanguage.Display(GroupOf(characterOptionItem).name));
 		_dutyCrest.texture = ((characterOptionItem == null) ? null : DutyTexture("Theme/" + GroupOf(characterOptionItem).logo));
 		_dutyCrest.enabled = _dutyCrest.texture;
-		_dutyApply.interactable = characterOptionItem != null;
+		_dutyApply.interactable = characterOptionItem != null && (sync || _dutyQuery.Length == 0 ||
+			(MatchesDutyQuery(characterOptionItem) && _dutyTeam.Members.Contains(characterOptionItem)));
 	}
 
 	private void PreviewDuty(string key)
@@ -2241,6 +2248,7 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 			{
 				Plugin.CfgAdjutantChoiceId.Value = _dutyKey;
 			}
+			BlurDutySearch();
 			_adjutantModal.SetActive(value: false);
 			_dutyScroll.StopMovement();
 			ReleaseDutyBusts();
@@ -2273,6 +2281,7 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 		_l1Group.interactable = false;
 		_l1Group.blocksRaycasts = false;
 		SizeDuty();
+		ResetDutySearch();
 		BuildDutyRoster();
 		if (text != "$follow_pmc")
 		{
@@ -4090,7 +4099,7 @@ internal sealed class SchemeADeckHud : MonoBehaviour
 		{
 			_stage.RequestFaceExit();
 		}
-		if (Input.GetKeyDown(KeyCode.Escape))
+		if (Input.GetKeyDown(KeyCode.Escape) && !EditingDutySearch)
 		{
 			if (HasScreenLease)
 			{

@@ -53,8 +53,11 @@ $clientRefs = foreach ($lib in 'mscorlib','System','System.Core','netstandard','
     Join-Path $GameRoot "EscapeFromTarkov_Data/Managed/$lib.dll"
 }
 $clientRefs += @("$GameRoot/BepInEx/core/BepInEx.dll", "$clientOut/DestroyerAppearance.dll")
+$harmonyRefs = $clientRefs + "$GameRoot/BepInEx/core/0Harmony.dll"
 $transit = 'ExiliumTransit416.dll'
-Build-Module $transit @() ($clientRefs + "$GameRoot/BepInEx/core/0Harmony.dll") @("$source/Transit/ExiliumTransit416.cs")
+Build-Module $transit @() $harmonyRefs @("$source/Transit/ExiliumTransit416.cs")
+$vision = 'ExiliumVision416.dll'
+Build-Module $vision @() $harmonyRefs @("$source/Vision/ExiliumVision416.cs")
 $bridgeRefs = $clientRefs + "$GameRoot/BepInEx/plugins/DrakiaXYZ-BigBrain.dll"
 $bridge = 'Gfl2.Echelon.BigBrain.dll'
 Build-Module $bridge @('/nowarn:0649') $bridgeRefs @("$source/BigBrain/EchelonBigBrainPlugin.cs", "$source/BigBrain/MeleeLayer.cs")
@@ -85,5 +88,5 @@ $server = 'Exilium.Demo.Appearance.dll'
 Build-Module $server @('/nullable:annotations') ($serverLibs.Values | Sort-Object) $serverSources
 [void][IO.Directory]::CreateDirectory($serverOut)
 Copy-Item -LiteralPath "$Work/$bridge" -Destination $clientOut
-Copy-Item -LiteralPath "$Work/$transit" -Destination "$Output/BepInEx/plugins"
+Copy-Item -LiteralPath "$Work/$transit", "$Work/$vision" -Destination "$Output/BepInEx/plugins"
 Copy-Item -LiteralPath "$Work/$server" -Destination $serverOut
