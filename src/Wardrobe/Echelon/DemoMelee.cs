@@ -258,6 +258,12 @@ namespace Gfl2.Destroyer
         private static bool InsidePursuit(EchelonMemberState m, Vector3 point) =>
             (point - m.Commander.Position).sqrMagnitude < 50f * 50f;
 
+        private static bool NextCornerInside(EchelonMemberState m, BotMover mover)
+        {
+            var path = mover?.ActualPathController;
+            return path != null && path.HavePath && InsidePursuit(m, path.CurrentCorner());
+        }
+
         private static bool Eligible(EchelonMemberState m, EnemyInfo enemy, BladeState state, bool fast, bool pursuit)
         {
             var bot = m.BotOwner;
@@ -492,7 +498,7 @@ namespace Gfl2.Destroyer
             var mover = bot.Mover;
             if (pursuit && s.Owned && mover?.HasPathAndNoComplete == true &&
                 mover.LastPathSetTime == s.PathAt &&
-                (!InsidePursuit(m, s.PathEnd) || !InsidePursuit(m, mover.CurrentCornerPoint)))
+                (!InsidePursuit(m, s.PathEnd) || !NextCornerInside(m, mover)))
             { ReleaseBlade(m, s, true); return; }
             m.MeleeChargeUntil = now + .65f;
 
@@ -560,7 +566,7 @@ namespace Gfl2.Destroyer
                 s.PathAt = mover.LastPathSetTime;
                 s.Owned = true;
             }
-            if (pursuit && s.Owned && (!InsidePursuit(m, s.PathEnd) || !InsidePursuit(m, mover.CurrentCornerPoint)))
+            if (pursuit && s.Owned && (!InsidePursuit(m, s.PathEnd) || !NextCornerInside(m, mover)))
                 ReleaseBlade(m, s, true);
         }
 

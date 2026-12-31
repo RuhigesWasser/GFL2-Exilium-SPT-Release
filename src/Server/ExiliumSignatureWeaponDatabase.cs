@@ -9,6 +9,7 @@ using SPTarkov.Server.Core.DI;
 using SPTarkov.Server.Core.Models.Common;
 using SPTarkov.Server.Core.Models.Eft.Common;
 using SPTarkov.Server.Core.Models.Eft.Common.Tables;
+using SPTarkov.Server.Core.Models.Spt.Config;
 using SPTarkov.Server.Core.Models.Spt.Mod;
 using SPTarkov.Server.Core.Models.Spt.Tables;
 using SPTarkov.Server.Core.Models.Utils;
@@ -228,7 +229,7 @@ namespace Gfl2.CharacterAppearance.Server
             new("67dc2648ba5b79876906a166", ".50 BMG M903 SLAP"),
         };
 
-        // 14 groups with monotonic Lv.1 -> Lv.6 stat endpoints (HG Ergo capped at 100).
+        // 14 groups with monotonic Lv.1 -> Lv.6 stat endpoints (inverted PR #10 endpoints flipped; HG Ergo capped at 100).
         private static readonly GroupSpec[] GroupSpecs =
         {
             // Medic / Support (1..5)
@@ -258,6 +259,7 @@ namespace Gfl2.CharacterAppearance.Server
         private readonly TemplateTable templates;
         private readonly GlobalTable globals;
         private readonly LocaleTable locales;
+        private readonly QuestConfig quests;
         private readonly ISptLogger<ExiliumSignatureWeaponDatabase> log;
 
         private readonly Dictionary<int, SkeletonRuntime> skeletons = new();
@@ -271,12 +273,14 @@ namespace Gfl2.CharacterAppearance.Server
             TemplateTable templateTable,
             GlobalTable globalTable,
             LocaleTable localeTable,
+            QuestConfig questConfig,
             ISptLogger<ExiliumSignatureWeaponDatabase> logger)
         {
             customItemService = customItems;
             templates = templateTable;
             globals = globalTable;
             locales = localeTable;
+            quests = questConfig;
             log = logger;
             Instance = this;
         }
@@ -850,6 +854,10 @@ namespace Gfl2.CharacterAppearance.Server
                     log.Warning($"[ExiliumSigWeapons] Clone failed for {internalName}: {(res.Errors != null ? string.Join("; ", res.Errors) : "unknown")}");
                     return false;
                 }
+                // SPT 5.0 checks this list for hand-in targets even when the
+                // optional completion whitelist or blacklist is disabled.
+                foreach (var group in quests.RepeatableQuests)
+                    group.RewardBlacklist.Add(details.NewId);
                 zhLocaleOverrides[newTplStr + " Name"] = dispName;
                 zhLocaleOverrides[newTplStr + " ShortName"] = shortName;
                 zhLocaleOverrides[newTplStr + " Description"] = desc;

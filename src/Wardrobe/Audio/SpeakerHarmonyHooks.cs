@@ -58,6 +58,7 @@ namespace Gfl2.Destroyer
                     }
                 }
             }
+            LoadFootwearProfiles();
 
             if (manifest.version == 2)
             {
@@ -65,6 +66,19 @@ namespace Gfl2.Destroyer
                 catch (Exception e) { Rendering.Plugin.Log?.LogWarning("Optional FemaleVoiceBank unavailable: " + e.Message); }
             }
             voiceBanks = VoiceBankArchive.TryOpen(root);
+
+            if (owner?.Config != null)
+            {
+                teammateVoiceVolumeConfig = owner.Config.BindLocalized(
+                    "Audio",
+                    "TeammateVoiceVolume",
+                    1.0f,
+                    new BepInEx.Configuration.ConfigDescription(
+                        "[即时生效] 战局内友军/护航队友语音音量倍率（0 = 静音，1.0 = 默认，1.5 = 放大；与游戏声音设置中的“整体音量”和“聊天音量”叠乘，聊天音量在塔科夫默认值为 0，若听不到队友语音请先调高聊天音量；不影响敌方语音、枪声与脚步声）。",
+                        new BepInEx.Configuration.AcceptableValueRange<float>(0f, 1.5f)));
+                SetTeammateVoiceScale(teammateVoiceVolumeConfig.Value);
+                teammateVoiceVolumeConfig.SettingChanged += OnTeammateVoiceVolumeChanged;
+            }
 
             active = this;
             try
@@ -83,6 +97,35 @@ namespace Gfl2.Destroyer
                     // Only hook the non-inlined 2-arg Match(int, ETagFilter); the 8-arg overload is inlined in IL2CPP.
                     if (matchMethod.Name == "Match" && matchMethod.ReturnType == typeof(TaggedClip) && matchMethod.GetParameters().Length == 2)
                         hooks.Patch(matchMethod, postfix: new HarmonyMethod(typeof(CharacterAudio), nameof(AfterTagBankMatch)));
+                }
+                var tryGetTagged = AccessTools.Method(typeof(BaseSpeaker), "TryGetTaggedClip");
+                if (tryGetTagged != null)
+                {
+                    hooks.Patch(tryGetTagged,
+                        prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeginSpeakerTryGetTaggedClip)),
+                        postfix: new HarmonyMethod(typeof(CharacterAudio), nameof(AfterSpeakerTryGetTaggedClip)),
+                        finalizer: new HarmonyMethod(typeof(CharacterAudio), nameof(EndSpeakerPlay)));
+                }
+                var loopedSpeechPlay = AccessTools.Method(typeof(LoopedSpeechPlayer), "Play");
+                if (loopedSpeechPlay != null)
+                {
+                    hooks.Patch(loopedSpeechPlay,
+                        prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeforeLoopedSpeechPlay)));
+                }
+                var playerFrostbite = AccessTools.Method(typeof(Player), "PlayFrostbiteEffect");
+                if (playerFrostbite != null)
+                {
+                    hooks.Patch(playerFrostbite,
+                        prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeginPlayerFrostbiteEffect)),
+                        finalizer: new HarmonyMethod(typeof(CharacterAudio), nameof(EndPlayerFrostbiteEffect)));
+                }
+                var runddansType = AccessTools.TypeByName("Audio.AmbientSubsystem.GameEvents.RunddansEventAudioPlayer");
+                var runddansFrostbite = runddansType != null ? AccessTools.Method(runddansType, "PlayFrostbiteEffect") : null;
+                if (runddansFrostbite != null)
+                {
+                    hooks.Patch(runddansFrostbite,
+                        prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeginRunddansFrostbiteEffect)),
+                        finalizer: new HarmonyMethod(typeof(CharacterAudio), nameof(EndPlayerFrostbiteEffect)));
                 }
                 hooks.Patch(AccessTools.Method(typeof(Player), "Say"),
                     prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeforePlayerSay)));
@@ -109,14 +152,44 @@ namespace Gfl2.Destroyer
                     postfix: new HarmonyMethod(typeof(CharacterAudio), nameof(StepSamples)));
                 hooks.Patch(AccessTools.Method(typeof(ObservedPlayerAudioController), "PlayPhraseFromCommand"),
                     prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(TrackObserved)));
+                foreach (var obsVoiceName in new[] { "UpdateBreathStatus", "OnPlayerGetDamage", "OnPlayerDeath", "Say" })
+                {
+                    var obsVm = AccessTools.Method(typeof(ObservedPlayerAudioController), obsVoiceName);
+                    if (obsVm != null)
+                        hooks.Patch(obsVm, prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(TrackObserved)));
+                }
                 foreach (var name in new[] { "DefaultPlay", "PlaySoundBank" })
-                    hooks.Patch(AccessTools.Method(typeof(ObservedPlayerAudioController), name),
+                {
+                    var obsM = AccessTools.Method(typeof(ObservedPlayerAudioController), name);
+                    if (obsM != null)
+                        hooks.Patch(obsM,
+                            prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeginObservedSteps)),
+                            finalizer: new HarmonyMethod(typeof(CharacterAudio), nameof(EndObservedSteps)));
+                }
+                if (EftReflectionBindings.ObservedStepSoundMethod != null)
+                    hooks.Patch(EftReflectionBindings.ObservedStepSoundMethod,
                         prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeginObservedSteps)),
                         finalizer: new HarmonyMethod(typeof(CharacterAudio), nameof(EndObservedSteps)));
+                if (EftReflectionBindings.ObservedTurnSoundMethod != null)
+                    hooks.Patch(EftReflectionBindings.ObservedTurnSoundMethod,
+                        prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeginObservedSteps)),
+                        finalizer: new HarmonyMethod(typeof(CharacterAudio), nameof(EndObservedSteps)));
+                if (EftReflectionBindings.ObservedInitializeMethod != null)
+                {
+                    hooks.Patch(EftReflectionBindings.ObservedInitializeMethod,
+                        postfix: new HarmonyMethod(typeof(CharacterAudio), nameof(AfterObservedAudioInit)));
+                    hooks.Patch(EftReflectionBindings.ObservedInitializeMethod,
+                        postfix: new HarmonyMethod(typeof(CharacterAudio), nameof(TrackObserved)));
+                }
+                if (EftReflectionBindings.StepLayerPlayMethod != null)
+                    hooks.Patch(EftReflectionBindings.StepLayerPlayMethod,
+                        prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeforeSeasonalStepLayerPlay)));
                 foreach (var name in new[] { "DefaultPlay", "PlayStepSound" })
                     hooks.Patch(AccessTools.Method(typeof(Player), name),
                         prefix: new HarmonyMethod(typeof(CharacterAudio), nameof(BeginLocalSteps)),
                         finalizer: new HarmonyMethod(typeof(CharacterAudio), nameof(EndLocalSteps)));
+
+                PatchConsumableAudio();
 
                 PatchLocalBreath(hooks);
                 int enemyPacks = sourcePhrases.Keys.Count(k => k.StartsWith("gfl2.enemy.", StringComparison.Ordinal));
@@ -125,6 +198,8 @@ namespace Gfl2.Destroyer
             }
             catch
             {
+                if (teammateVoiceVolumeConfig != null)
+                    teammateVoiceVolumeConfig.SettingChanged -= OnTeammateVoiceVolumeChanged;
                 hooks.UnpatchSelf();
                 female?.Dispose();
                 active = null;
@@ -1506,6 +1581,127 @@ namespace Gfl2.Destroyer
             __result = MapVoice(__result, spk, trig);
         }
 
+        private static void BeginSpeakerTryGetTaggedClip(BaseSpeaker __instance, EPhraseTrigger trigger, out SpeakerPlayState __state)
+        {
+            __state = new SpeakerPlayState
+            {
+                TriggerOverride = activeTriggerOverride,
+                CustomKeyOverride = customTriggerKeyOverride,
+                ExactClipOverride = exactRelativeClipOverride,
+                ExactLabelOverride = exactTriggerLabelOverride,
+                CallSource = activeCallSource,
+                PrevVoiceSpeaker = activeVoiceSpeaker,
+                PrevVoiceTrigger = activeVoiceTrigger,
+            };
+            activeTriggerOverride = null;
+            activeVoiceSpeaker = __instance;
+            activeVoiceTrigger = trigger;
+            if (string.IsNullOrEmpty(activeCallSource)) activeCallSource = "EFT.TryGetTaggedClip";
+        }
+
+        private static void AfterSpeakerTryGetTaggedClip(BaseSpeaker __instance, EPhraseTrigger trigger, ref TaggedClip __result)
+        {
+            // Only map here if AfterTagBankMatch did not already consume activeVoiceSpeaker (e.g. IL2CPP-inlined Match).
+            if (__result == null || activeVoiceSpeaker == null) return;
+            activeVoiceSpeaker = null;
+            __result = MapVoice(__result, __instance, trigger);
+        }
+
+        private static void BeforeLoopedSpeechPlay(Player player)
+        {
+            try { if (player != null) active?.Track(player); } catch { }
+        }
+
+        private static bool BeginPlayerFrostbiteEffect(Player __instance, out FrostbitePlayState __state)
+        {
+            __state = new FrostbitePlayState
+            {
+                PrevVoiceSpeaker = activeVoiceSpeaker,
+                PrevVoiceTrigger = activeVoiceTrigger,
+                PrevFrostbite = activeFrostbitePhysiological,
+            };
+            try
+            {
+                if (!Rendering.RaidWorldReady.IsBattleRaid) return true;
+                var self = active;
+                if (self == null || __instance == null) return true;
+                self.Track(__instance);
+                var speaker = __instance.Speaker;
+                var choice = self.SpeakerChoice(speaker) ?? self.owner?.AudioChoice(__instance);
+                if (choice == null) return true;
+                var disp = self.ResolveVoiceDisposition(speaker, __instance, choice);
+                if (disp.Mode == VoiceRouteMode.NativePassThrough ||
+                    disp.Mode == VoiceRouteMode.NativeHelmetB3 ||
+                    disp.Mode == VoiceRouteMode.NativeHelmetB5)
+                    return true;
+                if (disp.Mode == VoiceRouteMode.SilentGuard)
+                {
+                    self.LogTelemetry(speaker, __instance, choice, disp, "EFT.Frostbite", "Frozen", "FrozenShiver", "BLOCKED_SILENT");
+                    return false;
+                }
+                // CustomVoicePack: never allow raw vanilla male shivering (freeze_breath / freeze_teeth) to play,
+                // even if IL2CPP inlines TagBank.Match or plays BetterAudio directly without BaseSpeaker!
+                if (self.sourcePhrases.TryGetValue(disp.VoiceKey + "/JP", out var shPhrases) &&
+                    shPhrases.TryGetValue("FrozenShiver", out var shPh) &&
+                    shPh?.files != null && shPh.files.Length > 0)
+                {
+                    self.PlayCustomTrigger(__instance, "FrozenShiver", urgent: false);
+                }
+                else
+                {
+                    self.LogTelemetry(speaker, __instance, choice, disp, "EFT.Frostbite", "Frozen", "FrozenShiver", "SKIPPED_NO_FROZEN_SHIVER");
+                }
+                return false;
+            }
+            catch { return true; }
+        }
+
+        private static bool BeginRunddansFrostbiteEffect(out FrostbitePlayState __state)
+        {
+            __state = new FrostbitePlayState
+            {
+                PrevVoiceSpeaker = activeVoiceSpeaker,
+                PrevVoiceTrigger = activeVoiceTrigger,
+                PrevFrostbite = activeFrostbitePhysiological,
+            };
+            try
+            {
+                if (!Rendering.RaidWorldReady.IsBattleRaid) return true;
+                var self = active;
+                var main = self?.CurrentWorld()?.MainPlayer;
+                if (self == null || main == null) return true;
+                self.Track(main);
+                var speaker = main.Speaker;
+                var choice = self.SpeakerChoice(speaker) ?? self.owner?.AudioChoice(main);
+                if (choice == null) return true;
+                var disp = self.ResolveVoiceDisposition(speaker, main, choice);
+                if (disp.Mode == VoiceRouteMode.NativePassThrough ||
+                    disp.Mode == VoiceRouteMode.NativeHelmetB3 ||
+                    disp.Mode == VoiceRouteMode.NativeHelmetB5)
+                    return true;
+                if (disp.Mode == VoiceRouteMode.SilentGuard) return false;
+                if (self.sourcePhrases.TryGetValue(disp.VoiceKey + "/JP", out var shPhrases) &&
+                    shPhrases.TryGetValue("FrozenShiver", out var shPh) &&
+                    shPh?.files != null && shPh.files.Length > 0)
+                {
+                    self.PlayCustomTrigger(main, "FrozenShiver", urgent: false);
+                }
+                else
+                {
+                    self.LogTelemetry(speaker, main, choice, disp, "EFT.RunddansFrostbite", "Frozen", "FrozenShiver", "SKIPPED_NO_FROZEN_SHIVER");
+                }
+                return false;
+            }
+            catch { return true; }
+        }
+
+        private static void EndPlayerFrostbiteEffect(FrostbitePlayState __state)
+        {
+            activeVoiceSpeaker = __state.PrevVoiceSpeaker;
+            activeVoiceTrigger = __state.PrevVoiceTrigger;
+            activeFrostbitePhysiological = __state.PrevFrostbite;
+        }
+
         private static void TrySwapDirectClip(BaseSpeaker speaker, EPhraseTrigger trigger, int index, ref SpeakerPlayState state)
         {
             if (speaker?.PhrasesBanks == null || index < 0) return;
@@ -2026,6 +2222,44 @@ namespace Gfl2.Destroyer
             }
         }
 
+        private TaggedClip MakeSilentFriendlyClip(TaggedClip template, float length, int falloff)
+        {
+            return new TaggedClip
+            {
+                Clip = GetSilentDeathPlaceholder(),
+                Length = length,
+                NetId = template.NetId,
+                Mask = template.Mask,
+                Volume = 0f,
+                Falloff = falloff,
+                Exclude = template.Exclude
+            };
+        }
+
+        private TaggedClip ScaleFriendlyNativeClip(TaggedClip original, EPhraseTrigger trigger)
+        {
+            if (original == null || original.Clip == null) return original;
+            float friendlyScale = EffectiveTeammateVoiceScale;
+            if (friendlyScale <= 0.001f)
+                return MakeSilentFriendlyClip(
+                    original,
+                    original.Length > 0.05f ? original.Length : original.Clip.length,
+                    original.Falloff > 5 ? original.Falloff : 5);
+            float linScale = trigger == EPhraseTrigger.OnBreath ? Mathf.Clamp01(friendlyScale) : friendlyScale;
+            if (Mathf.Abs(linScale - 1f) <= 0.001f) return original;
+            float baseVol = original.Volume > 0.05f ? original.Volume : 1f;
+            return new TaggedClip
+            {
+                Clip = original.Clip,
+                Length = original.Length,
+                NetId = original.NetId,
+                Mask = original.Mask,
+                Volume = Mathf.Clamp01(baseVol * linScale),
+                Falloff = original.Falloff,
+                Exclude = original.Exclude
+            };
+        }
+
         internal static TaggedClip MapVoice(TaggedClip original, BaseSpeaker speaker, EPhraseTrigger trigger)
         {
             var self = active;
@@ -2050,7 +2284,7 @@ namespace Gfl2.Destroyer
                     self.LogTelemetry(speaker, speakerPlayer, null, new VoiceDisposition { Mode = VoiceRouteMode.NativePassThrough },
                         callSrc, realTrigger.ToString(), realTrigger.ToString(), "PLAYED_VANILLA",
                         original?.Clip?.name ?? "", original?.Clip != null ? original.Clip.length : 0f, "No:VanillaNoSubtitle");
-                    return original;
+                    return (!isLocal && isFriendly) ? self.ScaleFriendlyNativeClip(original, realTrigger) : original;
                 }
 
                 var disp = self.ResolveVoiceDisposition(speaker, speakerPlayer, choice);
@@ -2063,7 +2297,7 @@ namespace Gfl2.Destroyer
                         subStat = VoiceSubtitleOverlay.NotifyNativeBossVoicePlayed(speaker, choice, realTrigger, original.Clip.length, speakerPlayer, actorRole, original.Falloff);
                     self.LogTelemetry(speaker, speakerPlayer, choice, disp, callSrc, realTrigger.ToString(), realTrigger.ToString(),
                         "PLAYED_NATIVE", original?.Clip?.name ?? "", original?.Clip != null ? original.Clip.length : 0f, subStat);
-                    return original;
+                    return (!isLocal && isFriendly) ? self.ScaleFriendlyNativeClip(original, realTrigger) : original;
                 }
 
                 TaggedClip template = original;
@@ -2090,25 +2324,84 @@ namespace Gfl2.Destroyer
 
                 if (disp.Mode == VoiceRouteMode.NativeHelmetB3 || disp.Mode == VoiceRouteMode.NativeHelmetB5)
                 {
-                    if (original == null || original.Clip == null || realTrigger == EPhraseTrigger.OnBreath) return original;
+                    if (original == null || original.Clip == null || realTrigger == EPhraseTrigger.OnBreath)
+                        return (!isLocal && isFriendly) ? self.ScaleFriendlyNativeClip(original, realTrigger) : original;
                     var hClip = self.GetOrCreateHelmetClip(original.Clip, disp.Mode == VoiceRouteMode.NativeHelmetB5);
-                    if (hClip == null) return original;
+                    if (hClip == null)
+                        return (!isLocal && isFriendly) ? self.ScaleFriendlyNativeClip(original, realTrigger) : original;
                     self.LogTelemetry(speaker, speakerPlayer, choice, disp, callSrc, realTrigger.ToString(), realTrigger.ToString(),
                         disp.Mode == VoiceRouteMode.NativeHelmetB5 ? "PLAYED_HELMET_B5" : "PLAYED_HELMET_B3",
                         original.Clip.name, hClip.length);
+                    float hVol = original.Volume;
+                    if (!isLocal && isFriendly)
+                    {
+                        float helmetScale = self.EffectiveTeammateVoiceScale;
+                        if (helmetScale <= 0.001f)
+                            return self.MakeSilentFriendlyClip(original, original.Length > 0.05f ? original.Length : hClip.length, original.Falloff > 5 ? original.Falloff : 5);
+                        hVol = Mathf.Clamp01((hVol > 0.05f ? hVol : 1f) * helmetScale);
+                    }
                     return new TaggedClip
                     {
                         Clip = hClip,
                         Length = original.Length > 0.05f ? original.Length : hClip.length,
                         NetId = original.NetId,
                         Mask = original.Mask,
-                        Volume = original.Volume,
+                        Volume = hVol,
                         Falloff = original.Falloff,
                         Exclude = original.Exclude
                     };
                 }
 
                 bool hasCustomKey = !string.IsNullOrEmpty(customTriggerKeyOverride);
+                // SPT 5.0 FrostbiteEffectAudioPlayer plays raw male shivering/teeth-chattering clips directly.
+                // Never leak raw male shivering for custom-voiced dolls, and never spam long spoken Frozen sentences!
+                // Route cleanly to dedicated "FrozenShiver" once TTS shivering assets exist; silent placeholder until then.
+                if (!hasCustomKey && activeFrostbitePhysiological)
+                {
+                    AudioClip shiverClip = null;
+                    string shiverRel = null;
+                    if (self.sourcePhrases.TryGetValue(disp.VoiceKey + "/JP", out var shPhrases) &&
+                        shPhrases.TryGetValue("FrozenShiver", out var shPh) &&
+                        shPh?.files != null && shPh.files.Length > 0)
+                    {
+                        shiverClip = self.TryLoadFromPool(disp.VoiceKey + "/FrozenShiver", shPh.files, out shiverRel);
+                    }
+                    if (shiverClip == null)
+                    {
+                        self.LogTelemetry(speaker, speakerPlayer, choice, disp, callSrc, "Frozen", "FrozenShiver", "SKIPPED_NO_FROZEN_SHIVER");
+                        return new TaggedClip
+                        {
+                            Clip = self.GetSilentDeathPlaceholder(),
+                            Length = 0.25f,
+                            NetId = template.NetId,
+                            Mask = template.Mask,
+                            Volume = 0f,
+                            Falloff = 4,
+                            Exclude = template.Exclude
+                        };
+                    }
+                    self.LogTelemetry(speaker, speakerPlayer, choice, disp, callSrc, "Frozen", "FrozenShiver", "PLAYED_FROZEN_SHIVER", shiverRel ?? "", shiverClip.length, "No:Frostbite");
+                    float shiverLen = Mathf.Clamp(shiverClip.length, 0.30f, 4.5f);
+                    float shiverVol = Mathf.Min(template.Volume > 0.05f ? template.Volume : 0.55f, 0.65f);
+                    int shiverFalloff = Mathf.Min(template.Falloff > 5 ? template.Falloff : 14, 18);
+                    if (!isLocal && isFriendly)
+                    {
+                        float shiverScale = Mathf.Clamp01(self.EffectiveTeammateVoiceScale);
+                        if (shiverScale <= 0.001f)
+                            return self.MakeSilentFriendlyClip(template, shiverLen, shiverFalloff);
+                        shiverVol = Mathf.Clamp01(shiverVol * shiverScale);
+                    }
+                    return new TaggedClip
+                    {
+                        Clip = shiverClip,
+                        Length = shiverLen,
+                        NetId = template.NetId,
+                        Mask = template.Mask,
+                        Volume = shiverVol,
+                        Falloff = shiverFalloff,
+                        Exclude = template.Exclude
+                    };
+                }
                 if (!hasCustomKey && realTrigger == EPhraseTrigger.OnBreath)
                 {
                     float nowBreath = Time.unscaledTime;
@@ -2119,9 +2412,21 @@ namespace Gfl2.Destroyer
                     if (!isFriendly && speaker != null)
                     {
                         // Keep charging enemy bosses (e.g. Tagilla / Voymastina) audibly breathing without muting their approach!
+                        // When throttled, ALWAYS return a silent placeholder — never return original vanilla male breath!
                         float minEnemyBreathGap = isBossEnemy ? 5.5f : 14.0f;
                         if (self.lastEnemyBreathTime.TryGetValue(speaker, out float prevBreath) && (nowBreath - prevBreath) < minEnemyBreathGap)
-                            return original;
+                        {
+                            return new TaggedClip
+                            {
+                                Clip = self.GetSilentDeathPlaceholder(),
+                                Length = 0.25f,
+                                NetId = template.NetId,
+                                Mask = template.Mask,
+                                Volume = 0f,
+                                Falloff = 4,
+                                Exclude = template.Exclude
+                            };
+                        }
                         self.lastEnemyBreathTime[speaker] = nowBreath;
                     }
                     else if (!isLocal && isFriendly && speaker != null)
@@ -2164,8 +2469,21 @@ namespace Gfl2.Destroyer
                         self.lastEscortBreathTime[speaker] = nowBreath;
                     }
 
-                    AudioClip breathClip = self.ResolveBreathTake(disp.VoiceKey, disp.IsEnemyPack, template, out string breathRel);
-                    if (breathClip == null) return original;
+                    AudioClip breathClip = self.ResolveBreathTake(disp.VoiceKey, disp.IsEnemyPack, template, out string breathRel, speakerPlayer);
+                    if (breathClip == null)
+                    {
+                        self.LogTelemetry(speaker, speakerPlayer, choice, disp, callSrc, "OnBreath", "OnBreath", "SKIPPED_NO_BREATH_CLIP");
+                        return new TaggedClip
+                        {
+                            Clip = self.GetSilentDeathPlaceholder(),
+                            Length = 0.25f,
+                            NetId = template.NetId,
+                            Mask = template.Mask,
+                            Volume = 0f,
+                            Falloff = 4,
+                            Exclude = template.Exclude
+                        };
+                    }
                     if (isLocal && !IsLocalBreathReady(template, breathClip)) return original;
                     if (speaker != null)
                         self.speakerActiveTrigger[speaker] = EPhraseTrigger.OnBreath;
@@ -2183,6 +2501,13 @@ namespace Gfl2.Destroyer
                     {
                         outBreathVol = Mathf.Min(template.Volume > 0.05f ? template.Volume : 0.24f, 0.26f);
                         outBreathFalloff = Mathf.Min(template.Falloff > 5 ? template.Falloff : 11, 12);
+                        float breathScale = Mathf.Clamp01(self.EffectiveTeammateVoiceScale);
+                        if (breathScale <= 0.001f)
+                            return self.MakeSilentFriendlyClip(
+                                template,
+                                Mathf.Clamp(breathClip.length, 0.30f, breathRel == "female_bank:OnBreath" ? 4.2f : 10.0f),
+                                outBreathFalloff);
+                        outBreathVol = Mathf.Clamp01(outBreathVol * breathScale);
                     }
                     else
                     {
@@ -2190,10 +2515,11 @@ namespace Gfl2.Destroyer
                         outBreathFalloff = LocalBreathFalloff(template);
                     }
 
+                    float maxBreathLen = breathRel == "female_bank:OnBreath" ? 4.2f : 10.0f;
                     return new TaggedClip
                     {
                         Clip = breathClip,
-                        Length = Mathf.Clamp(breathClip.length, 0.30f, 4.2f),
+                        Length = Mathf.Clamp(breathClip.length, 0.30f, maxBreathLen),
                         NetId = template.NetId,
                         Mask = template.Mask,
                         Volume = outBreathVol,
@@ -2301,14 +2627,19 @@ namespace Gfl2.Destroyer
                 }
 
                 int effFalloff = template.Falloff > 5 ? template.Falloff : 65;
+                float friendlyScale = (!isLocal && isFriendly) ? self.EffectiveTeammateVoiceScale : 1f;
                 if (!isLocal && isFriendly)
                 {
                     effFalloff = Mathf.Max(effFalloff, 125);
                     var mainListener = self.CurrentWorld()?.MainPlayer;
-                    if (mainListener != null && speakerPlayer != null && !IsNonSpeechTrigger(displayTrigger))
+                    if (friendlyScale > 0.001f && mainListener != null && speakerPlayer != null && !IsNonSpeechTrigger(displayTrigger))
                     {
                         float distToMain = Vector3.Distance(mainListener.Position, speakerPlayer.Position);
                         self.PlaySquadRadioEarpieceAssist(speaker, clip, distToMain);
+                    }
+                    else if (friendlyScale <= 0.001f && speaker != null)
+                    {
+                        self.StopSquadRadioForSpeaker(speaker);
                     }
                 }
                 string subtitleStatus = "No:NoPath";
@@ -2320,7 +2651,7 @@ namespace Gfl2.Destroyer
                 }
 
 
-                // Notify Step-0 SquadInteractiveDirector with exact clip duration for zero-overlap replies & companion reactions
+                // Notify SquadInteractiveDirector with exact clip duration for zero-overlap replies & companion reactions
                 if (isLocal && speakerPlayer != null)
                     SquadInteractiveDirector.Instance?.NotifyLocalClipPlayed(speakerPlayer, displayTrigger, telemEffKey, clip.length, callSrc);
                 else if (!isLocal && isFriendly && speakerPlayer != null)
@@ -2366,8 +2697,16 @@ namespace Gfl2.Destroyer
                     displayTrigger != EPhraseTrigger.OnBreath)
                     FacialExpressionEngine.TrackRaidSpeech(speakerPlayer, clip, null, false);
                 float outVolume = template.Volume > 0.05f ? template.Volume : 1f;
-                if (!isLocal && isFriendly && !IsNonSpeechTrigger(displayTrigger))
-                    outVolume = Mathf.Max(outVolume, 1.0f);
+                if (!isLocal && isFriendly)
+                {
+                    bool nonSpeech = IsNonSpeechTrigger(displayTrigger);
+                    if (!nonSpeech)
+                        outVolume = Mathf.Max(outVolume, 1.0f);
+                    if (friendlyScale <= 0.001f)
+                        return self.MakeSilentFriendlyClip(template, scheduledLen, effFalloff);
+                    float linScale = nonSpeech ? Mathf.Clamp01(friendlyScale) : friendlyScale;
+                    outVolume = Mathf.Clamp01(outVolume * linScale);
+                }
 
                 return new TaggedClip
                 {
@@ -2404,18 +2743,39 @@ namespace Gfl2.Destroyer
             catch { }
         }
 
+        private static float ComputeFriendlyExtraBoostDb(float scale)
+        {
+            return scale > 1.001f ? 20f * Mathf.Log10(scale) : 0f;
+        }
+
+        private static void ClearFriendlySpeechState(SavedMetaXrState saved)
+        {
+            if (saved == null) return;
+            saved.FriendlySpeechActive = false;
+            saved.HasMetaBoost = false;
+            saved.CloseBoostDb = 0f;
+            saved.UnscaledPreVol = 0f;
+            saved.ActiveClip = null;
+            saved.Source = null;
+            saved.MetaSrc = null;
+        }
+
         private static void RestoreMetaXrIfModified(BetterSource bs, object metaSrc)
         {
-            if (bs == null || metaSrc == null) return;
-            if (!TryGetSavedMetaXr(bs, out var saved) || !saved.ModifiedByUs) return;
-            try
+            if (bs == null) return;
+            if (!TryGetSavedMetaXr(bs, out var saved)) return;
+            if (metaSrc != null && saved.ModifiedByUs)
             {
-                if (metaGainBoostProp != null) metaGainBoostProp.SetValue(metaSrc, saved.OrigGainBoostDb, null);
-                if (metaReverbSendProp != null) metaReverbSendProp.SetValue(metaSrc, saved.OrigReverbSendDb, null);
-                saved.ModifiedByUs = false;
-                bs.UpdateParameters();
+                try
+                {
+                    if (metaGainBoostProp != null) metaGainBoostProp.SetValue(metaSrc, saved.OrigGainBoostDb, null);
+                    if (metaReverbSendProp != null) metaReverbSendProp.SetValue(metaSrc, saved.OrigReverbSendDb, null);
+                    saved.ModifiedByUs = false;
+                    bs.UpdateParameters();
+                }
+                catch { }
             }
-            catch { }
+            ClearFriendlySpeechState(saved);
         }
 
         private static void OnSpeechSourceReleased(BetterSource bs)
@@ -2424,13 +2784,15 @@ namespace Gfl2.Destroyer
             try
             {
                 object spatializer = betterSourceSpatializerField?.GetValue(bs);
-                if (spatializer != null && metaSpatialSourceField != null)
-                {
-                    object metaSrc = metaSpatialSourceField.GetValue(spatializer);
-                    RestoreMetaXrIfModified(bs, metaSrc);
-                }
+                object metaSrc = (spatializer != null && metaSpatialSourceField != null)
+                    ? metaSpatialSourceField.GetValue(spatializer)
+                    : null;
+                RestoreMetaXrIfModified(bs, metaSrc);
             }
-            catch { }
+            catch
+            {
+                if (TryGetSavedMetaXr(bs, out var st)) ClearFriendlySpeechState(st);
+            }
             try
             {
                 bs.ReleaseRequested -= (Action<BetterSource>)OnSpeechSourceReleased;
@@ -2439,7 +2801,54 @@ namespace Gfl2.Destroyer
             savedMetaXrBySourcePtr.Remove(bs.Pointer);
         }
 
-        // Issue #14 fix: EFT's CreateSpeechSource copies Head.localRotation into world transform.rotation (and
+        partial void OnTeammateVoiceScaleChanged()
+        {
+            float scale = EffectiveTeammateVoiceScale;
+            float linScale = Mathf.Clamp01(scale);
+            float extraBoostDb = ComputeFriendlyExtraBoostDb(scale);
+            for (int i = activeFriendlySpeechStates.Count - 1; i >= 0; i--)
+            {
+                var saved = activeFriendlySpeechStates[i];
+                var bs = saved?.Source;
+                if (saved == null || !saved.FriendlySpeechActive || bs == null)
+                {
+                    activeFriendlySpeechStates.RemoveAt(i);
+                    continue;
+                }
+                try
+                {
+                    var unitySrc = bs.Source1;
+                    bool sameClip = unitySrc != null && unitySrc.isPlaying &&
+                                    saved.ActiveClip != null &&
+                                    WardrobeIl2CppCompat.SameNative(unitySrc.clip, saved.ActiveClip);
+                    if (!sameClip)
+                    {
+                        ClearFriendlySpeechState(saved);
+                        activeFriendlySpeechStates.RemoveAt(i);
+                        continue;
+                    }
+
+                    float targetPre = scale <= 0.001f ? 0f : saved.UnscaledPreVol * linScale;
+                    bs._preEffectsVolume = targetPre;
+                    bs.UpdateSourceVolume(1f);
+                    if (scale <= 0.001f)
+                        unitySrc.volume = 0f;
+
+                    if (saved.HasMetaBoost && saved.ModifiedByUs && saved.MetaSrc != null && metaGainBoostProp != null)
+                    {
+                        metaGainBoostProp.SetValue(saved.MetaSrc, saved.OrigGainBoostDb + saved.CloseBoostDb + extraBoostDb, null);
+                        bs.UpdateParameters();
+                    }
+                }
+                catch
+                {
+                    ClearFriendlySpeechState(saved);
+                    activeFriendlySpeechStates.RemoveAt(i);
+                }
+            }
+        }
+
+        // EFT's CreateSpeechSource copies Head.localRotation into world transform.rotation (and
         // TransformPositionTracker only tracks position, never rotation), while PlaySpeechFromTime applies
         // DirectivityIntensity=0.5f + indoor MetaXR room acoustics. For close-range friendly escorts this made
         // 1.4-5m speech sound off-axis and recessed/distant. Keep full 3D HRTF directionality (spatialBlend=1,
@@ -2457,7 +2866,8 @@ namespace Gfl2.Destroyer
                     return;
 
                 // Confirm PlaySpeechFromTime actually committed this clip (did not early-return via IsOutOfProtagonistsRange)
-                if (bs.Source1 == null || !bs.Source1.isPlaying || !WardrobeIl2CppCompat.SameNative(bs.Source1.clip, __0.Clip))
+                var unitySrc = bs.Source1;
+                if (unitySrc == null || !unitySrc.isPlaying || !WardrobeIl2CppCompat.SameNative(unitySrc.clip, __0.Clip))
                     return;
 
                 object spatializer = betterSourceSpatializerField?.GetValue(bs);
@@ -2469,7 +2879,7 @@ namespace Gfl2.Destroyer
                 // Always restore any prior per-source MetaXR tweaks before deciding whether this playback qualifies.
                 RestoreMetaXrIfModified(bs, metaSrc);
 
-                if (__instance.IsYourPlayer || __0.Volume <= 0.01f)
+                if (__instance.IsYourPlayer || __0.Volume <= 0.0005f)
                     return;
 
                 bool isFriendlyEscort = EchelonRuntime.TryGetMember(__instance.ProfileId, out _) ||
@@ -2477,8 +2887,32 @@ namespace Gfl2.Destroyer
                 if (!isFriendlyEscort)
                     return;
 
+                bool isNonSpeech = __instance.Speaker != null &&
+                                   self.speakerActiveTrigger.TryGetValue(__instance.Speaker, out var actTr) &&
+                                   IsNonSpeechTrigger(actTr);
+
+                var saved = GetOrCreateSavedMetaXr(bs);
+                if (!saved.ReleaseHooked)
+                {
+                    bs.ReleaseRequested += (Action<BetterSource>)OnSpeechSourceReleased;
+                    saved.ReleaseHooked = true;
+                }
+
+                float friendlyScale = self.EffectiveTeammateVoiceScale;
+                float effLin = Mathf.Clamp01(friendlyScale);
+                float curPre = bs._preEffectsVolume;
+                saved.UnscaledPreVol = effLin > 0.001f ? (curPre / effLin) : curPre;
+                saved.ActiveClip = __0.Clip;
+                saved.Source = bs;
+                saved.MetaSrc = metaSrc;
+                saved.FriendlySpeechActive = true;
+                saved.HasMetaBoost = false;
+                saved.CloseBoostDb = 0f;
+                if (!activeFriendlySpeechStates.Contains(saved))
+                    activeFriendlySpeechStates.Add(saved);
+
                 // Skip breath/non-speech triggers cleanly (require known active speech trigger or custom clip name)
-                if (__instance.Speaker != null && self.speakerActiveTrigger.TryGetValue(__instance.Speaker, out var actTr) && IsNonSpeechTrigger(actTr))
+                if (isNonSpeech)
                     return;
 
                 var main = self.CurrentWorld()?.MainPlayer;
@@ -2497,27 +2931,24 @@ namespace Gfl2.Destroyer
                     float distM = Vector3.Distance(main.Position, headPos);
                     if (float.IsNaN(distM) || float.IsInfinity(distM)) return;
 
-                    var saved = GetOrCreateSavedMetaXr(bs);
                     if (!saved.ModifiedByUs)
                     {
                         saved.OrigGainBoostDb = (float)metaGainBoostProp.GetValue(metaSrc, null);
                         saved.OrigReverbSendDb = (float)metaReverbSendProp.GetValue(metaSrc, null);
                     }
-                    if (!saved.ReleaseHooked)
-                    {
-                        bs.ReleaseRequested += (Action<BetterSource>)OnSpeechSourceReleased;
-                        saved.ReleaseHooked = true;
-                    }
 
                     float closeT = Mathf.Clamp01((distM - 6.0f) / 18.0f);
                     float boostDb = Mathf.Lerp(4.5f, 1.5f, closeT);
+                    float extraBoostDb = ComputeFriendlyExtraBoostDb(friendlyScale);
                     float maxCloseRev = Mathf.Lerp(-12.0f, -6.0f, closeT);
                     float targetRev = Mathf.Min(saved.OrigReverbSendDb, maxCloseRev);
 
                     try
                     {
-                        metaGainBoostProp.SetValue(metaSrc, saved.OrigGainBoostDb + boostDb, null);
+                        metaGainBoostProp.SetValue(metaSrc, saved.OrigGainBoostDb + boostDb + extraBoostDb, null);
                         metaReverbSendProp.SetValue(metaSrc, targetRev, null);
+                        saved.CloseBoostDb = boostDb;
+                        saved.HasMetaBoost = true;
                         saved.ModifiedByUs = true;
                         bs.UpdateParameters();
                     }

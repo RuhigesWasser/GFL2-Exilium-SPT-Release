@@ -26,12 +26,71 @@ namespace Gfl2.Destroyer
             public float Gain;
         }
 
+        private static readonly int[] EftVolumeDbSteps = { -80, -40, -30, -25, -20, -17, -11, -8, -5, -2, 0 };
         private readonly List<VoiceOutput> voiceOutputs = new List<VoiceOutput>(8);
         private readonly AudioMixerGroup[] voiceGroups = new AudioMixerGroup[VoiceGroupNames.Length];
         private readonly float[] voiceGroupRetry = new float[VoiceGroupNames.Length];
         private AudioMixer voiceMaster;
         private volatile bool resetVoiceMixer;
         private bool voiceDeviceSubscribed;
+        private float teammateVoiceScale = 1f;
+        private float eftChatVolumeScale = 1f;
+        private int lastEftChatVolume = -1;
+
+        internal float TeammateVoiceScale => teammateVoiceScale;
+        internal float EffectiveTeammateVoiceScale
+        {
+            get
+            {
+                RefreshEftChatVolume(false);
+                return teammateVoiceScale * eftChatVolumeScale;
+            }
+        }
+        partial void OnTeammateVoiceScaleChanged();
+
+        private static float ConvertEftVolumeStepToLinear(int step)
+        {
+            if (step <= 0) return 0f;
+            if (step >= EftVolumeDbSteps.Length - 1) return 1f;
+            int db = EftVolumeDbSteps[step];
+            return db <= -79 ? 0f : Mathf.Pow(10f, db / 20f);
+        }
+
+        private bool RefreshEftChatVolume(bool notifyOnChange)
+        {
+            try
+            {
+                var settings = Singleton<SettingsManager>.Instantiated ? Singleton<SettingsManager>.Instance?.Sound?.Settings : null;
+                if (settings == null || settings.ChatVolume == null) return false;
+                int step = settings.ChatVolume.Value;
+                if (step < 0) step = 0;
+                else if (step >= EftVolumeDbSteps.Length) step = EftVolumeDbSteps.Length - 1;
+                if (step == lastEftChatVolume) return false;
+                lastEftChatVolume = step;
+                eftChatVolumeScale = ConvertEftVolumeStepToLinear(step);
+                if (notifyOnChange)
+                {
+                    if (voiceOutputs.Count != 0) SyncVoiceOutputs(null);
+                    OnTeammateVoiceScaleChanged();
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal void SetTeammateVoiceScale(float value)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value)) value = 1f;
+            float clamped = Mathf.Clamp(value, 0f, 1.5f);
+            if (Math.Abs(teammateVoiceScale - clamped) <= 0.0001f) return;
+            teammateVoiceScale = clamped;
+            RefreshEftChatVolume(false);
+            if (voiceOutputs.Count != 0) SyncVoiceOutputs(null);
+            OnTeammateVoiceScaleChanged();
+        }
 
         private void OnVoiceDeviceChanged(bool deviceChanged) => resetVoiceMixer = true;
 
@@ -72,7 +131,8 @@ namespace Gfl2.Destroyer
 
         internal void TickVoiceOutputs()
         {
-            if (voiceOutputs.Count != 0) SyncVoiceOutputs(null);
+            bool chatChanged = RefreshEftChatVolume(true);
+            if (!chatChanged && voiceOutputs.Count != 0) SyncVoiceOutputs(null);
         }
 
         private void SyncVoiceOutputs(AudioSource starting)
@@ -88,8 +148,11 @@ namespace Gfl2.Destroyer
                     Array.Clear(voiceGroupRetry, 0, voiceGroupRetry.Length);
                 }
                 var settings = Singleton<SettingsManager>.Instantiated ? Singleton<SettingsManager>.Instance?.Sound?.Settings : null;
+                RefreshEftChatVolume(false);
+                float effectiveTeammateScale = teammateVoiceScale * eftChatVolumeScale;
                 bool silent = !master || settings == null || settings.OverallVolume.Value <= 0;
                 bool uiSilent = silent || settings.InterfaceVolume.Value <= 0;
+                bool earpieceSilent = silent || effectiveTeammateScale <= 0.001f;
                 bool paused = Gfl2Bool.AudioListenerPause();
                 for (int i = voiceOutputs.Count - 1; i >= 0; --i)
                 {
@@ -105,8 +168,14 @@ namespace Gfl2.Destroyer
                     {
                         var group = ResolveVoiceGroup(output.Bus);
                         if (group && source.outputAudioMixerGroup != group) source.outputAudioMixerGroup = group;
-                        bool held = !group || source.outputAudioMixerGroup != group || (output.Bus == VoiceBus.UI ? uiSilent : silent);
-                        float gain = held ? 0f : output.Gain;
+                        bool busSilent = output.Bus == VoiceBus.UI
+                            ? uiSilent
+                            : (output.Bus == VoiceBus.Earpiece ? earpieceSilent : silent);
+                        bool held = !group || source.outputAudioMixerGroup != group || busSilent;
+                        float scaledGain = output.Bus == VoiceBus.Earpiece
+                            ? Mathf.Clamp01(output.Gain * effectiveTeammateScale)
+                            : output.Gain;
+                        float gain = held ? 0f : scaledGain;
                         if (source.volume != gain) source.volume = gain;
                     }
                     catch (Exception ex)
@@ -130,6 +199,8 @@ namespace Gfl2.Destroyer
             voiceDeviceSubscribed = false;
             voiceOutputs.Clear();
             voiceMaster = null;
+            lastEftChatVolume = -1;
+            eftChatVolumeScale = 1f;
             Array.Clear(voiceGroups, 0, voiceGroups.Length);
         }
     }

@@ -12,6 +12,25 @@ using static Gfl2.Destroyer.LockerDraw;
 
 namespace Gfl2.Destroyer
 {
+    public sealed partial class DestroyerAppearance
+    {
+        // Read-only managed interface shared with the bridge. Preserve physical seat numbers:
+        // a standby member, a vacancy or an MCS seat leaves a hole, never a replacement.
+        [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]
+        internal string[] GetRequestedEscortIds501()
+        {
+            var ids = new string[WardrobeAssignments.EscortSeats];
+            if (echelon == null || Assignments == null || Catalog == null ||
+                !EchelonSettings.Current.MasterEnabled || EchelonRaidManager.IsRemoteFikaClient())
+                return ids;
+            var profile = WardrobeUI.Current?.CurrentPmcProfile ?? CurrentProfile();
+            foreach (var slot in echelon.BuildRequestedSlotsForProfile(profile?.Id))
+                if (slot.seat >= 1 && slot.seat <= ids.Length)
+                    ids[slot.seat - 1] = slot.dollId;
+            return ids;
+        }
+    }
+
     // Girls' Frontline 2: Exilium ("艾莫号整备室 · 休息室 · 云机房") v0.27.0 Lossless Half-Screen Viewport
     // Fixed logical design frame: 1208 × 882 (Gantry 1208×82 + Stage 1208×800), right-aligned beside EFT's live 3D PlayerModelView.
     internal sealed partial class WardrobePage : IDisposable
@@ -1507,16 +1526,12 @@ namespace Gfl2.Destroyer
             return totalLines * lineH + 4f;
         }
 
-        private int CountDeployedEscorts()
+        private static int CountDeployedEscorts(string[] requested)
         {
-            int n = 0;
-            for (int i = 1; i <= WardrobeAssignments.EscortSeats; i++)
-            {
-                if (!EchelonSettings.GetSlot(i).DeployEnabled) continue;
-                var pool = plugin.Assignments.GetCustomPool("escort." + i);
-                if (pool != null && pool.Length > 0) n++;
-            }
-            return n;
+            int count = 0;
+            foreach (string id in requested)
+                if (!string.IsNullOrEmpty(id)) count++;
+            return count;
         }
 
         private void CountEnemyStates(out int defCount, out int custCount, out int origCount)

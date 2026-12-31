@@ -167,7 +167,7 @@ namespace Gfl2.Destroyer
 
         private static readonly Dictionary<EchelonMemberState, Lease> Active = new();
         private static readonly HashSet<EchelonMemberState> Released = new();
-        private static int warnings, reports;
+        private static int warnings;
 
         private static void Warn(Exception ex)
         {
@@ -202,7 +202,7 @@ namespace Gfl2.Destroyer
             foreach (var entry in Active.Values) entry.Restore();
             Active.Clear();
             Released.Clear();
-            reports = warnings = 0;
+            warnings = 0;
         }
 
         internal static void Tick(EchelonMemberState member, EchelonRole role, int tier)
@@ -262,12 +262,6 @@ namespace Gfl2.Destroyer
                 {
                     lease.Restore();
                     throw;
-                }
-                if (reports < 24 && Environment.GetEnvironmentVariable("GFL2_RESPONSE_TRACE") == "1")
-                {
-                    ++reports;
-                    LogSource.Log?.LogInfo(FormattableString.Invariant(
-                        $"[Escort precision] seat={member.Seat} role={role} tier={tier} posted={posted} rf={rifle} core={lease.OriginalCore.ScatteringPerMeter:F5}->{file.Core.ScatteringPerMeter:F5} current={bot.Settings.Current.CurrentScattering:F5} close={file.Core.ScatteringClosePerMeter:F5} aimTime={file.Core.AccuratySpeed:F4} solverOffset={solver.AimingSettings.BAD_SHOOTS_OFFSET:F4} exponent={solver.AimingSettings.SCATTERING_DIST_MODIF:F4}"));
                 }
             }
             catch (Exception ex)

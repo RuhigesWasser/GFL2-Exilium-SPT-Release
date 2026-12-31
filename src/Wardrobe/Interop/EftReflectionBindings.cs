@@ -132,6 +132,29 @@ namespace Gfl2.Destroyer
             EftFieldBinding.Bind(typeof(ObservedPlayerAudioController), "_currentSet");
         internal static readonly EftFieldBinding ObservedGroundField =
             EftFieldBinding.Bind(typeof(ObservedPlayerAudioController), "_currentSurface");
+        internal static readonly EftFieldBinding ObservedEnvironmentField =
+            EftFieldBinding.Bind(typeof(ObservedPlayerAudioController), "Environment");
+        internal static readonly EftFieldBinding ObservedSpecificStepField =
+            EftFieldBinding.Bind(typeof(ObservedPlayerAudioController), "_specificStepAudioController");
+        internal static readonly MethodInfo ObservedStepSoundMethod =
+            AccessTools.Method(typeof(ObservedPlayerAudioController), "PlayStepSound", Type.EmptyTypes)
+            ?? AccessTools.Method(typeof(ObservedPlayerAudioController), "method_53", Type.EmptyTypes);
+        internal static readonly MethodInfo ObservedTurnSoundMethod =
+            AccessTools.Method(typeof(ObservedPlayerAudioController), "PlayTurnSound");
+        internal static readonly MethodInfo ObservedInitializeMethod =
+            AccessTools.Method(typeof(ObservedPlayerAudioController), "Initialize");
+
+        // --- Seasonal Step Layer Controller (Winter Snow / Mud / DryLeaves) ---
+        internal static readonly Type StepLayerControllerType =
+            AccessTools.TypeByName("Audio.AmbientSubsystem.PlayerStepLayerAudioController");
+        internal static readonly MethodInfo StepLayerPlayMethod =
+            StepLayerControllerType != null ? AccessTools.Method(StepLayerControllerType, "Play") : null;
+        internal static readonly EftFieldBinding StepLayerPlayerField =
+            StepLayerControllerType != null ? EftFieldBinding.Bind(StepLayerControllerType, "_player") : null;
+        internal static readonly EftFieldBinding StepLayerSurfaceField =
+            StepLayerControllerType != null ? EftFieldBinding.Bind(StepLayerControllerType, "_currentSurface") : null;
+        internal static readonly EftFieldBinding StepLayerUnderRoofField =
+            StepLayerControllerType != null ? EftFieldBinding.Bind(StepLayerControllerType, "_isUnderRoof") : null;
         internal static readonly EftFieldBinding GesturesMenuAvailableField =
             EftFieldBinding.Bind(typeof(GesturesMenu), "_availablePhrases");
         internal static readonly EftFieldBinding GesturesQuickAvailableField =

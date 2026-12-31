@@ -357,7 +357,7 @@ namespace Gfl2.Destroyer.Rendering
                     // Only a recorded pass can distinguish a dark sky from an
                     // uninitialized camera. Do not substitute another camera's sky.
                     if (!float.IsInfinity(dc) && (dc>1e-6f ||
-                        (dc==0f && cachedAmbientRenderer._recorded && BattleLighting.UseSourceLighting)))
+                        (dc==0f && cachedAmbientRenderer._recorded && (BattleLighting.UseSourceLighting || BattleLighting.Match416))))
                     {
                         LastSkyShSource = "RS.AmbRend";
                         return true;

@@ -535,6 +535,9 @@ namespace Gfl2.Destroyer.Rendering
                     LastReceiverSh = "RS.AmbRend";
                     return true;
                 }
+                // A recorded black probe belongs to this view. Never borrow
+                // the previous camera's global probe to flatten it.
+                if (BattleLighting.Match416) return false;
             }
             for (int i = 0; i < GlobalShIds.Length; i++)
                 faceSh[i] = Shader.GetGlobalVector(GlobalShIds[i]);

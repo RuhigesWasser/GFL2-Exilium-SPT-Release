@@ -11,7 +11,8 @@ namespace Gfl2.Destroyer.Rendering
     {
         internal readonly bool Intensified;
         private readonly bool thermalView;
-        internal bool BypassRoom => Intensified || thermalView || !BattleLighting.LowLight;
+        internal bool SensorActive => Intensified || thermalView;
+        internal bool BypassRoom => SensorActive || !BattleLighting.LowLight;
         private readonly Color ambientDelta;
         internal bool UseLowLight => BattleLighting.LowLight && !Intensified;
 

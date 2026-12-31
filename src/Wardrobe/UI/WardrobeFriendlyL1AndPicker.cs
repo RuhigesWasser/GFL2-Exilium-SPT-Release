@@ -19,6 +19,7 @@ namespace Gfl2.Destroyer
             public WardrobeChoice Choice;
             public bool IsAssigned;
             public bool Deployed;
+            public bool SortieDeferred;
             public float StandbyBlend; // 0 = Sortie, 1 = Standby
             public float HoverBlend;
             public bool Hovered;
@@ -159,10 +160,26 @@ namespace Gfl2.Destroyer
             if (rail != null) rail.rectTransform.SetAsLastSibling();
         }
 
+        private string[] l1RequestedEscortIds501;
+
+        private void ReadBaySortie501(EscortBayV5Runtime bay)
+        {
+            bay.Deployed = bay.IsAssigned && !string.IsNullOrEmpty(l1RequestedEscortIds501[bay.SeatIndex - 1]);
+            bay.SortieDeferred = bay.IsAssigned && !bay.Deployed && EchelonSettings.Current.MasterEnabled
+                && EchelonSettings.GetSlot(bay.SeatIndex).DeployEnabled;
+        }
+
         private void RefreshL1SortieCounterLabel()
         {
+            // One snapshot on screen build or explicit user change, never in the animation loop.
+            l1RequestedEscortIds501 = plugin.GetRequestedEscortIds501();
+            foreach (var bay in escortBaysV5)
+            {
+                ReadBaySortie501(bay);
+                ApplyEscortBayV5VisualState(bay);
+            }
             if (l1SortieCountLabel == null) return;
-            int n = CountDeployedEscorts();
+            int n = CountDeployedEscorts(l1RequestedEscortIds501);
             l1SortieCountLabel.text = ExiliumLanguage.Choice("已锁定 " + n + " / 4 协同出击", n + " / 4 deployed");
         }
 
@@ -313,8 +330,6 @@ namespace Gfl2.Destroyer
         {
             string slotKey = "escort." + seatIdx;
             var choice = ResolveEscortSeatDisplayChoice(seatIdx, out bool isAssigned);
-            var slotCfg = EchelonSettings.GetSlot(seatIdx);
-            bool deployed = isAssigned && slotCfg.DeployEnabled && EchelonSettings.Current.MasterEnabled;
 
             var sq = choice?.Character != null
                 ? RefitV3MetaStore.GetCharacterSquad(plugin.Catalog.Root, choice.Character.id)
@@ -329,12 +344,13 @@ namespace Gfl2.Destroyer
                 SlotKey = slotKey,
                 Choice = choice,
                 IsAssigned = isAssigned,
-                Deployed = deployed,
-                StandbyBlend = deployed ? 0f : 1f,
                 EntranceDelay = (seatIdx - 1) * 0.045f,
                 BayRoot = bayRoot,
                 BayEntranceGroup = bayCg
             };
+            ReadBaySortie501(rt);
+            bool deployed = rt.Deployed;
+            rt.StandbyBlend = deployed ? 0f : 1f;
 
             // 1. Dark-Anodized Bay Crown (`178 x 34` — exact @2x `356 x 68`)
             const float crownH = 34f;
@@ -469,15 +485,9 @@ namespace Gfl2.Destroyer
         private void ToggleEscortBaySortieV5(EscortBayV5Runtime rt)
         {
             if (rt == null) return;
-            bool wasAssigned = rt.IsAssigned;
-            if (!rt.IsAssigned && rt.Choice != null)
-            {
-                plugin.Assignments.Assign(rt.SlotKey, rt.Choice.Id);
-                rt.IsAssigned = true;
-            }
+            // An empty bay can have a sample portrait. Only the picker confirmation assigns a doll.
             if (!rt.IsAssigned)
             {
-                PlayUiSfx(ElmoSfx.PickerTick, 0.72f);
                 OpenCharacterPicker(rt.SlotKey);
                 return;
             }
@@ -489,9 +499,16 @@ namespace Gfl2.Destroyer
                 EchelonSettings.Current.MasterEnabled = true;
             EchelonSettings.Save();
 
+            RefreshL1SortieCounterLabel();
+            if (nextDeploy && !rt.Deployed)
+            {
+                PlayUiSfx(ElmoSfx.SortieStandby, 0.78f);
+                EnqueueSystemToast("BAY-0" + rt.SeatIndex, ExiliumLanguage.Choice(
+                    "出击设置已保留，当前席位暂不可用", "Preference saved. Seat currently unavailable."), "", "muted");
+                return;
+            }
             PlayUiSfx(nextDeploy ? ElmoSfx.SortieEngage : ElmoSfx.SortieStandby, 0.78f);
 
-            rt.Deployed = nextDeploy;
             rt.SweepUpward = nextDeploy;
             rt.SweepDuration = nextDeploy ? 0.62f : 0.50f;
             rt.SweepTimer = 0f;
@@ -503,14 +520,6 @@ namespace Gfl2.Destroyer
                     rt.SweepBeam.SetBeamColors(new Color(0.58f, 0.65f, 0.74f, 0.48f), Color.clear);
             }
 
-            for (int i = 0; i < escortBaysV5.Count; i++)
-            {
-                var other = escortBaysV5[i];
-                if (other != rt && other.IsAssigned)
-                    other.Deployed = EchelonSettings.GetSlot(other.SeatIndex).DeployEnabled && EchelonSettings.Current.MasterEnabled;
-            }
-
-            RefreshL1SortieCounterLabel();
             string charNm = rt.Choice?.Character?.name ?? ("0" + rt.SeatIndex);
             EnqueueSystemToast(
                 nextDeploy ? ("BAY-0" + rt.SeatIndex + ExiliumLanguage.Choice(" 弹射放行", " deployed")) : ("BAY-0" + rt.SeatIndex + ExiliumLanguage.Choice(" 机库挂起", " on standby")),
@@ -522,7 +531,6 @@ namespace Gfl2.Destroyer
                 TriggerRefitSlotOrSortieVoice(rt.SlotKey, rt.Choice);
             else if (!nextDeploy)
                 OnRefitStandby(rt.Choice);
-            if (!wasAssigned && rt.IsAssigned) RenderCurrentScreen(keepScroll: true);
         }
 
         private void ApplyEscortBayV5VisualState(EscortBayV5Runtime rt)
@@ -556,7 +564,8 @@ namespace Gfl2.Destroyer
             if (rt.MfdStandbyRaw != null) rt.MfdStandbyRaw.color = new Color(1f, 1f, 1f, s);
             if (rt.MfdCaptionText != null)
             {
-                rt.MfdCaptionText.text = ExiliumLanguage.Display(!rt.IsAssigned ? "待调遣" : (rt.Deployed ? "协同出击" : "驻车待命"));
+                rt.MfdCaptionText.text = rt.SortieDeferred ? ExiliumLanguage.Choice("暂缓出击", "Deferred") :
+                    ExiliumLanguage.Display(!rt.IsAssigned ? "待调遣" : (rt.Deployed ? "协同出击" : "驻车待命"));
                 rt.MfdCaptionText.color = Color.Lerp(C(255, 243, 223), C(124, 134, 150), s);
             }
         }

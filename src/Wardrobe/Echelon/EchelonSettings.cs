@@ -310,13 +310,12 @@ namespace Gfl2.Destroyer
                 }
 
                 if (data == null) data = new EchelonConfigFile();
+                // Wardrobe assignments live in a separate file. Keep each valid seat in
+                // place and never activate an old assignment just to fill a missing entry.
                 if (data.Slots == null || data.Slots.Length < WardrobeAssignments.EscortSeats)
-                {
-                    var fixedSlots = new EchelonSlotConfig[WardrobeAssignments.EscortSeats];
-                    for (int i = 0; i < fixedSlots.Length; i++)
-                        fixedSlots[i] = (data.Slots != null && i < data.Slots.Length && data.Slots[i] != null) ? data.Slots[i] : new EchelonSlotConfig();
-                    data.Slots = fixedSlots;
-                }
+                    Array.Resize(ref data.Slots, WardrobeAssignments.EscortSeats);
+                for (int i = 0; i < WardrobeAssignments.EscortSeats; i++)
+                    data.Slots[i] ??= new EchelonSlotConfig { DeployEnabled = false };
             }
 
             if (migrated)

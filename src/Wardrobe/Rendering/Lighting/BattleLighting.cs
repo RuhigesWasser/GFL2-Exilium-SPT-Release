@@ -34,14 +34,19 @@ namespace Gfl2.Destroyer.Rendering
         internal const string BundleName = "gfl2-raid-lighting-l1.bundle";
         // This is also the shader ABI revision. A pre-MRT test bundle must
         // never be allowed to leave the face output unwritten.
-        internal const string BundleSha256 = "C91C79A8A7FF447EF7F55290C8C5C6F175CDFB3363BF3517F1767CA8B1A953F9";
+        internal const string BundleSha256 = "741A5AF283AC12F67E836DE8B15F6DCF5BD928F8C445F6FD74EB0FCF7943AE6A";
         private static volatile int compatible;
         private static string root, reason;
         private static int generation;
         internal static float Definition { get; private set; }
         internal static float RaidExposureEv { get; private set; }
         private static bool sourceLighting;
-        internal static bool UseSourceLighting => sourceLighting && RaidWorldReady.IsBattleRaid;
+        // Keep the old probe-only fallback for clients without a compatible host bundle.
+        internal static bool Match416 => sourceLighting && ReadyForWorld && RaidWorldReady.IsBattleRaid;
+        internal static bool UseSourceLighting => sourceLighting && !ReadyForWorld && RaidWorldReady.IsBattleRaid;
+        // The old 5.0 default compensated its darker, probe-only grade. Retain
+        // the user's offset from that default. No changes to stored settings.
+        internal static float WorldEv => Match416 ? RaidExposureEv - .55f : RaidExposureEv;
         internal static bool Enabled { get; private set; }
         internal static bool Reproject { get; private set; }
         internal static bool ResponsiveLights { get; private set; }
@@ -59,7 +64,7 @@ namespace Gfl2.Destroyer.Rendering
         internal static void Initialize(string directory, ConfigFile config)
         {
             sourceLighting = config.BindLocalized("Rendering", "Gfl2RaidLighting", true,
-                "战局使用少前2环境光与反射，仅从场景取环境亮度，保留实际光源、遮蔽和阴影。关闭可对照原有屏幕环境光路径，重启游戏生效。").Value;
+                "启用与 4.1.6 对齐的战局受光、材质反射及曝光。关闭沿用旧版屏幕环境光路径，重启游戏生效。").Value;
             Enabled = config.BindLocalized("Rendering", "BattleLightingL1", true,
                 "启用本地战局光影。关闭后使用原有路径，重启游戏生效。").Value;
             Reproject = config.BindLocalized("Rendering", "SunHistoryL1", true,
@@ -77,7 +82,7 @@ namespace Gfl2.Destroyer.Rendering
             level.SettingChanged += (s,e) => Definition = Level(level.Value);
             var raidExp = config.BindLocalized("Rendering", "RaidBrightnessEv",
                 0.55f,
-                new ConfigDescription("调整战局内角色整体亮度补偿（EV 档位，实时生效；0 为原版基准，仅作用于局内角色，不影响主界面与藏身处）。",
+                new ConfigDescription("调整战局内角色整体亮度补偿（EV 档位，实时生效；对齐模式 0.55 为中性，旧版 0 为中性，仅作用于局内角色，不影响主界面与藏身处）。",
                     new AcceptableValueRange<float>(-0.6f, 1.5f)));
             RaidExposureEv = ClampEv(raidExp.Value);
             raidExp.SettingChanged += (s, e) => RaidExposureEv = ClampEv(raidExp.Value);

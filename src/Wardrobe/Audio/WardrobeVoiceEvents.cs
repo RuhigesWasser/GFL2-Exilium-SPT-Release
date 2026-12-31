@@ -717,7 +717,9 @@ namespace Gfl2.Destroyer
                 else if (!Gfl2Ref.Same(hc, lastHandsController))
                 {
                     lastHandsController = hc;
-                    if (Gfl2Cast.Is<Player.MedsController>(hc) && Gfl2Cast.Is<Meds>(hc.Item))
+                    // Trigger StartHeal only on actual medkits/bandages/splints/surgery (MedKit / Medical),
+                    // excluding Drugs (Golden Star, Vaseline, painkillers) and Stimulator injectors.
+                    if (Gfl2Cast.Is<Player.MedsController>(hc) && (Gfl2Cast.Is<MedKit>(hc.Item) || Gfl2Cast.Is<Medical>(hc.Item)))
                     {
                         if (Gfl2InteractionEngine.Instance == null || !Gfl2InteractionEngine.Instance.TryHandleStartHeal(world, main))
                             TryPlay(main, "StartHeal", 38f, 0.50f);
@@ -879,6 +881,10 @@ namespace Gfl2.Destroyer
                 case WildSpawnType.bossPartisan:
                 case WildSpawnType.bossTagillaAgro:
                 case WildSpawnType.bossKillaAgro:
+                case WildSpawnType.bossWedge:
+                case WildSpawnType.bossWedgeLab:
+                case WildSpawnType.bossBullyBlackDiv:
+                case WildSpawnType.bossScourgeEventLab:
                     return "Boss";
 
                 case WildSpawnType.followerBully:
@@ -896,6 +902,9 @@ namespace Gfl2.Destroyer
                 case WildSpawnType.followerKolontayAssault:
                 case WildSpawnType.followerKolontaySecurity:
                 case WildSpawnType.tagillaHelperAgro:
+                case WildSpawnType.followerWedgeLab:
+                case WildSpawnType.followerBullyBlackDiv:
+                case WildSpawnType.followerScourgeEventLab:
                     return "Follower";
 
                 case WildSpawnType.sectantWarrior:
@@ -911,9 +920,11 @@ namespace Gfl2.Destroyer
                 case WildSpawnType.infectedCivil:
                 case WildSpawnType.infectedLaborant:
                 case WildSpawnType.infectedTagilla:
+                case WildSpawnType.infectedScreamer:
                     return "Zombie";
 
                 case WildSpawnType.marksman:
+                case WildSpawnType.vsRFSniper:
                     return "SniperPhrase";
 
                 default:

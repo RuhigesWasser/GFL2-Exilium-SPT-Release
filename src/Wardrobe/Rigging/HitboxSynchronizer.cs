@@ -236,9 +236,7 @@ namespace Gfl2.Destroyer
             }
             EnsureResolvedHitboxBindings(pb, hostKey);
             if (hitboxBindings == null || hitboxBindings.Length == 0)
-            {
                 return;
-            }
 
             hitboxesActive = true;
             bool isMascot = policy != null && policy.mascotMode;

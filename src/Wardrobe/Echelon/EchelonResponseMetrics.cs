@@ -8,12 +8,9 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
-    // Only the projectile hook owns a gameplay write, independent of logging.
-    // GFL2_RESPONSE_TRACE unset or 0 = disabled, summary = bounded summaries, 1 = detailed.
+    // Tracks projectile launch and impact callbacks for escort combat feedback.
     internal static partial class EchelonResponseMetrics
     {
-        // Isolated diagnostics. Neither the gameplay observer nor its tests
-        // depend on the presence of the optional RF sampler.
         static partial void ObserveRifleInstall(Harmony harmony);
         static partial void ObserveRifleParent(EchelonMemberState member, Shot shot);
         static partial void ObserveRifleImpact(EchelonMemberState member, Player victim, ShotId id, DamageInfo info);
@@ -21,18 +18,13 @@ namespace Gfl2.Destroyer
         static partial void ObserveLaunchAngle(EchelonMemberState member, Shot shot);
         static partial void PumpLaunchAngles(bool end);
         static partial void ReadCommanderWait(EchelonMemberState member, ref string stage);
-        private static string ReadMode()
-        {
-            try { return Environment.GetEnvironmentVariable("GFL2_RESPONSE_TRACE"); }
-            catch { return null; }
-        }
-        private static readonly string Mode = ReadMode();
-        private static readonly bool Detailed = Mode == "1";
-        private static readonly bool TraceEnabled = Detailed || Mode == "summary";
+        private static readonly bool Detailed = false;
+        private static readonly bool TraceEnabled = false;
         private const float FlightGrace = 3f;
         private static int ownerThread, summaries;
         private static float nextFlush;
         private static bool shotsPatched, hitsPatched;
+        internal static bool ObservesLaunches501 => shotsPatched;
         private static readonly List<Window> Windows = new(8);
         private static Window active;
         private static bool OnMainThread => Environment.CurrentManagedThreadId == ownerThread;
@@ -192,15 +184,16 @@ namespace Gfl2.Destroyer
                 shotsPatched = true;
             }
             catch (Exception) { WarnMissingHook(); }
-            if (!TraceEnabled) return;
+            if (!TraceEnabled && !shotsPatched) return;
             try
             {
                 var hit = AccessTools.DeclaredMethod(typeof(Player), nameof(Player.ApplyShot));
-                harmony.Patch(hit, postfix: new HarmonyMethod(typeof(EchelonResponseMetrics), nameof(Impact)));
+                harmony.Patch(hit, prefix: new HarmonyMethod(typeof(EchelonResponseMetrics), nameof(BeforeImpact501)),
+                    postfix: new HarmonyMethod(typeof(EchelonResponseMetrics), nameof(Impact)));
                 hitsPatched = true;
             }
             catch (Exception) { WarnMissingHook(); }
-            if (shotsPatched && hitsPatched) ObserveRifleInstall(harmony);
+            if (TraceEnabled && shotsPatched && hitsPatched) ObserveRifleInstall(harmony);
         }
 
         private static void WarnMissingHook()
@@ -289,8 +282,9 @@ namespace Gfl2.Destroyer
             {
                 if (shot == null || shot.Parent != null) return;
                 var m = MemberFor(shot.Player?.iPlayer);
-                if (m == null) return;
+                if (m == null || !(shot.StartVelocity.sqrMagnitude > .001f)) return;
                 float now = Time.time;
+                m.Feedback.ParentLaunched501(now);
                 m.LastCombatEngageTime = now;
                 m.LastAimCreditFrame = -1;
                 m.OpeningSpent = true;
@@ -299,6 +293,17 @@ namespace Gfl2.Destroyer
                 EchelonContactStats.NearShot(m, now);
                 // A real projectile can invalidate the next aim even with diagnostics disabled.
                 ObserveLaunchAngle(m, shot);
+
+                // Record only a direct parent launch. Consult the same tracked
+                // entity as the firearm decision; a changed native goal invalidates
+                // the link. The token guard still applies to synchronous callbacks.
+                if (m.Feedback.FireId != 0 && shot.StartVelocity.sqrMagnitude > .001f)
+                {
+                    var intended = m.TrackingEnemy?.Person;
+                    if (intended != null && Gfl2Ref.Same(intended, m.BotOwner?.Memory?.GoalEnemy?.Person))
+                        m.Feedback.Projectile(intended, shot.Ammo?.Id, shot.FireIndex, shot.FragmentIndex,
+                            now, m.BotOwner?.ShootData?.Shooting == true);
+                }
 
                 var w = active;
                 if (w == null || now >= w.End) return;
@@ -337,16 +342,59 @@ namespace Gfl2.Destroyer
             catch { } // Do not surface expired native handles through the ballistics callback.
         }
 
-        private static void Impact(Player __instance, DamageInfo damageInfo, ShotId shotId,
-            PlayerHitInfo __result, bool __runOriginal)
+        // On 5.0.1 the DamageInfo passed to ApplyShot can be a copy whose
+        // DidBodyDamage remains zero even on a lethal hit. Measure only the
+        // synchronous loss in the same call, after armour and role mitigation.
+        // Never read or change health outside the raid thread.
+        private static float BodyHealth501(Player victim)
         {
-            if (!__runOriginal || !OnMainThread || __result == null || __instance == null) return;
+            try
+            {
+                var health = victim.HealthController;
+                if (health != null)
+                {
+                    float value = health.GetBodyPartHealth(EBodyPart.Common, false).Current;
+                    if (value >= 0f && float.IsFinite(value)) return value;
+                }
+            }
+            catch { } // A health controller can be disposed during death.
+            return -1f;
+        }
+
+        private static void BeforeImpact501(Player __instance, DamageInfo damageInfo, out float __state)
+        {
+            __state = -1f;
+            if (!OnMainThread || __instance == null || EchelonRuntime.ActiveMembers.Count == 0) return;
+            try
+            {
+                if (damageInfo == null || damageInfo.DamageType is not (EDamageType.Bullet or EDamageType.Blunt)) return;
+                if (!__instance.IsYourPlayer && MemberFor(__instance) == null && MemberFor(damageInfo.Player?.iPlayer) == null)
+                    return;
+                __state = BodyHealth501(__instance);
+            }
+            catch { }
+        }
+
+        private static void Impact(Player __instance, DamageInfo damageInfo, ShotId shotId,
+            PlayerHitInfo __result, bool __runOriginal, float __state)
+        {
+            if (!__runOriginal || !OnMainThread || __result == null || __instance == null ||
+                (EchelonRuntime.ActiveMembers.Count == 0 && !TraceEnabled)) return;
             try
             {
                 if (damageInfo == null || (damageInfo.DamageType != EDamageType.Bullet && damageInfo.DamageType != EDamageType.Blunt)) return;
                 var owner = damageInfo.Player?.iPlayer;
                 if (owner == null) return;
                 var member = MemberFor(owner);
+                if (member == null && !__instance.IsYourPlayer && MemberFor(__instance) == null) return;
+                float after = __state > 0f ? BodyHealth501(__instance) : -1f;
+                float reported = damageInfo.DidBodyDamage;
+                // A measured zero (e.g. transparent armour) wins over estimated
+                // damage. A missing sample with no positive receipt is unknown.
+                float body = after >= 0f ? Math.Max(0f, __state - after) :
+                    reported > 0f && float.IsFinite(reported) ? reported : -1f;
+                SettledImpact501(__instance, damageInfo, shotId, body);
+                if (!TraceEnabled) return;
                 ObserveRifleImpact(member, __instance, shotId, damageInfo);
                 if (member != null) EchelonContactStats.Note(member, "hit");
                 if (Windows.Count == 0) return;
@@ -393,6 +441,17 @@ namespace Gfl2.Destroyer
                 }
             }
             catch { }
+        }
+
+        // Stable managed observation point, including zero-loss contacts and
+        // missing measurements. Never treat contact alone as a damaging hit.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void SettledImpact501(Player victim, DamageInfo damageInfo, ShotId shotId, float body)
+        {
+            if (!(body > 0f) || !float.IsFinite(body) || shotId == null) return;
+            var member = MemberFor(damageInfo.Player?.iPlayer);
+            if (member != null && member.Feedback.FireId != 0)
+                member.Feedback.Impact(victim, shotId._ammoId, damageInfo.FireIndex, shotId._fragmentIndex, Time.time);
         }
 
         internal static void Tick()

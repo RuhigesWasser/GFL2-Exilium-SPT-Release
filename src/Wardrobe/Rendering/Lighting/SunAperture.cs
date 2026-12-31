@@ -13,13 +13,17 @@ namespace Gfl2.Destroyer.Rendering
     {
         private const int Fine=32, Coarse=16, Depth=24, MaxHits=4;
         private static int envRayMask = -1;
+        // Map boundary boxes are gameplay barriers. They do not participate
+        // in EFT's visible sunlight. Leave physics and camera masks untouched.
+        private static readonly int LevelBorderMask=LayerMask.GetMask("LevelBorder");
+        internal static int Occluders(int mask) => mask & ~LevelBorderMask;
         internal static int GetSkyBlockerMask()
         {
             if (envRayMask < 0)
             {
                 int skip = LayerMask.GetMask("Player", "HitCollider", "Deadbody", "Triggers", "TransparentCollider", "Loot", "Water");
                 int m = Physics.DefaultRaycastLayers & ~skip;
-                envRayMask = m != 0 ? m : Physics.DefaultRaycastLayers;
+                envRayMask = Occluders(m != 0 ? m : Physics.DefaultRaycastLayers);
             }
             return envRayMask;
         }
@@ -121,6 +125,13 @@ namespace Gfl2.Destroyer.Rendering
             float x=Vector3.Dot(center,right),y=Vector3.Dot(center,up),z=Vector3.Dot(center,light);
             center+=right*(Mathf.Round(x/cell)*cell-x)+up*(Mathf.Round(y/cell)*cell-y)+light*(Mathf.Round(z/(2*radius/Depth))*(2*radius/Depth)-z);
             return new Grid{Center=center,Right=right,Up=up,Light=light,Radius=radius,Width=width};
+        }
+        // A carried volume must not outlive the camera/actor that sampled it.
+        // Dispose/rebuild is unnecessary when primary ownership changes.
+        internal void Suspend(){
+            CompletePendingDiscard();
+            valid=false;
+            previous=null;
         }
         internal void CompletePendingDiscard(){
             if(!pending)return;

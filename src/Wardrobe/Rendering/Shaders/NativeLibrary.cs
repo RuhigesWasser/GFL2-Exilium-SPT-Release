@@ -67,7 +67,7 @@ namespace Gfl2.Destroyer.Rendering
             internal Vector3 LiquidLocal;
             internal float LiquidFill;
             internal bool Glint;
-            internal bool IsStrandHair,UsesHairLight,UsesStocking;
+            internal bool IsStrandHair,UsesHairLight,UsesStocking,UsesBodySkin,UsesFaceSkin;
             // P3-1 / P3-2 metadata
             internal bool NoShadowCaster;
             internal bool IsAlphaTest;
@@ -75,6 +75,40 @@ namespace Gfl2.Destroyer.Rendering
             internal bool IsPhysicalAccessory;
             internal bool MergeExempt;
             internal string MergeSignature;
+        }
+        // Read when the camera's draw cache is built. Rebuild it after changing this for A/B tests.
+        internal static bool UseAuthoredRaidRamps = true;
+
+        private static bool IsRaidRamp(Texture texture, string expectedName)
+        {
+            return texture != null && texture.name == expectedName &&
+                texture.dimension == TextureDimension.Tex2D && texture.width == 256 && texture.height == 16 &&
+                texture.graphicsFormat == GraphicsFormat.R16G16B16A16_SFloat && texture.mipmapCount == 1 &&
+                texture.filterMode == FilterMode.Bilinear &&
+                texture.wrapModeU == TextureWrapMode.Clamp && texture.wrapModeV == TextureWrapMode.Clamp;
+        }
+
+        internal static Material CreateDrawMaterial(Surface s, bool battle, bool world, bool rawSun, bool shaping)
+        {
+            if (s == null) return null;
+            bool screen = world && !rawSun;
+            var variant = battle ? (screen ? s.BattleScreen : s.Battle) : (screen ? s.World : s.Material);
+            var draw = new Material(variant);
+
+            // Live equipment previews also use the battle shader. Change only the raid camera copy.
+            if (!shaping || !UseAuthoredRaidRamps || !world || !battle || !s.ReceivesScreenShadow ||
+                s.IsEye || s.IsStrandHair || s.UsesHairLight || s.Material == null ||
+                !s.Material.HasProperty("_RampMap") || !draw.HasProperty("_RampMap"))
+                return draw;
+
+            // The baker changes only main-light RGB (rows 0..3) in this palette family.
+            // Keep the battle face field, shader variant, shadows and all other bindings.
+            const string name = "RampMap_Linear_RGBAHalf";
+            var original = s.Material.GetTexture("_RampMap");
+            if (IsRaidRamp(original, name) &&
+                IsRaidRamp(draw.GetTexture("_RampMap"), name + " (battle diffuse bands)"))
+                draw.SetTexture("_RampMap", original);
+            return draw;
         }
         internal readonly Dictionary<Material,Surface> Surfaces=new Dictionary<Material,Surface>();
         private readonly Dictionary<int,Surface> surfacesById=new Dictionary<int,Surface>();
@@ -912,6 +946,8 @@ namespace Gfl2.Destroyer.Rendering
               .Append(s.NeedsSurfaceDepth ? '1' : '0')
               .Append(s.Transparent ? '1' : '0')
               .Append(s.IsStrandHair ? '1' : '0')
+              .Append(s.UsesBodySkin ? '1' : '0')
+              .Append(s.UsesFaceSkin ? '1' : '0')
               .Append(s.NoShadowCaster ? '1' : '0')
               .Append(s.IsAlphaTest ? '1' : '0')
               .Append(s.CullOff ? '1' : '0')
@@ -1485,6 +1521,14 @@ namespace Gfl2.Destroyer.Rendering
                     !ramp?1f:hosiery?6f:cloth?5f:1f;
             }
 
+            // Some masks share the face SDF and some clothing uses skinuber.
+            // Keep the existing receiver role for shadows, but protect their dye.
+            surface.UsesFaceSkin=role==4f && companion.name.EndsWith("_faceuber",StringComparison.OrdinalIgnoreCase) &&
+                !companion.name.EndsWith("_shetou_faceuber",StringComparison.OrdinalIgnoreCase);
+            surface.UsesBodySkin=role==3f &&
+                companion.name.IndexOf("_silkstock",StringComparison.OrdinalIgnoreCase)<0 &&
+                companion.name.IndexOf("_cloth",StringComparison.OrdinalIgnoreCase)<0 &&
+                !companion.name.EndsWith("_bodyneiku_skinuber",StringComparison.OrdinalIgnoreCase);
             surface.UsesHairLight=role==2f;
             surface.UsesStocking=role==6f;
             surface.Receiver=CreateHostStageMaterial(receiverShader,companion.name+" (receiver)",
@@ -1494,10 +1538,16 @@ namespace Gfl2.Destroyer.Rendering
                 surface.TaggedReceiver=CreateHostStageMaterial(Lighting.Receiver,companion.name+" (L1 receiver)",
                     baseTex,baseScale,baseOffset,bumpTex,bumpScaleVec,bumpOffsetVec,rawBaseColor,cullMode,cutoff,bumpStrength,sphereBlend,role);
 
-            if(!surface.NeedsSurfaceDepth && !surface.Transparent){
+            // Opaque bangs can use the eye stencil in the colour pass. Outside
+            // the face they still own the deferred surface. Do not inherit a
+            // road or wall normal from behind a visible lock of hair.
+            bool opaqueFringe=surface.UsesHairLight && !isEye &&
+                companion.name.EndsWith("_fringeuber",StringComparison.OrdinalIgnoreCase);
+            if(!surface.Transparent && (!surface.NeedsSurfaceDepth || opaqueFringe)){
                 surface.PrepassGBuffer=CreateHostStageMaterial(prepassGBufferShader,companion.name+" (gbuffer)",
                     baseTex,baseScale,baseOffset,bumpTex,bumpScaleVec,bumpOffsetVec,rawBaseColor,cullMode,cutoff,bumpStrength,sphereBlend,0.88f);
-                if(!isEye){
+                // Keep the original depth-only and face stencil contracts.
+                if(!isEye && !surface.NeedsSurfaceDepth){
                     surface.PrepassDepth=CreateHostStageMaterial(prepassDepthShader,companion.name+" (depth)",
                         baseTex,baseScale,baseOffset,null,Vector2.one,Vector2.zero,rawBaseColor,cullMode,cutoff,0f,0f,0f);
                 }

@@ -849,6 +849,9 @@ namespace Gfl2.Destroyer
                 bot.Mover?.Stop();
                 bot.SetPose(0.55f);
 
+                // A point order cannot credit a projectile to the previous enemy.
+                if (!m.Cycle.TryAttend(Time.frameCount)) return;
+                m.Cycle.Bind(0, null);
                 Vector3 suppressPt = m.CombatOrderPoint + Vector3.up * 0.95f;
                 try
                 {
@@ -891,13 +894,30 @@ namespace Gfl2.Destroyer
                             Vector3 weaponRoot = m.Player?.PlayerBones?.WeaponRoot != null
                                 ? m.Player.PlayerBones.WeaponRoot.position
                                 : (bot.Position + Vector3.up * 1.35f);
+                            var port = FireOrigin(bot);
+                            var real = aiming.RealTargetPoint;
+                            var end = aiming.EndTargetPoint;
+                            var solution = ValidBearing(end) ? ClampEndpointToTargetPlane(port, real, end) : real;
+                            if (TeamLaneBlocked501(m, port, aimPt, weaponRoot, real, solution, true))
+                            {
+                                if (bot.ShootData.Shooting) bot.ShootData.EndShoot();
+                                ReleaseTeamTrigger501(m);
+                                EchelonContactStats.Note(m, "ally");
+                                return;
+                            }
                             if (!EchelonTacticalSight.Clear(weaponRoot, aiming.RealTargetPoint) ||
                                 bot.ShootData.CheckFriendlyFire(weaponRoot, aiming.RealTargetPoint))
                             {
                                 if (bot.ShootData.Shooting) bot.ShootData.EndShoot();
+                                ReleaseTeamTrigger501(m);
                                 return;
                             }
-                            if (!bot.ShootData.Shooting && !bot.ShootData.Shoot()) return;
+                            if (!bot.ShootData.Shooting)
+                            {
+                                if (!m.Cycle.TryTrigger(Time.frameCount)) return;
+                                try { if (!bot.ShootData.Shoot()) return; }
+                                finally { m.Cycle.EndTrigger(); }
+                            }
                             if (bot.ShootData.Shooting) m.LastCombatEngageTime = now;
                         }
                         else

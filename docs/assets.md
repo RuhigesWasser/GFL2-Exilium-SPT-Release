@@ -10,7 +10,7 @@
 | --- | ---: | --- | --- |
 | `Generated/` | 14 | 作为 C# 源码编译的生成表，含面部与语音索引、手部接触标定、专武表面和舰桥轮廓 | [generated.txt](../build/generated.txt) |
 | `Embedded/` | 492 | 整备室与武器面板的 490 张 PNG、1 份帧索引 TSV，以及 1 张唱片封面 PNG | [embedded.tsv](../build/embedded.tsv) |
-| `Runtime/` | 10,231 | 模型、材质、动作、演出道具、语音、音乐、界面、语言表、字体及许可 | [runtime.txt](../build/runtime.txt) |
+| `Runtime/` | 10,247 | 模型、材质、动作、演出道具、语音、音乐、界面、语言表、字体及许可 | [runtime.txt](../build/runtime.txt) |
 
 `Generated/` 中的文件会直接参与编译。应当审查提供者及代码内容。[接口目录](../build/contracts/) 只说明调用方式，无法生成真实数据。模型、骨架和动作的编号、骨骼顺序与网格标识需要互相匹配。详见[输入格式](generated.md)。
 
@@ -28,7 +28,7 @@ Keep authorized, version-matched inputs outside the source tree. The lists conta
 | --- | ---: | --- | --- |
 | `Generated/` | 14 | Generated C# tables for facial animation, voice cues, hand calibration, weapon surfaces and bridge UI geometry | [generated.txt](../build/generated.txt) |
 | `Embedded/` | 492 | 490 panel images, one TSV frame index and one PNG record cover | [embedded.tsv](../build/embedded.tsv) |
-| `Runtime/` | 10,231 | Models, materials, motion, performance props, audio, UI, language tables, fonts and notices | [runtime.txt](../build/runtime.txt) |
+| `Runtime/` | 10,247 | Models, materials, motion, performance props, audio, UI, language tables, fonts and notices | [runtime.txt](../build/runtime.txt) |
 
 Review the source and provenance of every file in `Generated/`. These files compile directly into the plugins. The [compile contracts](../build/contracts/) describe the interfaces only. The real tables require matching model identifiers, bone order, animation indices and mesh identifiers. See [data formats](generated.md).
 
@@ -43,7 +43,7 @@ Keep the runtime formats for this version. Model `.meshpack` and voice `.vbank` 
 | 相对路径 / Relative path | 文件数 / Files |
 | --- | ---: |
 | `DestroyerAppearance/` 根文件 / root files | 13 |
-| `DestroyerAppearance/Audio/` | 290 |
+| `DestroyerAppearance/Audio/` | 306 |
 | `DestroyerAppearance/Characters/` | 1,790 |
 | `DestroyerAppearance/Enemies/` | 221 |
 | `DestroyerAppearance/Materials/` | 13 |
@@ -56,8 +56,8 @@ Keep the runtime formats for this version. Model `.meshpack` and voice `.vbank` 
 | `Gfl2MainMenuOverhaul/Soundtrack/Records.json` | 1 |
 | `Gfl2MainMenuOverhaul/Soundtrack/Records/` | 109 |
 | `Gfl2MainMenuOverhaul/Soundtrack/UI/` | 18 |
-| **总计 / Total** | **10,231** |
+| **总计 / Total** | **10,247** |
 
-完整构建包含 10,231 个独立运行时文件和 6 个 DLL，以及 14 份参与编译的生成数据源码和 492 项嵌入资源（其中 491 项位于衣柜 DLL，1 项位于音频 DLL）。两份字体和两份 OFL 许可计入运行时文件。按本版资产规模，建议在输出盘预留至少 12 GiB 可用空间。SPT 5.0 环境与安装路径见[构建说明](../README.md)。
+完整构建包含 10,247 个独立运行时文件和 6 个 DLL，以及 14 份参与编译的生成数据源码和 492 项嵌入资源（其中 491 项位于衣柜 DLL，1 项位于音频 DLL）。两份字体和两份 OFL 许可计入运行时文件。按本版资产规模，建议在输出盘预留至少 12 GiB 可用空间。SPT 5.0 环境与安装路径见[构建说明](../README.md)。
 
-The complete build contains 10,231 individual runtime files and six DLLs, built with 14 generated C# files and 492 embedded resources (491 in the wardrobe assembly and one in the audio assembly). The runtime file count includes two fonts and their two OFL notices. Allow at least 12 GiB of free space on the output drive for an asset set of this size. See the [build instructions](../README.md) for SPT 5.0 dependencies and installation paths.
+The complete build contains 10,247 individual runtime files and six DLLs, built with 14 generated C# files and 492 embedded resources (491 in the wardrobe assembly and one in the audio assembly). The runtime file count includes two fonts and their two OFL notices. Allow at least 12 GiB of free space on the output drive for an asset set of this size. See the [build instructions](../README.md) for SPT 5.0 dependencies and installation paths.

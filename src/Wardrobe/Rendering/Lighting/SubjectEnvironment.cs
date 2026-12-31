@@ -17,6 +17,8 @@ namespace Gfl2.Destroyer.Rendering
         private readonly Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Color> sampledAmbient =
             new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Color>(6);
         private readonly ReflectionMixer reflections;
+        private readonly Shader blendShader;
+        private ReflectionMixer mixedSurface;
         private readonly EnvironmentReflection environmentReflection;
         private readonly List<ReflectionProbeBlendCompat> probes=new List<ReflectionProbeBlendCompat>();
         private readonly Vector4[] emitterDirs=new Vector4[4];
@@ -38,7 +40,23 @@ namespace Gfl2.Destroyer.Rendering
         internal float AuthoredModelAmbient;
         internal float AuthoredSkyAmbient;
         internal float DirectBudget,LocalBudget,EyeIlluminance,ActiveEyeSparkle;
+        internal SphericalHarmonicsL2 DaylightSource;
+        internal bool EscortSheltered;
+        internal bool DuskEscort;
+        internal float DuskSky;
+        internal Color SceneRoomBounce;
+        internal float SceneSkyAmbient;
+        // A normalized first moment of the same measured environment. Only
+        // the weapon's missing indirect component uses this, never direct light.
+        internal Vector3 SceneRoomDirection;
+        internal double VisibilityClock=-1d;
         internal bool AuthoredReflection;
+        // Dedicated 4.1.6 surface response. Sensors and hair keep the
+        // original reflection even when the opaque outfit uses this cube.
+        internal Texture SurfaceCube;
+        internal Vector4 SurfaceDecode;
+        internal float OvercastSupport;
+        internal float SurfaceSupport => OvercastLighting.Support(HighlightSupport,OvercastSupport);
         internal float RoomInput,RoomTarget;
         internal string RoomSource;
         // A scope and the main camera can draw the same rig during one frame.
@@ -59,6 +77,70 @@ namespace Gfl2.Destroyer.Rendering
         // These signals only affect the optional dark range on raid cameras.
         // Reuse one smooth exposure per actor for hair and reflected materials.
         internal float HighlightSupport=1f,LocalSupport,KeySupport=1f;
+        // Real-world receivers only. Sensors, inspection, saved portraits and
+        // other cameras retain the unmodified probe, even within this frame.
+        private SphericalHarmonicsL2 raidSH;
+        private bool hasIncident;
+        private float shapeTotal,shapeCrowding;
+        // Account for real light occupancy per rig, before per-layer masking.
+        // Two emitters can coexist with the camera and muzzle. Under a larger
+        // rig keep all four real lights and carry the soft component in SH.
+        internal float SoftFill;
+        internal SphericalHarmonicsL2 CharacterProbe {
+            get{
+                var s=RaidProbe;
+                s[0,0]+=SoftFill;s[1,0]+=.99183f*SoftFill;s[2,0]+=.977402f*SoftFill;
+                return s;
+            }
+        }
+        internal SphericalHarmonicsL2 RaidProbe => hasIncident ? raidSH : SH;
+        internal float IncidentAmbient,PortraitEnergy,IndirectSupport=1f;
+        internal float OpeningSample,Opening;
+        private Color raidBounce;
+        internal Color RaidBounce => hasIncident?raidBounce:MeasuredBounceFill;
+        internal float GlossGate => hasIncident ? Mathf.Max(IndirectSupport,
+            RaidRelight.Band(0f,.028f,DirectBudget/Mathf.Max(.01f,ReferenceWhite))) : 1f;
+        private void UpdateIncident(float fraction,float local,float sky,ref SphericalHarmonicsL2 env,
+            SphericalHarmonicsL2 authored,bool reshape)
+        {
+            // A narrow window often misses all the upward sky rays. Only
+            // the indirect term sees this estimate. Do not open solar shadows,
+            // alter the authored scene selection, or count a lamp as daylight.
+            float aperture=Mathf.Max(Sky,Opening);
+            float y=RaidRelight.Incident(local,sky,aperture);
+            float a=hasIncident?fraction:1f;
+            IncidentAmbient=Mathf.LerpUnclamped(IncidentAmbient,y,a);
+            // No global ambient floor. A local sample or an actual aperture
+            // must exist. Only indirect adaptation consumes this signal.
+            DuskSky=Mathf.LerpUnclamped(DuskSky,Mathf.Min(y,Mathf.Max(0f,sky)*aperture),a);
+            IndirectSupport=RaidRelight.Support(IncidentAmbient/Mathf.Max(.01f,ReferenceWhite));
+            env=RaidRelight.Map(env,authored,y,RaidRelight.Support(y/Mathf.Max(.01f,ReferenceWhite)),reshape);
+        }
+        private void UpdateShaping(bool active,float alpha)
+        {
+            if(!active){DuskSky=0f;hasIncident=false;IndirectSupport=1f;PortraitEnergy=IncidentAmbient=shapeTotal=shapeCrowding=SoftFill=0f;return;}
+            float white=Mathf.Max(.01f,ReferenceWhite);
+            float energy=RaidRelight.Shape(IncidentAmbient/white,Mathf.Max(Sky,Opening),MainColor.grayscale/white,LocalBudget/white,white);
+            shapeTotal=hasIncident?Mathf.LerpUnclamped(shapeTotal,energy,alpha):energy;
+            float pressure=0f;
+            int occupied=0;
+            for(int i=0;i<4;i++){
+                var slot=LocalLights[i];
+                if(!(slot.Weight>0f) || LocalResponse.DiffuseOnly[i])continue;
+                occupied++;
+                pressure+=RaidRelight.Unit(slot.Weight);
+            }
+            float crowd=RaidRelight.Band(1f,2.4f,pressure);
+            shapeCrowding=hasIncident?Mathf.LerpUnclamped(shapeCrowding,crowd,alpha):crowd;
+            if(occupied>=3)shapeCrowding=1f;
+            PortraitEnergy=shapeTotal*(1f-shapeCrowding);
+            SoftFill=.32f*shapeTotal*shapeCrowding;
+            // Retain genuine local bounce but remove the old indoor floor.
+            float y=RaidRelight.Y(SH);
+            float gain=y>.000001f?Mathf.Min(1f,RaidRelight.Y(raidSH)/y):0f;
+            raidBounce=MeasuredBounceFill*gain+new Color(SoftFill,.99183f*SoftFill,.977402f*SoftFill,0);
+            hasIncident=true;
+        }
         private void TrackLowLight(float fraction){
             // EFT's very weak directional light still drives the authored bright
             // ramp. Shape it in linear light, without checking clock, map or tint.
@@ -94,6 +176,8 @@ namespace Gfl2.Destroyer.Rendering
         internal float NextSkyQuery,SkyOpenness;
         internal Vector3 SkyPosition;
         internal double NextWorldRefresh,LastApertureIndoorCheck,LastActualRefreshAt,LastLocalLightAt;
+        private double borrowedLightingAt;
+        internal double LastLightingSampleAt => Math.Max(LastActualRefreshAt,borrowedLightingAt);
         internal Vector3 LastRefreshHead;
         internal bool WorldInitialized;
         internal float LastInterior;
@@ -143,14 +227,19 @@ namespace Gfl2.Destroyer.Rendering
         {
             LocalLights.ReceiverVisibility=LocalResponse.Reach;
             Anchor=anchor;set=library.Environments;ReferenceWhite=EffectiveReferenceWhite=library.MainColor.maxColorComponent;Mix=set.NewMixer();daylight=set.NewMixer();
-            reflections=new ReflectionMixer(library.Host.CubemapBlend);environmentReflection=new EnvironmentReflection(library.Host);
+            blendShader=library.Host.CubemapBlend;
+            reflections=new ReflectionMixer(blendShader);environmentReflection=new EnvironmentReflection(library.Host);
             GradeWeights=new float[set.Grades.Count];
             WorldPost=new SourceEnvironment{id="world",post=new AuthoredPost{name="Continuous world lighting",bloomTints=new float[9],fogColor=new float[3]}};
             livePost=WorldPost.post;studioPost=Newtonsoft.Json.JsonConvert.DeserializeObject<AuthoredPost>(Newtonsoft.Json.JsonConvert.SerializeObject(set.Preview.post));
             studioWeights=new float[set.Profiles.Length];studioWeights[Array.IndexOf(set.Profiles,set.Preview)]=1;
         }
         internal void UpdateStudio(Camera camera,double now){
+            UpdateShaping(false,1f);
             stamp=Time.frameCount;lastTime=now;
+            OvercastSupport=0f;SurfaceCube=null;SurfaceDecode=default;DaylightSource=default;SceneRoomBounce=Color.black;
+            SceneRoomDirection=Vector3.zero;
+            SceneSkyAmbient=0f;
             var scene=set.Preview;var light=scene.lighting;var probe=light.samples[0];
             WorldPost.post=studioPost;Array.Clear(GradeWeights,0,GradeWeights.Length);
             int profile=Array.IndexOf(set.Profiles,scene);GradeWeights[set.GradeIndices[profile]]=1;
@@ -177,6 +266,31 @@ namespace Gfl2.Destroyer.Rendering
             AddLinearAmbient(ref bounce,light);
             return bounce;
         }
+        private Color MeasureRoomBounce(SphericalHarmonicsL2 sky,out Vector3 direction,out float skyY){
+            sky.Evaluate(ProbeDirections,sampledAmbient);
+            // Read each existing +/- axis sample once. Opposite directions
+            // cancel both the isotropic and the second-order lobes.
+            Color px=sampledAmbient[0],nx=sampledAmbient[1],py=sampledAmbient[2],
+                nySample=sampledAmbient[3],pz=sampledAmbient[4],nz=sampledAmbient[5];
+            Color least=px;
+            if(nx.grayscale<least.grayscale)least=nx;
+            if(py.grayscale<least.grayscale)least=py;
+            if(nySample.grayscale<least.grayscale)least=nySample;
+            if(pz.grayscale<least.grayscale)least=pz;
+            if(nz.grayscale<least.grayscale)least=nz;
+            float leastY=RaidRelight.Positive(least.r*.2126f+least.g*.7152f+least.b*.0722f);
+            skyY=RaidRelight.Y(sky);
+            direction=DuskResponse.RoomDirection(px-nx,py-nySample,pz-nz,skyY);
+            float y=Mathf.Max(leastY,skyY*.32f);
+            if(!(y>1e-6f))return Color.black;
+            float r,g,b;
+            if(leastY>.001f){r=least.r/leastY;g=least.g/leastY;b=least.b/leastY;}
+            else if(skyY>.001f){r=Mathf.Max(0f,sky[0,0])/skyY;g=Mathf.Max(0f,sky[1,0])/skyY;b=Mathf.Max(0f,sky[2,0])/skyY;}
+            else{r=g=b=1f;}
+            r=Mathf.Clamp(r,.58f,1.46f);g=Mathf.Clamp(g,.58f,1.46f);b=Mathf.Clamp(b,.58f,1.46f);
+            float ny=Mathf.Max(.001f,r*.2126f+g*.7152f+b*.0722f);
+            return new Color(y*(r/ny),y*(g/ny),y*(b/ny),1f);
+        }
         private void AddSourceProbe(ref SphericalHarmonicsL2 target,int i,float weight){
             set.ProbePair(i,Sky,out var a,out var b,out float t);
             Gfl2Ambient.AddProbe(ref target,a.sh,b.sh,t,weight);
@@ -196,17 +310,23 @@ namespace Gfl2.Destroyer.Rendering
             ReflectionDecode.x*=Mathf.Clamp01(EyeIlluminance*ReferenceWhite/AuthoredModelAmbient);
             AuthoredReflection=true;
         }
-        internal void Update(EnvironmentSample sample,float openness,Renderer renderer,Light sun,int frame,double now,bool map=true,RaidLightSample saved=null,bool shareReflection=false,Texture sharedReflection=null,Vector4 sharedDecode=default,CommandBuffer asyncCubeCb=null,int maxCubeSize=128,float cameraKnee=0f,Camera camera=null)
+        internal void Update(EnvironmentSample sample,float openness,Renderer renderer,Light sun,int frame,double now,bool map=true,RaidLightSample saved=null,bool shareReflection=false,Texture sharedReflection=null,Vector4 sharedDecode=default,CommandBuffer asyncCubeCb=null,int maxCubeSize=128,float cameraKnee=0f,Camera camera=null,SubjectEnvironment reflectionDonor=null)
         {
             if(stamp==frame)return;
             AuthoredReflection=false;
+            bool match416=map && !IsPortrait && BattleLighting.Match416;
             bool sourceLighting=map && BattleLighting.UseSourceLighting;
+            SurfaceCube=null;SurfaceDecode=default;
             bool first=stamp<0 || now<lastTime;
             double elapsed=first?0:now-lastTime;
+            bool doorway=map && !IsPortrait && RaidWorldReady.IsBattleRaid && BattleLighting.ReadyForWorld &&
+                BattleLighting.LowLight;
             float follow=first?1f:TemporalResponse.Fraction(elapsed,.30f);
+            float apertureStep=doorway && !first
+                ? TemporalResponse.Fraction(elapsed,openness>Sky?.096f:.18f) : follow;
             stamp=frame;lastTime=now;
             WorldPost.post=livePost;
-            EffectiveReferenceWhite=RaidExposure.ResponseWhite(ReferenceWhite,map && !sourceLighting?cameraKnee:0f);
+            EffectiveReferenceWhite=match416 ? ReferenceWhite : RaidExposure.ResponseWhite(ReferenceWhite,map && !sourceLighting?cameraKnee:0f);
             if(!map && saved!=null)Mix.RestoreWeights(saved.weights,now);else Mix.Update(sample.Hour,sample.Cloud,sample.Interior,now);
             // The screen-diffuse path uses the source outdoor solar white point.
             // The mapped path keeps the scene light's chromaticity as well as its direction.
@@ -219,7 +339,8 @@ namespace Gfl2.Destroyer.Rendering
                 referenceAmbient+=(probe.sh[0]*.2126f+probe.sh[9]*.7152f+probe.sh[18]*.0722f)*daylight[i];
             }
             AuthoredSkyKey=referenceSun;AuthoredSkyAmbient=Mathf.Max(.00001f,referenceAmbient);
-            Sky=first?openness:Mathf.LerpUnclamped(Sky,openness,follow);
+            Sky=first?openness:Mathf.LerpUnclamped(Sky,openness,apertureStep);
+            Opening=first?OpeningSample:Mathf.LerpUnclamped(Opening,OpeningSample,apertureStep);
             var targetSH=new SphericalHarmonicsL2();var key=Color.clear;float strength=0;
             bool hasMapSun=sun!=null&&sun.isActiveAndEnabled&&sun.intensity>0;
             Vector3 desired=map?(sun!=null?-sun.transform.forward:Direction.sqrMagnitude>.5f?Direction:Vector3.up):Vector3.up;
@@ -255,6 +376,11 @@ namespace Gfl2.Destroyer.Rendering
             SphericalHarmonicsL2 rawUnityProbe=default;
             SphericalHarmonicsL2 removed=default;
             bool hasRawUnityProbe=false;
+            bool adapt=map && !IsPortrait && BattleLighting.ReadyForWorld && RaidWorldReady.IsBattleRaid;
+            var relit=default(SphericalHarmonicsL2);
+            var profileSH=targetSH;
+            DaylightSource=targetSH;
+            float skyDc=0f;
             if(map){
                 var authoredSH=targetSH;
                 // A physically black probe is meaningful in an unlit room.
@@ -264,6 +390,13 @@ namespace Gfl2.Destroyer.Rendering
                     var ambient=RenderSettings.ambientProbe;
                     if(ambient[0,0]+ambient[1,0]+ambient[2,0]>0){actual=targetSH=ambient;measured=true;}
                 }
+                if(measured && match416)skyDc=RaidRelight.Y(actual);
+                Vector3 roomDirection=Vector3.zero;
+                float roomSky=0f;
+                Color roomBounce=measured?MeasureRoomBounce(actual,out roomDirection,out roomSky):Color.black;
+                SceneRoomBounce=first?roomBounce:Color.LerpUnclamped(SceneRoomBounce,roomBounce,follow);
+                SceneRoomDirection=first?roomDirection:Vector3.LerpUnclamped(SceneRoomDirection,roomDirection,follow);
+                SceneSkyAmbient=first?roomSky:Mathf.LerpUnclamped(SceneSkyAmbient,roomSky,follow);
                 if(LightmapSettings.lightProbes!=null&&LightmapSettings.lightProbes.count>0){
                     LightProbes.GetInterpolatedProbe(Anchor.LightHead.position,renderer,out rawUnityProbe);
                     hasRawUnityProbe=true;
@@ -312,7 +445,7 @@ namespace Gfl2.Destroyer.Rendering
                     for(int c=0;c<3;c++)for(int j=0;j<9;j++)targetSHBounce[c,j]=Mathf.LerpUnclamped(bounceBounce[c,j],targetSHBounce[c,j],Sky);
                     // Preserve the measured, occluded sky bounce on maps without baked probes.
                     // Only use the fallback when neither the host nor Unity supplies a sky.
-                    if(!measured){
+                    if(!measured && !match416){
                         float noProbeLum=Mathf.Max(0f,targetSH[0,0]*.2126f+targetSH[1,0]*.7152f+targetSH[2,0]*.0722f);
                         if(noProbeLum<IndoorProbeFloor)
                             AddLinearAmbient(ref targetSH,new Color(.92f,.95f,1f,1f)*(IndoorProbeFloor-noProbeLum));
@@ -356,9 +489,22 @@ namespace Gfl2.Destroyer.Rendering
                         hasRawUnityProbe?Gfl2Ambient.Luminance(rawUnityProbe):(float?)null,out removed);
                     RoomTarget=Gfl2Ambient.Luminance(targetSH);
                 }
+                if(adapt){
+                    relit=targetSH;
+                    UpdateIncident(apertureStep,hasRawUnityProbe?RaidRelight.Y(rawUnityProbe):0f,
+                        measured?RaidRelight.Y(actual):0f,ref relit,profileSH,!sourceLighting);
+                }
+                var ambientOnly=targetSH;
                 float preR=targetSH[0,0],preG=targetSH[1,0],preB=targetSH[2,0];
                 LocalResponse.AddDiffuse(LocalLights,Anchor.LightHead.position,ReferenceWhite,ref targetSH);
                 EftSceneBridge.AccumulateOverflowVertexFill(Anchor.LightHead.position,ReceiverMask,LocalLights,ReferenceWhite,ref targetSH);
+                // Recombine diffuse-only and overflow lamps unscaled, after
+                // adapting ambient. All normal/cookie/spot slots stay spatial.
+                if(adapt)for(int c=0;c<3;c++)for(int j=0;j<9;j++){
+                    float t=relit[c,j]+(targetSH[c,j]-ambientOnly[c,j]);
+                    if(float.IsNaN(t)||float.IsInfinity(t))t=0f;
+                    raidSH[c,j]=hasIncident&&!first?Mathf.LerpUnclamped(raidSH[c,j],t,follow):t;
+                }
                 var addedDiffuse=new Color(Mathf.Max(0f,targetSH[0,0]-preR),Mathf.Max(0f,targetSH[1,0]-preG),Mathf.Max(0f,targetSH[2,0]-preB),1f);
                 measuredBounce=first?addedDiffuse:Color.LerpUnclamped(measuredBounce,addedDiffuse,follow);
                 var host=hasMapSun?SunColor(sun):Color.black;
@@ -410,9 +556,15 @@ namespace Gfl2.Destroyer.Rendering
             }
             float directWeight=map && Aperture!=null && Aperture.Texture!=null?Aperture.At(Anchor.LightHead.position):DirectVisibility;
             LocalBudget=nearbyEnergy;DirectBudget=nearbyEnergy+MainColor.grayscale*directWeight;
+            UpdateShaping(adapt,first?1f:TemporalResponse.Fraction(elapsed,.08f));
             float shDcLum=Mathf.Max(0,SH[0,0]*.2126f+SH[1,0]*.7152f+SH[2,0]*.0722f);
             EyeIlluminance=Mathf.Clamp01((DirectBudget+shDcLum)/Mathf.Max(.01f,EffectiveReferenceWhite));
-            TrackLowLight(first?1f:TemporalResponse.Fraction(elapsed,.050f));
+            float meterFollow=first?1f:TemporalResponse.Fraction(elapsed,.050f);
+            TrackLowLight(meterFollow);
+            // A closed sun aperture is a shadow, not an overcast sky. Test
+            // the unoccluded key and the actual camera SH before any floor.
+            float skyTarget=match416 && adapt ? OvercastLighting.Measure(skyDc,Sky,sample.Interior,MainColor.grayscale) : 0f;
+            OvercastSupport=match416 ? Mathf.Lerp(OvercastSupport,skyTarget,meterFollow) : 0f;
             float sceneY=MainColor.r*.2126f+MainColor.g*.7152f+MainColor.b*.0722f;
             float referenceY=referenceSun.r*.2126f+referenceSun.g*.7152f+referenceSun.b*.0722f;
             PaintedSun=referenceY>.00001f?referenceSun*(sceneY/referenceY):MainColor;
@@ -438,13 +590,25 @@ namespace Gfl2.Destroyer.Rendering
                 ResolveSourceReflection(now,asyncCubeCb,maxCubeSize);
                 return;
             }
-            if(shareReflection && sharedReflection!=null){
+            if(match416 && reflectionDonor!=null && reflectionDonor.Reflection!=null){
+                // Both cubes are borrowed from the same owner. The donor
+                // already applied weather response and camera calibration.
+                CopyReflectionFrom(reflectionDonor);
+                return;
+            }
+            if(shareReflection && sharedReflection!=null && (!match416 || OvercastSupport<=.0001f)){
                 Reflection=sharedReflection;ReflectionDecode=ReflectionMixer.SanitizeDecode(sharedDecode);
                 return;
             }
             reflections.Begin();
             probes.Clear();
             float localWeight=0;
+            var mapReflection=map?Shader.GetGlobalTexture("_MyGlobalReflectionProbe"):null;
+            bool hasSkyMap=mapReflection!=null && mapReflection.dimension==TextureDimension.Cube && Sky>0.08f;
+            bool restore=match416 && hasSkyMap && OvercastSupport>.0001f;
+            // Only a mixture of local and global probes needs another blend.
+            // A single calibrated cube is reused, including all of its mips.
+            bool mixSurface=false;
             // Bound uncalibrated indoor EFT ReflectionProbes by measured character illuminance
             // and sky openness so distant room skylight probes cannot paint cyan glass rims onto
             // strand hair (which consumes cb1[14].x directly at sharp mips) in dark/warm rooms.
@@ -457,6 +621,11 @@ namespace Gfl2.Destroyer.Rendering
                     if(probe!=null&&probe.texture!=null&&item.weight>0&&(probe.textureHDRDecodeValues.x>0||probe.intensity<=0))
                         localWeight+=item.weight;
                 }
+                mixSurface=restore && (localWeight>0f || mixedSurface!=null);
+                if(mixSurface){
+                    if(mixedSurface==null)mixedSurface=new ReflectionMixer(blendShader);
+                    mixedSurface.Begin();
+                }
                 float normalizer=Mathf.Max(1f,localWeight);
                 float retainedLocal=0f;
                 for(int pi=0;pi<probes.Count;pi++){
@@ -466,19 +635,30 @@ namespace Gfl2.Destroyer.Rendering
                         hdr.x=Mathf.Min(hdr.x,Mathf.Max(0.08f,ReferenceWhite*probeEnergyScale));
                         float w=(item.weight/normalizer)*indoorProbeRetention;
                         reflections.Add(probe.texture,hdr,w);
+                        if(mixSurface)mixedSurface.Add(probe.texture,hdr,w);
                         retainedLocal+=w;
                     }
                 }
                 localWeight=retainedLocal;
             }
             float remainder=Mathf.Max(0,1f-localWeight);
-            var mapReflection=map?Shader.GetGlobalTexture("_MyGlobalReflectionProbe"):null;
+            float receiverGain=map?Mathf.Lerp(0.38f,0.56f,Mathf.Clamp01(EyeIlluminance*0.80f+Sky*0.25f)):1f;
             if(remainder>0){
                 Texture environment;float materialGain=1f;
-                if(mapReflection!=null && mapReflection.dimension==TextureDimension.Cube && Sky>0.08f){
+                if(hasSkyMap){
                     float response=EftAmbientBridge.GetBottomShadeOffset(mapReflection);
                     environment=environmentReflection.FromGlobal(mapReflection,new Vector4(1,1,0,0),SH,response,now,asyncCubeCb,maxCubeSize);
-                    materialGain=EftAmbientBridge.GetWetnessReflectionGain(mapReflection)*probeEnergyScale;
+                    // FromGlobal has already bounded the six hemispheres by the
+                    // measured irradiance. Correct only that input, before local
+                    // HDR probes are mixed. Never scale a borrowed cube twice.
+                    float weatherGain=EftAmbientBridge.GetWetnessReflectionGain(mapReflection);
+                    materialGain=weatherGain*probeEnergyScale;
+                    if(restore){
+                        float gain=OvercastLighting.MapGain(weatherGain,probeEnergyScale,receiverGain,OvercastSupport);
+                        var surface=new Vector4(gain,1,0,0);
+                        if(mixSurface)mixedSurface.Add(environment,surface,remainder);
+                        else { SurfaceCube=environment;SurfaceDecode=surface; }
+                    }
                 }else{
                     int emitCount=0;
                     Vector3 headPos=Anchor.LightHead.position;
@@ -498,9 +678,12 @@ namespace Gfl2.Destroyer.Rendering
                 reflections.Add(environment,new Vector4(materialGain,1,0,0),remainder);
             }
             Reflection=reflections.Resolve(now,out ReflectionDecode,asyncCubeCb,maxCubeSize);
-            if(map){
-                ReflectionDecode.x*=Mathf.Lerp(0.38f,0.56f,Mathf.Clamp01(EyeIlluminance*0.80f+Sky*0.25f));
+            if(mixSurface)SurfaceCube=mixedSurface.Resolve(now,out SurfaceDecode,asyncCubeCb,maxCubeSize);
+            if(SurfaceCube!=null){
+                SurfaceDecode.x*=receiverGain;
+                SurfaceDecode=ReflectionMixer.SanitizeDecode(SurfaceDecode);
             }
+            ReflectionDecode.x*=receiverGain;
             ReflectionDecode=ReflectionMixer.SanitizeDecode(ReflectionDecode);
         }
         private static float SanitizeUnit(float v){return (float.IsNaN(v)||float.IsInfinity(v))?0f:Mathf.Clamp01(v);}
@@ -525,7 +708,9 @@ namespace Gfl2.Destroyer.Rendering
         {
             AuthoredReflection=false;
             bool sourceLighting=BattleLighting.UseSourceLighting;
-            EffectiveReferenceWhite=RaidExposure.ResponseWhite(ReferenceWhite,sourceLighting?0f:cameraKnee);
+            EffectiveReferenceWhite=BattleLighting.Match416 ? ReferenceWhite :
+                RaidExposure.ResponseWhite(ReferenceWhite,sourceLighting?0f:cameraKnee);
+            OvercastSupport=0f;SurfaceCube=null;SurfaceDecode=default;DaylightSource=default;
             bool indoor=sample.Interior>0.5f;
             bool sheltered=sourceLighting && indoor && BattleLighting.LowLight;
             Sky=indoor?0.15f:0.90f;
@@ -554,6 +739,9 @@ namespace Gfl2.Destroyer.Rendering
             bool hasSky=EftAmbientBridge.TryGetSkyHarmonics(camera,out var actual);
             if(hasSky)targetSH=actual;
             else targetSH=RenderSettings.ambientProbe;
+            SceneRoomDirection=Vector3.zero;
+            SceneSkyAmbient=0f;
+            SceneRoomBounce=hasSky?MeasureRoomBounce(actual,out SceneRoomDirection,out SceneSkyAmbient):Color.black;
             bool hasMeasurement=hasSky || Gfl2Ambient.Luminance(targetSH)>0f;
             var initialSky=targetSH;
             if(indoor){
@@ -604,6 +792,15 @@ namespace Gfl2.Destroyer.Rendering
             PaintedSun.a=1f;
             float shDcLum=Mathf.Max(0,SH[0,0]*.2126f+SH[1,0]*.7152f+SH[2,0]*.0722f);
             LocalBudget=0f;
+            // Cold spawns have no measured local probe yet. Stay conservative
+            // under a roof until the first real sample; never invent a key.
+            UpdateShaping(false,1f);Opening=OpeningSample=0f;
+            if(!IsPortrait && BattleLighting.ReadyForWorld && RaidWorldReady.IsBattleRaid){
+                raidSH=SH;
+                UpdateIncident(1f,0f,hasSky?RaidRelight.Y(actual):0f,ref raidSH,default,false);
+                raidBounce=Color.clear;
+                hasIncident=true;
+            }
             DirectBudget=MainColor.grayscale*DirectVisibility;
             EyeIlluminance=Mathf.Clamp01((DirectBudget+shDcLum)/Mathf.Max(.01f,EffectiveReferenceWhite));
             CastVector=Direction*(DirectVisibility>0.01f?1f:0f);
@@ -641,6 +838,12 @@ namespace Gfl2.Destroyer.Rendering
         internal void CopyLightingFrom(SubjectEnvironment donor){
             if(donor==null || Gfl2Ref.Same(donor,this))return;
             SH=measuredSH=donor.SH;
+            DaylightSource=donor.DaylightSource;
+            OvercastSupport=donor.OvercastSupport;
+            DuskSky=donor.DuskSky;
+            SceneRoomBounce=donor.SceneRoomBounce;
+            SceneRoomDirection=donor.SceneRoomDirection;
+            SceneSkyAmbient=donor.SceneSkyAmbient;
             RoomInput=donor.RoomInput;
             RoomTarget=donor.RoomTarget;
             RoomSource=donor.RoomSource;
@@ -661,7 +864,13 @@ namespace Gfl2.Destroyer.Rendering
             EffectiveReferenceWhite=donor.EffectiveReferenceWhite;
             EyeIlluminance=donor.EyeIlluminance;
             AuthoredReflection=donor.AuthoredReflection;
+            borrowedLightingAt=donor.LastLightingSampleAt;
             HighlightSupport=donor.HighlightSupport;
+            raidSH=donor.raidSH;hasIncident=donor.hasIncident;
+            Opening=donor.Opening;
+            IncidentAmbient=donor.IncidentAmbient;IndirectSupport=donor.IndirectSupport;
+            shapeTotal=donor.shapeTotal;shapeCrowding=donor.shapeCrowding;SoftFill=donor.SoftFill;
+            PortraitEnergy=donor.PortraitEnergy;raidBounce=donor.raidBounce;
             LocalSupport=donor.LocalSupport;
             KeySupport=donor.KeySupport;
             ActiveEyeSparkle=donor.ActiveEyeSparkle;
@@ -671,12 +880,17 @@ namespace Gfl2.Destroyer.Rendering
             Sky=donor.Sky;
             SunVisibility=donor.SunVisibility;
             DirectVisibility=donor.DirectVisibility;
-            Reflection=donor.Reflection;
-            ReflectionDecode=donor.ReflectionDecode;
+            CopyReflectionFrom(donor);
             WorldPost.post=donor.WorldPost.post;
             if(GradeWeights.Length==donor.GradeWeights.Length)
                 Array.Copy(donor.GradeWeights,GradeWeights,GradeWeights.Length);
         }
-        public void Dispose(){Aperture?.Dispose();Cookies.Dispose();reflections.Dispose();environmentReflection.Dispose();}
+        private void CopyReflectionFrom(SubjectEnvironment donor){
+            Reflection=donor.Reflection;
+            ReflectionDecode=donor.ReflectionDecode;
+            SurfaceCube=donor.SurfaceCube;
+            SurfaceDecode=donor.SurfaceDecode;
+        }
+        public void Dispose(){mixedSurface?.Dispose();Aperture?.Dispose();Cookies.Dispose();reflections.Dispose();environmentReflection.Dispose();}
     }
 }

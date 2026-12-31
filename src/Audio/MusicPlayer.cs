@@ -21,6 +21,7 @@ namespace Gfl2.ElmoAudio
         float seconds=.35f;
         float missingMixerAt=-1f;
         int finished;
+        long passBaseline;
         double stoppedAt=-1, nextRecovery;
         string lastContext="";
         internal int Wanted{get;private set;}
@@ -30,6 +31,7 @@ namespace Gfl2.ElmoAudio
         internal double Duration=>live==null?0:live.Track.Frames/(double)live.Track.Rate;
         internal bool Running=>live!=null&&live.Source&&live.Source.isPlaying;
         internal int SwapCount;
+        internal bool EndReached{get;private set;}
         internal MusicPlayer(AudioPlugin plugin,GameObject host,NativeMix mix)
         {
             this.plugin=plugin;this.host=host;this.mix=mix;library=plugin.Library;
@@ -64,7 +66,7 @@ namespace Gfl2.ElmoAudio
             live?.Dispose();live=null;
             tail?.Dispose();tail=null;
             if(dropCache){cache=cache2=null;work=null;}
-            finished=Wanted=0;lastContext="";
+            finished=Wanted=0;passBaseline=0;EndReached=false;lastContext="";
             // The loader also needs silence. Never briefly restore a running
             // Tarkov record just because our streaming voice has stopped.
             if(holdMenu)mix.Claim();else mix.Release();
@@ -88,6 +90,19 @@ namespace Gfl2.ElmoAudio
             if(work==null&&library.Available(id))work=new LoadJob(library.Scores[id]);
             return null;
         }
+        void Preload(int id)
+        {
+            if(id<=0||id==TarkovDisc.Off||TarkovDisc.IsTrack(id)||!library.Available(id))return;
+            if((cache!=null&&cache.Item.AudioId==id)||(cache2!=null&&cache2.Item.AudioId==id))return;
+            if(work!=null){
+                if(!work.Done)return;
+                var j=work;work=null;
+                if(j.Packets==null)Defect(j.Item,j.Error);
+                else{cache2=cache;cache=j.Packets;}
+                if((cache!=null&&cache.Item.AudioId==id)||(cache2!=null&&cache2.Item.AudioId==id))return;
+            }
+            work=new LoadJob(library.Scores[id]);
+        }
         void Start(Asset song,Packets packet,string context)
         {
             bool phase=live!=null&&live.Context==context&&SameSong(Current,song.AudioId);
@@ -102,7 +117,7 @@ namespace Gfl2.ElmoAudio
             // The replacement is scheduled at zero gain. Retire the old source
             // before allowing the new one to fade in, even on rapid previews.
             live?.Dispose();
-            live=fresh;stoppedAt=-1;SwapCount++;
+            live=fresh;stoppedAt=-1;passBaseline=0;EndReached=false;SwapCount++;
             mix.Claim();plugin.Changed();
         }
         // Only recover our own looping menu voice. Pause preserves Unity's
@@ -121,8 +136,9 @@ namespace Gfl2.ElmoAudio
             return true;
         }
 
-        internal void Tick(int id,string context)
+        internal void Tick(int id,string context,bool autoAdvance=false,int preloadId=0)
         {
+            EndReached=false;
             if(id==TarkovDisc.Off){
                 if(FadingOut())return;
                 // No silent placeholder clip. Keep only the stock menu
@@ -202,7 +218,18 @@ namespace Gfl2.ElmoAudio
             // carrier timestamp inside the intro.
             if(live.Track.Loop)live.Position(now);
             if(live.Complete(now)){
-                finished=Current;live.Dispose();live=null;tail?.Dispose();tail=null;plugin.Changed();return;
+                finished=Current;EndReached=autoAdvance;live.Dispose();live=null;tail?.Dispose();tail=null;plugin.Changed();return;
+            }
+            if(autoAdvance){
+                double rem=live.RemainingSeconds(now);
+                long pass=live.PassCount(now);
+                if(preloadId!=0&&preloadId!=Current&&rem<=3.5)Preload(preloadId);
+                double len=live.Track.Frames/(double)Math.Max(1,live.Track.Rate);
+                if(pass>passBaseline||(len>=2.0&&rem<=.18)){
+                    EndReached=true;
+                }
+            }else if(live.Track.Loop){
+                passBaseline=live.PassCount(now);
             }
             float f=Mathf.Min(1f,live.Level+Math.Min(Time.unscaledDeltaTime,.08f)/seconds);
             live.Apply(f,mix.MusicZero,speech,scale);

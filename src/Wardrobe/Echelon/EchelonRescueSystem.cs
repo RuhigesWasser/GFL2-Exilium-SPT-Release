@@ -46,13 +46,13 @@ namespace Gfl2.Destroyer
         private readonly EchelonRaidManager manager;
         private float nextArbitrationTime;
         private float lastIncomingAt = float.NegativeInfinity;
-        private float assessedAt;
         private Vector3 lastIncomingFrom;
         private readonly Dictionary<string, Vector3> visibleHostiles = new Dictionary<string, Vector3>();
         private readonly Dictionary<EchelonMemberState, (float visible, float shootable)> threats =
             new Dictionary<EchelonMemberState, (float, float)>();
         private readonly HashSet<string> exposedPatients = new HashSet<string>(StringComparer.Ordinal);
         private bool combat;
+        private bool hostileSight;
         private int standing;
         private float nextSmokeCheck;
         private bool healthHooksReady;
@@ -234,7 +234,9 @@ namespace Gfl2.Destroyer
         internal void ResetRaid()
         {
             lastIncomingAt = float.NegativeInfinity;
-            assessedAt = nextSmokeCheck = 0f;
+            nextSmokeCheck = 0f;
+            combat = hostileSight = false;
+            standing = 0;
             visibleHostiles.Clear();
             exposedPatients.Clear();
             threats.Clear();
@@ -1476,7 +1478,7 @@ namespace Gfl2.Destroyer
                         m.ReviveChannelStartTime = -1f;
                         // CoverGuard: pull within 7.5m of downed Commander, then let SAIN fight & suppress enemies!
                         float d = Vector3.Distance(m.Player.Position, mainPlayer.Position);
-                        if (d > 7.5f && !combat)
+                        if (d > 7.5f && !combat && !hostileSight)
                             m.UrgentRegroupUntil = Mathf.Max(m.UrgentRegroupUntil, now + 1.4f);
                     }
                 }
@@ -1622,57 +1624,87 @@ namespace Gfl2.Destroyer
         private static bool UnderPressure(EchelonMemberState m) =>
             m.BotOwner.Memory?.IsUnderFire == true || Time.time - m.LastHostileHitAt < 2f;
 
+        // A lone rescuer has no covering teammate. Even a long firing lane
+        // must hold the rescue, but mere observation from cover need not.
+        private static bool NeedsCover(float visible, float shootable) =>
+            EchelonOrders.RescueThreat(visible, shootable) || shootable < float.PositiveInfinity;
+
+        // At arbitration collect the whole team's sightings. Between ticks
+        // only the last active responder needs a fresh check of this patient.
+        private bool ReadRescueContacts(EchelonMemberState m, Player patient,
+            out (float visible, float shootable) seen)
+        {
+            seen = default;
+            float visible = float.PositiveInfinity, shootable = float.PositiveInfinity;
+            bool SafeContact(EnemyInfo enemy, bool sain = false)
+            {
+                if (enemy == null || (!sain && !enemy.IsVisible) || enemy.Person?.HealthController?.IsAlive != true ||
+                    EchelonRuntime.IsForbiddenNeutralTarget(enemy.Person)) return true;
+                var pos = enemy.Person.Position;
+                var id = enemy.Person.ProfileId;
+                float distance = Vector3.Distance(m.Player.Position, pos);
+                if (string.IsNullOrEmpty(id) || !(distance < float.PositiveInfinity)) return false;
+                visible = Mathf.Min(visible, distance);
+                if (enemy.CanShoot || sain) shootable = Mathf.Min(shootable, distance);
+                if (patient != null)
+                {
+                    // A sighting between arbitration ticks also forbids a
+                    // stuck-position teleport on this same movement step.
+                    hostileSight = true;
+                    return !NeedsCover(visible, shootable) && !Exposed(patient, pos);
+                }
+                visibleHostiles[id] = pos;
+                return true;
+            }
+            try
+            {
+                var goal = m.BotOwner.Memory?.GoalEnemy;
+                if (!SafeContact(goal)) return false;
+                var infos = m.BotOwner.EnemiesController?.EnemyInfos;
+                if (infos != null)
+                    foreach (var pair in infos)
+                    {
+                        var enemy = pair.Value;
+                        if (!ReferenceEquals(enemy, goal) && !SafeContact(enemy)) return false;
+                    }
+                // Read-only SAIN query. The close-contact helper changes the target.
+                if (!SafeContact(EchelonRuntime.SainTryFindVisibleInZone?.Invoke(m, m.Player.Position, 0f, 35f), true))
+                    return false;
+                seen = (visible, shootable);
+                return true;
+            }
+            catch { return false; } // An invalid observation never authorizes a blind revive.
+        }
+
         // Run on the existing 0.2 s arbitration tick only when there is a casualty.
         private void AssessRescueArea(Player commander, bool commanderDown, float now)
         {
-            assessedAt = now;
             visibleHostiles.Clear();
             threats.Clear();
             exposedPatients.Clear();
             standing = 0;
             combat = now - EchelonRuntime.LastSquadHitTime < 3f;
+            hostileSight = false;
             var members = EchelonRuntime.ActiveMembers;
             for (int i = 0; i < members.Count; i++)
             {
                 var m = members[i];
                 if (!CanRescue(m)) continue;
-                standing++;
-                float visible = float.PositiveInfinity, shootable = float.PositiveInfinity;
-                void Observe(EnemyInfo enemy, bool sain = false)
+                if (!ReadRescueContacts(m, null, out var seen))
                 {
-                    if (enemy == null || (!sain && !enemy.IsVisible) || enemy.Person?.HealthController?.IsAlive != true ||
-                        EchelonRuntime.IsForbiddenNeutralTarget(enemy.Person)) return;
-                    Vector3 pos = enemy.Person.Position;
-                    var id = enemy.Person.ProfileId;
-                    if (!string.IsNullOrEmpty(id)) visibleHostiles[id] = pos;
-                    float distance = Vector3.Distance(m.Player.Position, pos);
-                    visible = Mathf.Min(visible, distance);
-                    if (enemy.CanShoot || sain) shootable = Mathf.Min(shootable, distance);
-                }
-                try
-                {
-                    Observe(m.BotOwner.Memory?.GoalEnemy);
-                    var infos = m.BotOwner.EnemiesController?.EnemyInfos;
-                    if (infos != null)
-                        foreach (var pair in infos) Observe(pair.Value);
-                    // Read-only SAIN query. The close-contact helper also changes the current target.
-                    Observe(EchelonRuntime.SainTryFindVisibleInZone?.Invoke(m, m.Player.Position, 0f, 35f), true);
-                }
-                catch
-                {
-                    // A stale native enemy must not strand the rest of the squad or grant a blind revive.
-                    standing--;
                     combat = true;
                     continue;
                 }
-                threats[m] = (visible, shootable);
-                combat |= UnderPressure(m) || visible < float.PositiveInfinity;
+                standing++;
+                threats[m] = seen;
+                hostileSight |= seen.visible < float.PositiveInfinity;
+                combat |= UnderPressure(m) || NeedsCover(seen.visible, seen.shootable);
             }
 
             void CheckPatient(Player patient)
             {
                 if (patient == null) return;
-                bool exposed = now - lastIncomingAt < 3f && Exposed(patient, lastIncomingFrom);
+                bool exposed = IncomingExposes(patient, now);
                 if (!exposed)
                     foreach (var position in visibleHostiles.Values)
                         if (Exposed(patient, position)) { exposed = true; break; }
@@ -1687,15 +1719,23 @@ namespace Gfl2.Destroyer
                 if (patient != null && patient.IsAlive && patient.IsDowned && !Gfl2Ref.Same(patient, activePlayerReviveTarget))
                     CheckPatient(patient.Player);
             }
+            // Keep broad combat semantics for regroup, stuck relocation and
+            // multi-escort backup. Only the last responder's rank is relaxed.
+            if (standing != 1) combat |= hostileSight;
         }
 
         // Check the height of someone kneeling over the casualty, not the prone patient's hitbox.
         private static bool Exposed(Player patient, Vector3 from) =>
             EchelonTacticalSight.Clear(from + Vector3.up * 1.5f, patient.Position + Vector3.up);
 
+        // Cover can disappear after arbitration, even on the last channel frame.
+        private bool IncomingExposes(Player patient, float now) =>
+            now - lastIncomingAt < 3f && Exposed(patient, lastIncomingFrom);
+
         private int SafeRank(EchelonMemberState m, Player patient, int assigned)
         {
-            if (patient == null || !CanRescue(m) || !threats.TryGetValue(m, out var seen) || Time.time < m.RescueRetryAt ||
+            if (patient == null || !CanRescue(m) || !threats.TryGetValue(m, out var seen) ||
+                (standing == 1 && !CanProtectActor(m.Player)) || Time.time < m.RescueRetryAt ||
                 Time.time - m.LastRescueSmokeAt < 3f) return -1;
             return EchelonOrders.RescuePriority(EchelonRuntime.RoleOf(m), m.Lock, UnderPressure(m),
                 seen.visible, seen.shootable, exposedPatients.Contains(patient.ProfileId), combat, standing, assigned);
@@ -1910,13 +1950,17 @@ namespace Gfl2.Destroyer
             }
 
             // Hits and new close contacts can arrive between arbitration and the last revive frame.
-            var goal = bot.Memory?.GoalEnemy;
+            // Solo execution remeasures all visible contacts just like the
+            // selector, rather than trusting a stale native GoalEnemy.Distance.
+            var goal = standing == 1 ? null : bot.Memory?.GoalEnemy;
             bool newContact = goal != null && goal.IsVisible && goal.Person?.HealthController?.IsAlive == true &&
                 EchelonOrders.RescueThreat(goal.Distance, goal.CanShoot ? goal.Distance : float.PositiveInfinity) &&
                 !EchelonRuntime.IsForbiddenNeutralTarget(goal.Person);
             if (!CanRescue(rescuer) || !Gfl2Ref.Same(assignment.PatientPlayer, patient) ||
                 !IsCurrentPatient(patient, assignment.PatientDoll) || UnderPressure(rescuer) || newContact ||
-                (lastIncomingAt >= assessedAt && Exposed(patient, lastIncomingFrom)))
+                (standing == 1 && (now - EchelonRuntime.LastSquadHitTime < 3f || !CanProtectActor(rescuer.Player) ||
+                    !ReadRescueContacts(rescuer, patient, out _))) ||
+                IncomingExposes(patient, now))
             {
                 activeRescueAssignments.Remove(patId);
                 CancelAiRescue(assignment);
@@ -2016,7 +2060,8 @@ namespace Gfl2.Destroyer
                 rescuer.RescueLastProgressPos = botPos;
                 rescuer.RescueStuckSince = now;
             }
-            else if (!combat && rescuer.RescueStuckSince > 0f && now - rescuer.RescueStuckSince >= 4.5f && now - rescuer.LastTeleportTime >= 4.0f)
+            else if (!combat && !hostileSight && rescuer.RescueStuckSince > 0f &&
+                     now - rescuer.RescueStuckSince >= 4.5f && now - rescuer.LastTeleportTime >= 4.0f)
             {
                 Vector3 patFwd = patient.LookDirection.sqrMagnitude > 0.01f ? patient.LookDirection : Vector3.forward;
                 Vector3 safeWarpPos = EchelonRuntime.FindReachableTacticalNavPoint(patPos, patFwd, 180f, 1.10f, 2.2f);

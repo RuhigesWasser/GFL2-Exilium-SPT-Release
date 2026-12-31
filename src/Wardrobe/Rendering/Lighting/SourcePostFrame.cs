@@ -415,7 +415,7 @@ namespace Gfl2.Destroyer.Rendering
             var input=isRaidCam?Straight:TemporalPass(cb,camera,scene,Straight,extra);
             EdgeResult=input;
             UsedBloom=!HostBloom && !PreviewResources.MultiPreviewActive && scene.post.bloom>0f;if(UsedBloom)RecordBloom(cb,scene.post,input,extra);
-            float raidExposureEv=(isRaidCam && RaidWorldReady.IsBattleRaid)?BattleLighting.RaidExposureEv:0f;
+            float raidExposureEv=(isRaidCam && RaidWorldReady.IsBattleRaid)?BattleLighting.WorldEv:0f;
             if(world)GradeWorld(cb,actor,input,scissorRects,raidExposureEv);
             else{
                 ConfigureUber(uber,scene,w,h,input,0f);BindBloom(uber,scene.post);

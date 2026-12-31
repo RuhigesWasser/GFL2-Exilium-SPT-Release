@@ -349,12 +349,14 @@ namespace Gfl2.Destroyer
             try
             {
                 lastPreSkinningFrame = Time.frameCount;
-                if (catalog == null || originals.Count == 0) return;
-                EnsureSkinsMasked();
-                EnsureFramePose(true);
-                BeginWeaponShifts();
-                PoseFirstPersonHands();
-                UpdateHeldShadow();
+                if (catalog != null && originals.Count != 0)
+                {
+                    EnsureSkinsMasked();
+                    EnsureFramePose(true);
+                    BeginWeaponShifts();
+                    PoseFirstPersonHands();
+                    UpdateHeldShadow();
+                }
             }
             catch (Exception e)
             {
@@ -495,8 +497,6 @@ namespace Gfl2.Destroyer
                 if (hc != null)
                 {
                     if (!hc.IsAlive) { if (owner != null) { owner.LastDeadCheckFrame = frame; owner.LastDeadResult = true; } return true; }
-                    // Wave 1 telemetry confirmed 0 / 224,384 alive-corpse hits for local Player in PvE;
-                    // skip GetComponentInParent<Corpse>() on living local Players while preserving ObservedPlayerView checks.
                     if (owner != null) { owner.LastDeadCheckFrame = frame; owner.LastDeadResult = false; }
                     return false;
                 }
@@ -504,9 +504,10 @@ namespace Gfl2.Destroyer
             else if (bodyObserved.TryGetValue(bodyId, out var obs) && obs != null)
             {
                 var ohc = obs.ObservedPlayerController?.HealthController;
-                if (ohc != null)
+                if (ohc != null && !ohc.IsAlive)
                 {
-                    if (!ohc.IsAlive) { if (owner != null) { owner.LastDeadCheckFrame = frame; owner.LastDeadResult = true; } return true; }
+                    if (owner != null) { owner.LastDeadCheckFrame = frame; owner.LastDeadResult = true; }
+                    return true;
                 }
             }
             if (owner?.Body != null && !owner.WasDead)
@@ -594,9 +595,7 @@ namespace Gfl2.Destroyer
                                 continue;
                             }
                             if (!hw.Key.forceRenderingOff)
-                            {
                                 hw.Key.forceRenderingOff = true;
-                            }
                         }
                         if (expiredWear.Count > 0)
                         {

@@ -218,34 +218,12 @@ namespace Gfl2.CharacterAppearance.Server
                     }
 
                     log.Warning($"[GFL2-Echelon] Signature weapon package incomplete for '{dollId}' (tree={validTree}, mag={validMag}, ammo={validAmmo}); falling back to vanilla firearm.");
-                    var fallbackTree = TryBuildSignatureWeaponForDoll(dollId, eqId);
-                    if (fallbackTree != null && fallbackTree.Count > 0)
-                    {
-                        RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
-                        RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
-                        items.AddRange(fallbackTree);
-                        PopulateMatchingMagazinesAndAmmo(items, eqId, fallbackTree);
-                    }
-                    resolvedSignatureWeapon = false;
-                    return;
                 }
             }
 
-            // Standalone fallback for an unavailable group or vanilla loadout mode.
-            var legacyTree = TryBuildSignatureWeaponForDoll(dollId, eqId);
-            if (legacyTree != null && legacyTree.Count > 0)
-            {
-                RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
-                RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
-                items.AddRange(legacyTree);
-                PopulateMatchingMagazinesAndAmmo(items, eqId, legacyTree);
-                resolvedSignatureWeapon = false;
-            }
-            else
-            {
-                log.Warning($"[GFL2-Echelon] All preferred/backup vanilla presets unavailable for '{dollId}'; retaining generated PMC loadout.");
-                resolvedSignatureWeapon = false;
-            }
+            resolvedSignatureWeapon = false;
+            if (!TryInstallDemoBackup(items, eqId, slug.Trim().ToLowerInvariant()))
+                log.Warning($"[GFL2-Echelon] No usable same-class preset for '{dollId}'; retaining generated PMC loadout.");
         }
 
         private static void PrepareEscortScabbard(List<Item> items, string eqId, string? dollId)
@@ -267,31 +245,107 @@ namespace Gfl2.CharacterAppearance.Server
             });
         }
 
-        private List<Item>? TryBuildSignatureWeaponForDoll(string? dollId, string eqId)
+        // Match CommanderCategory.FromClass, including DMRs and assault carbines.
+        private static string? DemoWeaponFamily(string? source) => source switch
         {
-            string slug = ExtractDollSlug(dollId ?? "");
-            if (!string.IsNullOrEmpty(slug) && DollSignatureWeapons.TryGetValue(slug, out var weaponCandidates))
+            "pistol" => "HG",
+            "smg" => "SMG",
+            "marksmanRifle" or "sniperRifle" => "RF",
+            "assaultCarbine" or "assaultRifle" => "AR",
+            "machinegun" => "MG",
+            "shotgun" => "SG",
+            _ => null
+        };
+
+        private bool TryInstallDemoBackup(List<Item> items, string eqId, string slug)
+        {
+            string family = Gfl2.Destroyer.DemoEscortRoster.Lookup(slug).WeaponClass;
+            if (string.IsNullOrEmpty(family) || family == "BLADE" || globals.ItemPresets == null) return false;
+            var preferred = DemoBackupWeapons(slug, family);
+            var candidates = new List<(int Priority, Preset Preset)>();
+            foreach (var preset in globals.ItemPresets.Values)
             {
-                for (int idx = 0; idx < weaponCandidates.Length; idx++)
-                {
-                    string wTpl = weaponCandidates[idx];
-                    var built = TryBuildWeaponFromGlobalPreset(wTpl, eqId, "FirstPrimaryWeapon");
-                    if (built == null || built.Count == 0)
-                    {
-                        log.Warning($"[GFL2-Echelon] Vanilla preset candidate #{idx + 1} ({wTpl}) missing/unresolvable for '{slug}'.");
-                        continue;
-                    }
-                    if (!IsWeaponSubtreeCompleteAndUsable(built, out string missingVital))
-                    {
-                        log.Warning($"[GFL2-Echelon] Vanilla preset candidate #{idx + 1} ({wTpl}) incomplete for '{slug}' (missing vital '{missingVital}'); trying next candidate.");
-                        continue;
-                    }
-                    if (idx > 0)
-                        log.Info($"[GFL2-Echelon] Doll '{slug}' fell back to backup candidate #{idx + 1} ({wTpl}).");
-                    return built;
-                }
+                if (preset?.Items == null || preset.Items.Count < 2) continue;
+                var root = preset.Items.FirstOrDefault(i => i?.Id == preset.Parent);
+                if (root == null || !templates.Items.TryGetValue(root.Template, out var tpl) ||
+                    DemoWeaponFamily(tpl.Properties?.WeapClass) != family ||
+                    tpl.Properties?.IsStationaryWeapon == true) continue;
+                int rank = Array.IndexOf(preferred, root.Template.ToString());
+                candidates.Add((rank < 0 ? preferred.Length : rank, preset));
             }
-            return null;
+
+            // Try other builds of the same gun before the next template. A missing
+            // mod or unusable ammo supply cannot consume or strip the donor kit.
+            foreach (var entry in candidates.OrderBy(x => x.Priority)
+                .ThenBy(x => x.Preset.ChangeWeaponName)
+                .ThenBy(x => x.Preset.Id.ToString(), StringComparer.Ordinal))
+            {
+                var preset = entry.Preset;
+                if (preset.Items.Any(i => i == null || !templates.Items.ContainsKey(i.Template))) continue;
+                var tree = CloneSubtreeForSlot(preset.Items, preset.Parent.ToString(), eqId,
+                    family == "HG" ? "Holster" : "FirstPrimaryWeapon");
+                if (tree == null || tree.Count != preset.Items.Count ||
+                    !IsWeaponSubtreeCompleteAndUsable(tree, out _) ||
+                    !TryDemoSupply(tree, out var mag, out var ammo)) continue;
+
+                RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
+                RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
+                RemoveSlotSubtree(items, eqId, "Holster");
+                items.AddRange(tree);
+                PopulateMatchingMagazinesAndAmmo(items, eqId, tree, mag, ammo);
+                return true;
+            }
+            return false;
+        }
+
+        private bool TryDemoSupply(List<Item> tree, out MongoId magId, out MongoId ammoId)
+        {
+            magId = ammoId = default;
+            var gun = tree[0];
+            var weapon = templates.Items[gun.Template].Properties!;
+            var well = weapon.Slots?.FirstOrDefault(s => s?.Name == "mod_magazine");
+            var allowedMags = well?.Properties?.Filters?.FirstOrDefault()?.Filter;
+            if (allowedMags == null || allowedMags.Count == 0) return false;
+            var chamber = weapon.Chambers?.FirstOrDefault(c => c?.Name == "patron_in_weapon");
+            var chamberAmmo = chamber?.Properties?.Filters?.FirstOrDefault()?.Filter;
+            if (chamber != null && (chamberAmmo == null || chamberAmmo.Count == 0)) return false;
+            var attached = tree.FirstOrDefault(i => i.ParentId == gun.Id.ToString() && i.SlotId == "mod_magazine");
+            if (attached != null && !allowedMags.Contains(attached.Template)) return false;
+
+            // Empty magwells can be filled, but never push an incompatible
+            // cartridge into a chamber because it fits the detachable magazine.
+            IEnumerable<MongoId> choices = attached != null ? [attached.Template] :
+                allowedMags.OrderBy(id => id.ToString(), StringComparer.Ordinal);
+            foreach (var id in choices)
+            {
+                if (!templates.Items.TryGetValue(id, out var mag)) continue;
+                // A G36 well or M700 chassis can narrow the receiver's allowed magazines.
+                // Either side can declare the conflict. Loaded rounds are replaced below.
+                if (tree.Any(part => !ReferenceEquals(part, attached) &&
+                    part.SlotId is not ("cartridges" or "patron_in_weapon") &&
+                    (mag.Properties?.ConflictingItems?.Contains(part.Template) == true ||
+                     templates.Items[part.Template].Properties?.ConflictingItems?.Contains(id) == true))) continue;
+                var cartridge = mag.Properties?.Cartridges?.FirstOrDefault();
+                if (!(cartridge?.MaxCount >= 1)) continue;
+                var rounds = cartridge.Properties?.Filters?.FirstOrDefault()?.Filter;
+                if (rounds == null) continue;
+                var ammo = rounds
+                    .Where(a => (chamberAmmo == null || chamberAmmo.Contains(a)) &&
+                        templates.Items.TryGetValue(a, out var tpl) && tpl.Properties?.Damage > 20 &&
+                        tpl.Properties.Caliber == weapon.AmmoCaliber)
+                    .OrderByDescending(a =>
+                    {
+                        var power = templates.Items[a].Properties!.PenetrationPower ?? 20;
+                        return power <= 62 ? power : 55;
+                    })
+                    .ThenBy(a => a.ToString(), StringComparer.Ordinal)
+                    .FirstOrDefault();
+                if (ammo == default) continue;
+                magId = id;
+                ammoId = ammo;
+                return true;
+            }
+            return false;
         }
 
         private void LogMissingSnapshotTemplates(EchelonSlotRequest slot, string sourceKind, IEnumerable<Item> items)
@@ -331,8 +385,27 @@ namespace Gfl2.CharacterAppearance.Server
                     missingRequiredSlot = it.SlotId ?? it.Template.ToString();
                     return false;
                 }
-                if (tpl.Properties?.Slots == null) continue;
                 byParent.TryGetValue(it.Id.ToString(), out var children);
+                // Reject corrupt presets even when all TPLs exist. Chamber and
+                // magazine contents are replaced by the validated supply below.
+                if (children != null)
+                {
+                    var occupied = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var child in children)
+                    {
+                        var name = child.SlotId;
+                        if ((name == "patron_in_weapon" && ReferenceEquals(it, weaponTree[0])) ||
+                            (name == "cartridges" && it.SlotId == "mod_magazine")) continue;
+                        var slot = tpl.Properties?.Slots?.FirstOrDefault(s => s?.Name == name);
+                        if (string.IsNullOrEmpty(name) || !occupied.Add(name) ||
+                            slot?.Properties?.Filters?.Any(f => f?.Filter?.Contains(child.Template) == true) != true)
+                        {
+                            missingRequiredSlot = name ?? "attachment";
+                            return false;
+                        }
+                    }
+                }
+                if (tpl.Properties?.Slots == null) continue;
                 foreach (var s in tpl.Properties.Slots)
                 {
                     if (s == null || s.Required != true || string.IsNullOrEmpty(s.Name))
@@ -556,7 +629,7 @@ namespace Gfl2.CharacterAppearance.Server
             return result;
         }
 
-        private void PopulateMatchingMagazinesAndAmmo(List<Item> allItems, string eqId, List<Item> weaponTree)
+        private void PopulateMatchingMagazinesAndAmmo(List<Item> allItems, string eqId, List<Item> weaponTree, MongoId? magTplId, MongoId bestAmmo)
         {
             var weaponRoot = weaponTree.FirstOrDefault(i => i.ParentId == eqId &&
                 (i.SlotId == "FirstPrimaryWeapon" || i.SlotId == "Holster" || i.SlotId == "SecondPrimaryWeapon"));
@@ -564,47 +637,6 @@ namespace Gfl2.CharacterAppearance.Server
                 return;
 
             var attachedMag = weaponTree.FirstOrDefault(i => i.ParentId == weaponRoot.Id.ToString() && i.SlotId == "mod_magazine");
-            MongoId? magTplId = attachedMag?.Template;
-            if (magTplId == null && wTpl.Properties?.Slots != null)
-            {
-                var magSlot = wTpl.Properties.Slots.FirstOrDefault(s => s.Name == "mod_magazine");
-                var filter = magSlot?.Properties?.Filters?.FirstOrDefault()?.Filter;
-                if (filter != null)
-                {
-                    magTplId = filter
-                        .Where(id => templates.Items.TryGetValue(id, out var mt) && (mt.Properties?.Cartridges?.FirstOrDefault()?.MaxCount ?? 0) >= 20 && (mt.Properties?.Height ?? 2) <= 2)
-                        .OrderByDescending(id => templates.Items[id].Properties?.Cartridges?.FirstOrDefault()?.MaxCount ?? 0)
-                        .FirstOrDefault();
-                    if (magTplId == default(MongoId))
-                        magTplId = filter.FirstOrDefault(id => templates.Items.ContainsKey(id));
-                }
-            }
-
-            var allowedAmmo = new HashSet<MongoId>();
-            if (wTpl.Properties?.Chambers != null)
-            {
-                foreach (var ch in wTpl.Properties.Chambers)
-                {
-                    var f = ch?.Properties?.Filters?.FirstOrDefault()?.Filter;
-                    if (f != null) foreach (var a in f) allowedAmmo.Add(a);
-                }
-            }
-            if (allowedAmmo.Count == 0 && magTplId.HasValue && magTplId.Value != default && templates.Items.TryGetValue(magTplId.Value, out var mTemplate))
-            {
-                var f = mTemplate.Properties?.Cartridges?.FirstOrDefault()?.Properties?.Filters?.FirstOrDefault()?.Filter;
-                if (f != null) foreach (var a in f) allowedAmmo.Add(a);
-            }
-            if (allowedAmmo.Count == 0) return;
-
-            MongoId bestAmmo = allowedAmmo
-                .Where(id => templates.Items.TryGetValue(id, out var at) && (at.Properties?.Damage ?? 0) > 20)
-                .OrderByDescending(id =>
-                {
-                    var p = templates.Items[id].Properties?.PenetrationPower ?? 20;
-                    return p <= 62 ? p : 55;
-                })
-                .FirstOrDefault();
-            if (bestAmmo == default) return;
 
             if (magTplId.HasValue && magTplId.Value != default && templates.Items.TryGetValue(magTplId.Value, out var magItemTpl))
             {
@@ -650,7 +682,8 @@ namespace Gfl2.CharacterAppearance.Server
                 int mw = Math.Max(1, magItemTpl.Properties?.Width ?? 1);
                 int mh = Math.Max(1, magItemTpl.Properties?.Height ?? 2);
                 bool isInternalMag = string.Equals(magItemTpl.Properties?.ReloadMagType?.ToString(), "InternalMagazine", StringComparison.OrdinalIgnoreCase);
-                PopulateRigAndMedSupplies(allItems, eqId, magTplId.Value, bestAmmo, magCap, mw, mh, placeMags: !isInternalMag, forceRigFitForMags: false);
+                isInternalMag |= string.Equals(wTpl.Properties?.ReloadMode?.ToString(), "InternalMagazine", StringComparison.OrdinalIgnoreCase);
+                PopulateRigAndMedSupplies(allItems, eqId, magTplId.Value, bestAmmo, magCap, mw, mh, placeMags: !isInternalMag, forceRigFitForMags: true);
                 return;
             }
 

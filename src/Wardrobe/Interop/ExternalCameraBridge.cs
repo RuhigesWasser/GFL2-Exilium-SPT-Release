@@ -16,7 +16,7 @@ namespace Gfl2.Destroyer
     ///
     /// Resolves 5 IL-verified runtime conflicts without modifying any third-party DLL binary:
     ///   1. Mutual Camera Fight: Pauses HollywoodCam.ThirdPersonView.UpdateCamera() whenever Terkoiz.Freecam
-    ///      is active, so HollywoodCam never snaps Freecam back to 1P/3P.
+    ///      (or built-in F4 FreeCameraController) is active, so HollywoodCam never snaps Freecam back to 1P/3P.
     ///   2. Clean Screenshots: Hides HollywoodCam's 3P crosshair (DrawHud) during FreeCam, Terkoiz `Numpad *`
     ///      UI-hide mode, and Wardrobe UI, and exposes IsAnyUiHidden so Echelon HUD &amp; Voice Subtitles hide too.
     ///   3. Hideout Protection: Guards HollywoodCam.GameWorldStartedPostfixPatch &amp; Terkoiz.FreecamPatch against
@@ -24,7 +24,7 @@ namespace Gfl2.Destroyer
     ///   4. Stuck `_controlsToggled` &amp; POV Exit Fix: Resets Terkoiz.Freecam's `_controlsToggled` flag on
     ///      SetPlayerToFirstPersonMode exit and synchronizes PlayerBody.PointOfView cleanly back to 1P or HollywoodCam 3P.
     ///   5. GFL2 Appearance Sync: Triggers immediate Wardrobe refresh on FreeCam enter/exit and exposes live
-    ///      per-frame-cached camera state for DestroyerAppearance.
+    ///      per-frame-cached camera state for DestroyerAppearance, ThirdPersonView, and FreeCameraController.
     /// </summary>
     internal static class ExternalCameraBridge
     {

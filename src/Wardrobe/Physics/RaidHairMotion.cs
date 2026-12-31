@@ -1,6 +1,3 @@
-// Portions adapted from KawaiiPhysics, copyright (c) 2019-2026 pafuhana1213.
-// See licenses/KawaiiPhysics.txt for the MIT terms.
-
 using System;
 using UnityEngine;
 

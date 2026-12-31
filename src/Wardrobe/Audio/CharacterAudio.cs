@@ -23,15 +23,19 @@ namespace Gfl2.Destroyer
         [Serializable] internal sealed class VoiceSet { public string character, language; public Phrase[] phrases; }
         [Serializable] internal sealed class Phrase { public string trigger, cue; public string[] files; }
         [Serializable] internal sealed class StepSet { public string footwear, gait, surface; public string[] files; [NonSerialized] internal string CachedBucketKey; }
+        [Serializable] internal sealed class FootwearProfilesFile { public int version; public FootwearProfile[] profiles; }
+        [Serializable] internal sealed class FootwearProfile { public string id, label, parent, personalStyle; public float volumeOffsetDb, enemyBiasDb; }
 
         private static CharacterAudio active;
         private readonly DestroyerAppearance owner;
+        private BepInEx.Configuration.ConfigEntry<float> teammateVoiceVolumeConfig;
         private readonly string root;
         private readonly Manifest manifest;
         private readonly FemaleVoiceBank female;
         private readonly VoiceBankArchive voiceBanks;
         private readonly Dictionary<string, Dictionary<string, Phrase>> sourcePhrases = new Dictionary<string, Dictionary<string, Phrase>>(StringComparer.Ordinal);
         private readonly Dictionary<string, StepSet> stepLookup = new Dictionary<string, StepSet>(StringComparer.Ordinal);
+        private readonly Dictionary<string, FootwearProfile> footwearProfiles = new Dictionary<string, FootwearProfile>(StringComparer.OrdinalIgnoreCase);
         private readonly Harmony hooks = new Harmony("local.gfl2.wardrobe.audio");
         internal static long MaxCacheBytes = 96L * 1024 * 1024;
         private sealed class Cached { internal AudioClip Clip; internal float SafeAfter; internal float PlayEndAt; internal int Bytes; }
@@ -47,6 +51,11 @@ namespace Gfl2.Destroyer
         private static EftFieldBinding ObservedStepSource => EftReflectionBindings.ObservedStepSourceField;
         private static EftFieldBinding ObservedSurface => EftReflectionBindings.ObservedSurfaceSetField;
         private static EftFieldBinding ObservedGround => EftReflectionBindings.ObservedGroundField;
+        private static EftFieldBinding ObservedEnvironment => EftReflectionBindings.ObservedEnvironmentField;
+        private static EftFieldBinding ObservedSpecificStep => EftReflectionBindings.ObservedSpecificStepField;
+        private static EftFieldBinding StepLayerPlayer => EftReflectionBindings.StepLayerPlayerField;
+        private static EftFieldBinding StepLayerSurface => EftReflectionBindings.StepLayerSurfaceField;
+        private static EftFieldBinding StepLayerUnderRoof => EftReflectionBindings.StepLayerUnderRoofField;
         private static EftFieldBinding GesturesMenuAvailableField => EftReflectionBindings.GesturesMenuAvailableField;
         private static EftFieldBinding GesturesQuickAvailableField => EftReflectionBindings.GesturesQuickAvailableField;
         private static EftFieldBinding SpeakerImportanceField => EftReflectionBindings.SpeakerImportanceField;
@@ -58,7 +67,15 @@ namespace Gfl2.Destroyer
             internal float OrigReverbSendDb;
             internal bool ModifiedByUs;
             internal bool ReleaseHooked;
+            internal bool FriendlySpeechActive;
+            internal bool HasMetaBoost;
+            internal float CloseBoostDb;
+            internal float UnscaledPreVol;
+            internal AudioClip ActiveClip;
+            internal BetterSource Source;
+            internal object MetaSrc;
         }
+        private static readonly List<SavedMetaXrState> activeFriendlySpeechStates = new List<SavedMetaXrState>(8);
         private static bool metaXrLookupDone;
         private static readonly EftFieldBinding betterSourceSpatializerField = EftFieldBinding.Bind(typeof(BetterSource), "Spatializer");
         private static readonly Dictionary<IntPtr, SavedMetaXrState> savedMetaXrBySourcePtr = new Dictionary<IntPtr, SavedMetaXrState>(64);
@@ -90,7 +107,9 @@ namespace Gfl2.Destroyer
             var list = new List<EPhraseTrigger>(110);
             foreach (EPhraseTrigger t in Enum.GetValues(typeof(EPhraseTrigger)))
             {
-                if (t != EPhraseTrigger.None && t != EPhraseTrigger.PhraseNone && t != EPhraseTrigger.OnBreath)
+                if (t != EPhraseTrigger.None && t != EPhraseTrigger.PhraseNone && t != EPhraseTrigger.OnBreath
+                    && t != EPhraseTrigger.OnCough && t != EPhraseTrigger.OnTearGasCough
+                    )
                     list.Add(t);
             }
             return list.ToArray();
@@ -112,6 +131,14 @@ namespace Gfl2.Destroyer
         [ThreadStatic] private static float lastMapVoiceDuration;
         [ThreadStatic] private static BaseSpeaker activeVoiceSpeaker;
         [ThreadStatic] private static EPhraseTrigger activeVoiceTrigger;
+        [ThreadStatic] private static bool activeFrostbitePhysiological;
+
+        private struct FrostbitePlayState
+        {
+            public BaseSpeaker PrevVoiceSpeaker;
+            public EPhraseTrigger PrevVoiceTrigger;
+            public bool PrevFrostbite;
+        }
 
         private struct SpeakerPlayState
         {
@@ -129,6 +156,8 @@ namespace Gfl2.Destroyer
 
         private static readonly Dictionary<int, string> surfaceNameCache = new Dictionary<int, string>(32);
         private static readonly Dictionary<BetterSource, Player> knownStepSources = new Dictionary<BetterSource, Player>(64);
+        private static readonly Dictionary<BetterSource, ObservedPlayerAudioController> knownObservedStepSources =
+            new Dictionary<BetterSource, ObservedPlayerAudioController>(64);
 
         private static string GetSurfaceName(BaseBallistic.ESurfaceSound s)
         {
@@ -660,6 +689,7 @@ namespace Gfl2.Destroyer
             if (clip == null) return;
             if (speaker != null)
                 StopSquadRadioForSpeaker(speaker);
+            if (EffectiveTeammateVoiceScale <= 0.001f) return;
             if (distMeters <= 8.0f || distMeters >= 125.0f) return;
             try
             {
@@ -946,6 +976,7 @@ namespace Gfl2.Destroyer
             {
                 speakers.Clear();
                 knownStepSources.Clear();
+                knownObservedStepSources.Clear();
                 savedMetaXrBySourcePtr.Clear();
                 speakerStartTimes.Clear();
                 speakerEndTimes.Clear();
@@ -1195,22 +1226,52 @@ namespace Gfl2.Destroyer
             return TryLoadFromPool(bucketKey, merged, out selectedRel);
         }
 
-        private AudioClip TrySelectCustomBreathClip(string voiceKey, out string selectedRel)
+        private AudioClip TrySelectCustomBreathClip(string voiceKey, TaggedClip template, Player speakerPlayer, out string selectedRel)
         {
             selectedRel = null;
             if (string.IsNullOrEmpty(voiceKey)) return null;
-            if (sourcePhrases.TryGetValue(voiceKey + "/JP", out var phrases) &&
-                phrases.TryGetValue("OnBreath", out var breathPh) &&
-                breathPh?.files != null && breathPh.files.Length > 0)
+            if (!sourcePhrases.TryGetValue(voiceKey + "/JP", out var phrases) || phrases == null) return null;
+
+            // Optional 4-state breathing slots (OnBreathDeath / OnBreathHurt / OnBreathSprint / OnBreathOk),
+            // cleanly falling back to generic OnBreath when a character only ships legacy breath clips.
+            int mask = template != null ? template.Mask : 0;
+            bool dying = (mask & (int)ETagStatus.Dying) != 0;
+            bool hurt = (mask & ((int)ETagStatus.BadlyInjured | (int)ETagStatus.Injured)) != 0;
+            bool sprint = (mask & (int)ETagStatus.Combat) != 0;
+            if (!dying && !hurt && speakerPlayer != null)
             {
-                return TryLoadFromPool(voiceKey + "/OnBreath", breathPh.files, out selectedRel);
+                try
+                {
+                    var hs = speakerPlayer.HealthStatus;
+                    if (hs == ETagStatus.Dying) dying = true;
+                    else if (hs == ETagStatus.BadlyInjured || hs == ETagStatus.Injured) hurt = true;
+                }
+                catch { }
+            }
+
+            string[] order = dying
+                ? new[] { "OnBreathDeath", "OnBreathHurt", "OnBreath" }
+                : hurt
+                    ? new[] { "OnBreathHurt", "OnBreath" }
+                    : sprint
+                        ? new[] { "OnBreathSprint", "OnBreath" }
+                        : new[] { "OnBreathOk", "OnBreath" };
+
+            for (int i = 0; i < order.Length; i++)
+            {
+                string key = order[i];
+                if (phrases.TryGetValue(key, out var breathPh) && breathPh?.files != null && breathPh.files.Length > 0)
+                {
+                    var clip = TryLoadFromPool(voiceKey + "/" + key, breathPh.files, out selectedRel);
+                    if (clip != null) return clip;
+                }
             }
             return null;
         }
 
-        private AudioClip ResolveBreathTake(string voiceKey, bool enemyPack, TaggedClip template, out string breathRel)
+        private AudioClip ResolveBreathTake(string voiceKey, bool enemyPack, TaggedClip template, out string breathRel, Player speakerPlayer = null)
         {
-            AudioClip breathClip = TrySelectCustomBreathClip(voiceKey, out breathRel);
+            AudioClip breathClip = TrySelectCustomBreathClip(voiceKey, template, speakerPlayer, out breathRel);
             if (breathClip == null && !enemyPack && voiceKey != "gfl2.commandermale.cn29186")
             {
                 var breathEntry = female?.Resolve("OnBreath", template);
@@ -1278,6 +1339,10 @@ namespace Gfl2.Destroyer
                 case "LootKey": case "LootMoney": case "LootWeapon": case "LootBody": return new[] { "LootGeneric" };
                 case "LootContainer": return new[] { "OnLoot" };
                 case "NeedHelp": case "Help": case "Sos": return new[] { "NeedHelp", "Help", "Sos" };
+                // Dedicated cough triggers (SPT 5.0): only cross-fallback between cough variants;
+                // never hard-map onto OnBeingHurt grunts!
+                case "OnCough": return new[] { "OnTearGasCough" };
+                case "OnTearGasCough": return new[] { "OnCough" };
                 default: return Array.Empty<string>();
             }
         }
@@ -1474,7 +1539,9 @@ namespace Gfl2.Destroyer
         {
             var samples = new float[data.Length / 2];
             for (int i = 0; i < samples.Length; i++) samples[i] = (short)(data[2 * i] | data[2 * i + 1] << 8) / 32768f;
-            if (!string.IsNullOrEmpty(lipSyncKey) && !lipSyncKey.StartsWith("shoes/", StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(lipSyncKey) &&
+                !lipSyncKey.StartsWith("shoes/", StringComparison.OrdinalIgnoreCase) &&
+                !lipSyncKey.StartsWith("Consumables/", StringComparison.OrdinalIgnoreCase))
                 FacialLipSyncEnvelope.ComputeAndCache(lipSyncKey, samples, samples.Length / channels, channels, rate);
             var clip = AudioClip.Create(name, samples.Length / channels, channels, rate, false);
             clip.hideFlags = HideFlags.DontUnloadUnusedAsset;
@@ -1501,7 +1568,7 @@ namespace Gfl2.Destroyer
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // Common footsteps (walk/run/slide across core surfaces from manifest.json), round-robin step index so
             // every surface/gait gets its first variants before filling deeper step03..step05 slots.
-            string[] coreSurfaces = { "Wood", "Metal", "MetalSolid", "MetalRust", "Dirt", "Tiles", "Grass", "StoneSmall", "Glass", "Water" };
+            string[] coreSurfaces = { "Wood", "Metal", "MetalSolid", "MetalRust", "Dirt", "Tiles", "Grass", "StoneSmall", "Glass", "Water", "Snow" };
             string[] coreGaits = { "walk", "run", "slide" };
             const int maxFootstepVariants = 5;
             const int maxFootstepWarm = 320;
@@ -1509,11 +1576,15 @@ namespace Gfl2.Destroyer
             {
                 foreach (var fw in footwears)
                 {
+                    string resolvedFw = ResolveParentBucketOwner(fw);
                     for (int si = 0; si < coreSurfaces.Length && toWarm.Count < maxFootstepWarm; si++)
                     {
                         for (int gi = 0; gi < coreGaits.Length && toWarm.Count < maxFootstepWarm; gi++)
                         {
-                            if (!stepLookup.TryGetValue(fw + "|" + coreSurfaces[si] + "|" + coreGaits[gi], out var st) || st?.files == null || fi >= st.files.Length)
+                            StepSet st = null;
+                            if (!stepLookup.TryGetValue(fw + "|" + coreSurfaces[si] + "|" + coreGaits[gi], out st) && !string.IsNullOrEmpty(resolvedFw))
+                                stepLookup.TryGetValue(resolvedFw + "|" + coreSurfaces[si] + "|" + coreGaits[gi], out st);
+                            if (st?.files == null || fi >= st.files.Length)
                                 continue;
                             string rel = st.files[fi];
                             if (!string.IsNullOrEmpty(rel) && !clips.ContainsKey(rel) && seen.Add(rel))
@@ -1644,13 +1715,25 @@ namespace Gfl2.Destroyer
             catch { return null; }
         }
 
+        private void OnTeammateVoiceVolumeChanged(object sender, EventArgs args)
+        {
+            if (teammateVoiceVolumeConfig != null)
+                SetTeammateVoiceScale(teammateVoiceVolumeConfig.Value);
+        }
+
         public void Dispose()
         {
+            if (teammateVoiceVolumeConfig != null)
+                teammateVoiceVolumeConfig.SettingChanged -= OnTeammateVoiceVolumeChanged;
+            for (int i = 0; i < activeFriendlySpeechStates.Count; i++)
+                ClearFriendlySpeechState(activeFriendlySpeechStates[i]);
+            activeFriendlySpeechStates.Clear();
             DisposeVoiceOutputs();
             hooks.UnpatchSelf();
             if (active == this) active = null;
             step = default;
             knownStepSources.Clear();
+            knownObservedStepSources.Clear();
             if (localDeathAudioGo != null) { UnityEngine.Object.Destroy(localDeathAudioGo); localDeathAudioGo = null; localDeathAudioSource = null; }
             if (localSpeechAudioGo != null) { UnityEngine.Object.Destroy(localSpeechAudioGo); localSpeechAudioGo = null; localSpeechAudioSource = null; }
             if (squadRadioAudioGo != null) { UnityEngine.Object.Destroy(squadRadioAudioGo); squadRadioAudioGo = null; squadRadioAudioSources = null; squadRadioSlotSpeakers = null; squadRadioSlotStartTimes = null; }

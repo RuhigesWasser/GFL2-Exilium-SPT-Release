@@ -2333,6 +2333,23 @@ namespace Gfl2.MainMenu
                 if (da == null) return ids;
 
                 var catalog = _daType.GetField("catalog", AllFlags)?.GetValue(da);
+                // Use the same physical seats as the PMC request. SeatPlan may hide a duplicate
+                // portrait in the 3D scene, but neither that nor missing artwork costs a squad slot.
+                var readSeats = _daType.GetMethod("GetRequestedEscortIds501", AllFlags, null, Type.EmptyTypes, null);
+                if (readSeats != null)
+                {
+                    if (!(readSeats.Invoke(da, null) is string[] requested) || requested.Length != ids.Length)
+                        return ids;
+                    Array.Copy(requested, ids, ids.Length);
+                    for (int i = 0; i < ids.Length; i++)
+                    {
+                        if (string.IsNullOrEmpty(ids[i])) continue;
+                        DollChoice(catalog, ids[i], out var character);
+                        charNames[i] = character?.GetType().GetField("name", AllFlags)?.GetValue(character) as string ?? ids[i];
+                    }
+                    return ids;
+                }
+                // A separately installed older wardrobe has no managed roster interface.
                 var assignments = _daType.GetProperty("Assignments", AllFlags)?.GetValue(da)
                                ?? _daType.GetField("assignments", AllFlags)?.GetValue(da);
 

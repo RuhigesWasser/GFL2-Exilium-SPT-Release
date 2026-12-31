@@ -71,7 +71,7 @@ namespace Gfl2.Destroyer
             Info = new PluginInfoShim { Location = location };
             InitializePlugin();
         }
-        internal const string PluginVersion = "0.27.1-rc1";
+        internal const string PluginVersion = "0.27.1";
         internal const string PluginName = "GFL2 Character Wardrobe";
         private sealed class Change
         {
@@ -498,6 +498,7 @@ namespace Gfl2.Destroyer
                     typeof(Rendering.EftAmbientBridge),
                     typeof(PlayerViewReady), typeof(PlayerViewClosed), typeof(PlayerViewDestroyed),
                     typeof(Rendering.RaidColorHook), typeof(Rendering.RaidWorldReady),
+                    typeof(Rendering.RenderStackOcclusionHook),
                     typeof(Rendering.CharacterOcclusionHook), typeof(Rendering.BufferedOcclusion)
                 })
                 {

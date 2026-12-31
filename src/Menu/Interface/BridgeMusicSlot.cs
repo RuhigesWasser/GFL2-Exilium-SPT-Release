@@ -125,6 +125,7 @@ namespace Gfl2.MainMenu
                 if(Time.unscaledTime>=_musicNextPoll){
                     _musicNextPoll=Time.unscaledTime+0.30f;
                     BridgeMusicFallback.TryReadState(out _musicSelectedId,out _musicSelectedTitle,out _musicPlaying,out _musicMuted);
+                    OnMusicPolledStateChanged();
                 }
                 track=_musicSelectedTitle;
                 if(MusicModalOpen)TickMusicTurntable();

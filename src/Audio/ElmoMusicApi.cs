@@ -24,8 +24,9 @@ namespace Gfl2.ElmoAudio
     }
     public sealed class PlaybackState
     {
-        public string Area, Context, SelectedTitle, CurrentTitle;
-        public int SelectedId, PreviewId, PlayingId, PendingId;
+        public string Area, Context, SelectedTitle, CurrentTitle, PlayMode;
+        public int SelectedId, PreviewId, PlayingId, PendingId, PlaylistCount;
+        public int[] PlaylistIds;
         public bool Active, CanPreview, Playing, Muted;
         public double Seconds, Length;
     }
@@ -36,6 +37,7 @@ namespace Gfl2.ElmoAudio
     {
         public const int Version=1;
         public const string Bridge="bridge", Lounge="lounge";
+        public const string ModeSingle="single", ModeSequence="sequence", ModeShuffle="shuffle";
         internal static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
             IncludeFields = true,
@@ -63,6 +65,15 @@ namespace Gfl2.ElmoAudio
         public static bool CancelPreview(string area)=>Ready && Valid(area) && Owner.Cancel(area);
         public static bool CommitPreview(string area)=>Ready && Valid(area) && Owner.Commit(area);
         public static bool ResetTrack(string area)=>SelectTrack(area,area==Bridge?30027:30155);
+        public static string GetPlayMode(string area)=>Ready && Valid(area)?Owner.GetPlayMode(area):ModeSingle;
+        public static bool SetPlayMode(string area,string mode)=>Ready && Valid(area) && Owner.SetPlayMode(area,mode);
+        public static string CyclePlayMode(string area)=>Ready && Valid(area)?Owner.CyclePlayMode(area):ModeSingle;
+        public static int[] GetPlaylist(string area)=>Ready && Valid(area)?Owner.GetPlaylist(area):Array.Empty<int>();
+        public static bool TogglePlaylistTrack(string area,int audioId)=>Ready && Valid(area) && Owner.TogglePlaylistTrack(area,audioId);
+        public static bool SetPlaylistAlbum(string area,int cdId,bool include)=>Ready && Valid(area) && Owner.SetPlaylistAlbum(area,cdId,include);
+        public static bool ClearPlaylist(string area)=>Ready && Valid(area) && Owner.ClearPlaylist(area);
+        public static bool NextTrack(string area)=>Ready && Valid(area) && Owner.NextTrack(area);
+        public static bool PreviousTrack(string area)=>Ready && Valid(area) && Owner.PreviousTrack(area);
         // Optional for future dialogue providers. The source stays owned by
         // its creator and must be reserved for speech until unregistered.
         public static bool RegisterSpeechSource(UnityEngine.AudioSource source)=>Ready&&Owner.Speech.Watch(source);

@@ -196,7 +196,7 @@ namespace Gfl2.ElmoAudio
         long laps;
         int previous;
         bool sampled;
-        internal int Position(double now)
+        long RawCursor(double now)
         {
             if(!Started(now))return initial;
             if(Source && Source.isPlaying){
@@ -206,12 +206,35 @@ namespace Gfl2.ElmoAudio
                 long ahead=(long)Math.Max(0,Math.Round((now-AudioSettings.dspTime)*Track.Rate));
                 // The native clip has already been seeked. The Opus carrier
                 // always starts at zero and its decoder owns the offset.
-                return Track.Clamp((borrowed?0:initial)+laps+sample+ahead);
+                return (borrowed?0L:initial)+laps+sample+ahead;
             }
             // A stopped or paused menu voice must resume from the last
             // reported sample, not from time spent without output.
-            if(sampled&&Track.Loop&&Context==MusicPlayer.Home)return Track.Clamp((borrowed?0:initial)+laps+previous);
-            return Track.Clamp(initial+(long)Math.Max(0,Math.Round((now-dspStart)*Track.Rate)));
+            if(sampled&&Track.Loop&&Context==MusicPlayer.Home)return (borrowed?0L:initial)+laps+previous;
+            return initial+(long)Math.Max(0,Math.Round((now-dspStart)*Track.Rate));
+        }
+        internal int Position(double now)=>Track.Clamp(RawCursor(now));
+        internal long PassCount(double now)
+        {
+            long raw=RawCursor(now);
+            if(raw<Track.Frames)return 0;
+            if(!Track.Loop)return 1;
+            long loopLen=Math.Max(1L,Track.Frames-Track.LoopStart);
+            return 1L+(raw-Track.Frames)/loopLen;
+        }
+        internal double RemainingSeconds(double now)
+        {
+            if(Track.Rate<=0||Track.Frames<=0)return double.PositiveInfinity;
+            long raw=RawCursor(now);
+            long remaining;
+            if(raw<Track.Frames)remaining=Track.Frames-raw;
+            else if(!Track.Loop)remaining=0;
+            else{
+                long loopLen=Math.Max(1L,Track.Frames-Track.LoopStart);
+                long mod=(raw-Track.Frames)%loopLen;
+                remaining=loopLen-mod;
+            }
+            return remaining/(double)Track.Rate;
         }
         internal bool Complete(double now)=>!Track.Loop && Position(now)>=Track.Frames;
         internal bool Started(double now)=>now>=dspStart;

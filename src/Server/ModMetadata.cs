@@ -7,7 +7,7 @@ namespace Gfl2.CharacterAppearance.Server
     public record ModMetadata : IModMetadata
     {
         internal const string AssemblyBaseVersion = "0.27.1";
-        internal const string ModuleVersion = "0.27.1-rc1";
+        internal const string ModuleVersion = "0.27.1";
         public string ModGuid {get;init;}="local.gfl2.characterappearance";
         public string Name {get;init;}="GFL2-CharacterAppearance";
         public string Author {get;init;}="GFL2 Exilium SPT contributors";

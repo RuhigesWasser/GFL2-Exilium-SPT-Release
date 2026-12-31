@@ -175,7 +175,7 @@ namespace Gfl2.Destroyer
         {
             cuePoint = default;
             if (m == null || m.HasAimPoint || !m.IsAlive || m.IsDowned || m.IsBagOpenByCommander || m.HoldFire ||
-                Time.time >= m.CueUntil || m.CommandIssuedTime > m.CueUntil - 0.1801f ||
+                m.Cycle.OwnsCurrentOrPriorAttention(Time.frameCount) || Time.time >= m.CueUntil || m.CommandIssuedTime > m.CueUntil - 0.1801f ||
                 Time.time < m.GrenadeBusyUntil || IsMemberThrowingGrenadeNow(m) ||
                 EmergencyRegroupPending(m) || (m.HasUrgentRescueTask && m.IsPrimaryRescuer) ||
                 (m.ReturnFire && Time.time - LastSquadHitTime > 8f) || !ValidBearing(m.ContactCue))

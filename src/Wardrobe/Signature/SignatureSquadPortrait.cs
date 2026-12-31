@@ -221,7 +221,8 @@ namespace Gfl2.Destroyer
             else
             {
                 // Remote co-op previews can use the same skin but keep their own grip.
-                ConfigureDollPose(bookModel,defaultModel,portraitEscort);
+                // Lobby previews keep native compact pistol poses via portrait=true.
+                ConfigureDollPose(bookModel,defaultModel,portraitEscort,true);
                 FitDollContact(subject.GetComponent<SignatureVisualLease>());
             }
             Root.transform.SetParent(costume.Holder.parent,false);

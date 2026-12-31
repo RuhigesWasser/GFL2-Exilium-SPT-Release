@@ -206,6 +206,11 @@ namespace Gfl2.Destroyer
             !ShouldEnforceHoldFireLayer(member) && !IsMemberBusyWithGrenade(member) &&
             !(ShouldRunMeleeTacticsHook?.Invoke(member) ?? false);
 
+        // A reload alone must not strand anyone in the open. The weapon
+        // controller and native memory must agree before giving up a flank.
+        private static bool ReloadingInCover(BotOwner bot) =>
+            bot?.WeaponManager?.Reload?.Reloading == true && bot.Memory?.IsInCover == true;
+
         private static bool PrioritizeCommanderFire(EchelonMemberState member) =>
             CanAnswerCommanderHit(member) && CanInterruptFollow(member, answeringDuringFocus: CanAnswerDuringFocus(member));
 
@@ -299,13 +304,41 @@ namespace Gfl2.Destroyer
         }
         // END RESPONSE SELECTION
 
-        internal static bool IsRespondingToCommander(EchelonMemberState m) =>
-            m?.Commander != null && m.Order == EchelonOrder.Follow && (Time.time < commanderTurnUntil
-                ? PrioritizeCommanderFire(m) : CommanderTrackTarget(m) != null);
+        // The immediate flinch and the lifetime of an identified contact are
+        // separate. Only a registered, still hostile attacker may keep a search
+        // alive. This does not upgrade its visibility or read its live position.
+        private static bool CanSearchReport501(EchelonMemberState m)
+        {
+            if (m?.BotOwner == null || commanderAttacker == null || commanderResponseId == 0 ||
+                (m.CommanderResponseId != commanderResponseId && m.ObservedReport501 != commanderResponseId) ||
+                m.CommandIssuedTime != m.ReportOrder501 ||
+                m.HasUrgentRescueTask || m.CombatOrder != EchelonCombatOrderType.None ||
+                m.BotOwner?.Medecine?.Using == true || !PrioritizeCommanderFire(m)) return false;
+            var role = RoleOf(m);
+            if (role != EchelonRole.Vanguard && role != EchelonRole.Sniper && role != EchelonRole.Defender)
+                return false;
+            var current = m.BotOwner.Memory?.GoalEnemy;
+            if (current?.IsVisible == true && current.Distance <= 10f &&
+                !Gfl2Ref.Same(current.Person, commanderAttacker) && HasDirectLane(m, current)) return false;
+            var contacts = m.BotOwner.EnemiesController?.EnemyInfos;
+            return contacts != null && contacts.TryGetValue(commanderAttacker, out var known) &&
+                known != null && Gfl2Ref.Same(known.Person, commanderAttacker) &&
+                AlliedBotsGroup?.IsEnemy(commanderAttacker) == true &&
+                m.BotOwner.BotsGroup?.IsAlly(commanderAttacker) != true;
+        }
+
+        internal static bool IsRespondingToCommander(EchelonMemberState m)
+        {
+            if (m?.Commander == null || m.Order != EchelonOrder.Follow || Time.time >= commanderAlertUntil ||
+                m.UrgentRegroupUntil > Time.time || m.IsBagOpenByCommander || m.BotOwner?.Medecine?.Using == true)
+                return false;
+            if (Time.time < commanderTurnUntil) return PrioritizeCommanderFire(m);
+            return CommanderTrackTarget(m) != null || CanSearchReport501(m);
+        }
 
         internal static bool HasResponseCover(EchelonMemberState m) =>
             m.CommanderResponseId == commanderResponseId && m.ResponseCover.sqrMagnitude > 0.01f &&
-            Time.time < commanderTurnUntil;
+            (Time.time < commanderTurnUntil || (Time.time < commanderAlertUntil && m.SearchedReport501));
 
         // Ending an alert must not interrupt a different nearby engagement. Only pass a
         // confirmed, safe burst back to normal follow within its moving acquisition range.
@@ -325,6 +358,7 @@ namespace Gfl2.Destroyer
                 var aim = bot.AimingManager?.CurrentAiming;
                 var muzzle = bot.GetPlayer?.PlayerBones?.WeaponRoot;
                 if (aim?.IsReady != true || muzzle == null ||
+                    NativeTeamLaneBlocked501(m, current) ||
                     bot.ShootData.CheckFriendlyFire(muzzle.position, aim.RealTargetPoint)) return false;
                 if (!rifle) return true;
                 if (bot.WeaponManager.ShootController == null || bot.WeaponManager.Selector?.IsWeaponReady != true ||
@@ -371,6 +405,7 @@ namespace Gfl2.Destroyer
             if (m == null) return false;
             if (Time.time >= commanderAlertUntil || !IsRespondingToCommander(m))
             {
+                m.ObservedReport501 = 0;
                 if (Time.time < commanderAlertUntil) EchelonResponseMetrics.Mark(m, "busy");
                 if (m.CommanderResponseId != 0)
                 {
@@ -389,33 +424,38 @@ namespace Gfl2.Destroyer
                     }
                     m.CommanderResponseId = 0;
                     m.ResponseCover = default;
+                    m.SearchedReport501 = false;
                     m.RejoiningInCombat = false;
                     m.NextFormationComputeTime = m.NextMoveCommandTime = 0f;
                 }
                 return false;
             }
-            if (m.CommanderResponseFrame == Time.frameCount) return true;
-
             Vector3 here = m.Player.Position;
             float distanceSq = (m.Commander.Position - here).sqrMagnitude;
             if (!(distanceSq < float.MaxValue)) return false;
+            if (m.Cycle.Running && !m.Cycle.Take(EscortLayer501.Response)) return true;
+            if (m.CommanderResponseFrame == Time.frameCount) return true;
             var role = RoleOf(m);
             bool support = role == EchelonRole.Medic;
             bool guard = role == EchelonRole.Defender;
-            float followLimit = support ? 6f : guard ? 10f : 18f;
+            float followLimit = support ? 6f : guard ? 10f : role == EchelonRole.Sniper ? 30f : 18f;
             float returnLimit = support || guard ? 5f : 12f;
             bool rejoining = m.RejoiningInCombat ? distanceSq > returnLimit * returnLimit :
                 distanceSq >= followLimit * followLimit;
             var bot = m.BotOwner;
             // Alternating shooters change the bearing, not movement ownership.
             bool first = m.CommanderResponseId == 0 || (m.RejoiningInCombat && !rejoining);
-            if (!first && m.CommanderResponseId != commanderResponseId)
+            if (first || m.CommanderResponseId != commanderResponseId)
             {
                 m.ResponseCover = default;
                 m.NextResponseMoveAt = 0f;
+                m.ResponseAnchor501 = here;
+                m.ResponseAngle501 = 0;
+                m.SearchedReport501 = false;
             }
             m.RejoiningInCombat = rejoining;
             m.CommanderResponseId = commanderResponseId;
+            m.ReportOrder501 = m.CommandIssuedTime;
             m.CommanderResponseFrame = Time.frameCount;
             m.CombatMovementFrame = -2;
             EnsureEchelonMovementAuthority(bot);
@@ -427,60 +467,105 @@ namespace Gfl2.Destroyer
                 StopCommandMovement(bot);
             }
             bot.Sprint(false, false);
-            var action = TickEchelonCombatEngagement(m, isMoving: rejoining);
-            if (rejoining)
+            // One response cycle. Engagement produces observations or reserves
+            // the weapon. Response timing may propose a route, never a second turn.
+            var plan = new CombatDecision501(m, commanderResponseId);
+            var action = EvaluateEngagement(m, rejoining, ref plan);
+            var seen = rejoining ? null : CommanderTrackTarget(m);
+            bool stay = ReloadingInCover(bot) || OwnsAimPosture(action) ||
+                (seen?.CanShoot == true && action != EchelonEngageState.WatchingThreat);
+            // The follow recall flag is updated in the fallback layer. Clear a
+            // completed recall here too, so it cannot block the next safe step.
+            if (!rejoining && !m.HasUrgentRescueTask && distanceSq <= returnLimit * returnLimit)
+                m.LeashRecallActive = false;
+            bool mayStep = !support && (role != EchelonRole.Melee || seen == null) && !m.HasUrgentRescueTask;
+            float age = Time.time - commanderAlertSince;
+            bool search = Time.time >= commanderTurnUntil && seen == null;
+            if (search && !m.SearchedReport501)
             {
-                // Catch up without sprinting over the aim or waiting for a brain handoff.
-                m.ResponseCover = default;
-                if (Time.time >= m.NextResponseMoveAt)
-                {
-                    m.NextResponseMoveAt = Time.time + 0.45f;
-                    var rally = FollowRunTarget(m.Commander.Position, here);
-                    if ((rally - here).sqrMagnitude > 1f)
-                        IssueReliableBotMove(bot, rally, slowAtEnd: false);
-                }
-                return true;
+                m.SearchedReport501 = true;
+                EchelonContactStats.Note(m, "responseSearch");
             }
-            var seen = CommanderTrackTarget(m);
-            if (OwnsAimPosture(action) || (seen?.CanShoot == true && action != EchelonEngageState.WatchingThreat))
+            // Offer the frozen impact report during a valid search, including
+            // while returning. A real contact, weapon or close sound outranks it.
+            if (search && !stay)
+                plan.Offer(LookSource501.Impact, commanderFireOrigin + Vector3.up * 1.25f);
+            bool advance = !stay && !rejoining && Time.time >= m.NextResponseMoveAt && age >= .25f;
+            if (advance && !plan.PersonallySeen && seen == null && age < .55f &&
+                !Physics.Linecast(here + Vector3.up * 1.5f, commanderFireOrigin + Vector3.up * 1.25f,
+                    EchelonTacticalSight.SightMask, QueryTriggerInteraction.Ignore))
             {
-                if (m.ResponseCover.sqrMagnitude > 0.01f)
-                {
-                    StopCommandMovement(bot);
-                    m.ResponseCover = default;
-                }
-                return true;
+                m.NextResponseMoveAt = commanderAlertSince + .55f;
+                advance = false;
             }
-
-            // Allow a turn before moving. Repeated impacts cannot restart this grace period.
-            if ((Time.time < commanderTurnUntil || seen != null) && Time.time >= m.NextResponseMoveAt &&
-                Time.time - commanderAlertSince >= 0.25f)
-            {
-                // A clear report bearing can reach native sight during the turn.
-                // Give it one bounded chance before stepping into cover. Use the
-                // start of the alert so repeated impacts cannot hold movement.
-                if (seen == null && Time.time - commanderAlertSince < 0.55f &&
-                    !Physics.Linecast(here + Vector3.up * 1.5f, commanderFireOrigin + Vector3.up * 1.25f,
-                        EchelonTacticalSight.SightMask, QueryTriggerInteraction.Ignore))
-                {
-                    m.NextResponseMoveAt = commanderAlertSince + 0.55f;
-                    return true;
-                }
-                m.NextResponseMoveAt = Time.time + 0.45f;
-                Vector3 bearing = seen != null ? seen.CurrPosition : commanderFireOrigin;
-                // A bearing alone is not a destination. Only vanguards use the old
-                // response flank. Specialist movement requires a confirmed contact.
-                if (!support && !guard && role != EchelonRole.Sniper && role != EchelonRole.Melee &&
-                    !TryFiringStep(m, bearing, Time.time) && seen == null)
-                {
-                    if (m.ResponseCover.sqrMagnitude < 0.01f || !BlocksCommanderFire(m.ResponseCover))
-                        m.ResponseCover = FindResponseCover(m, here);
-                    if ((m.ResponseCover - here).sqrMagnitude > 1f && m.ResponseCover.sqrMagnitude > 0.01f)
-                        IssueReliableBotMove(bot, m.ResponseCover, slowAtEnd: true, targetPose: 0.75f);
-                }
-                bot.Steering?.LookToPoint(bearing + Vector3.up * 1.25f);
-            }
+            plan.ResolveResponse(rejoining, stay, mayStep, advance, commanderFireOrigin, seen);
+            if (plan.Commit(m) != LookResult501.Cancelled)
+                ExecuteResponseMove(m, bot, here, plan);
+            // This signals ownership of the response tick, not movement or a shot.
             return true;
+        }
+
+        private static void ExecuteResponseMove(EchelonMemberState m, BotOwner bot, Vector3 here,
+            in CombatDecision501 plan)
+        {
+            switch (plan.Move)
+            {
+                case ResponseMove501.Rally:
+                    m.ResponseCover = default;
+                    if (Time.time >= m.NextResponseMoveAt)
+                    {
+                        m.NextResponseMoveAt = Time.time + .45f;
+                        var rally = FollowRunTarget(m.Commander.Position, here);
+                        if ((rally - here).sqrMagnitude > 1f)
+                            IssueReliableBotMove(bot, rally, slowAtEnd: false);
+                    }
+                    break;
+                case ResponseMove501.StopFlank:
+                    if (m.ResponseCover.sqrMagnitude > .01f)
+                    {
+                        StopCommandMovement(bot);
+                        m.ResponseCover = default;
+                    }
+                    break;
+                case ResponseMove501.SeekLane:
+                case ResponseMove501.SeekCover:
+                    m.NextResponseMoveAt = Time.time + .45f;
+                    var role = RoleOf(m);
+                    if (plan.Move == ResponseMove501.SeekCover && m.ResponseCover.sqrMagnitude > .01f &&
+                        !m.Feedback.NeedsRepath && HasAssaultPath(bot.Mover, m.ResponseCover)) break;
+                    if (role == EchelonRole.Sniper || role == EchelonRole.Defender)
+                    {
+                        // Do not replace a valid route every planning interval.
+                        // Re-evaluate on arrival, blockage, or a genuinely new report.
+                        if (m.ResponseCover.sqrMagnitude > .01f && !m.Feedback.NeedsRepath &&
+                            HasAssaultPath(bot.Mover, m.ResponseCover)) break;
+                        if (TryResponseAngle501(m, here, m.ResponseAnchor501, plan.DestinationBearing,
+                            role, m.ResponseAngle501++, Time.time, out var angle))
+                        {
+                            m.ResponseCover = angle;
+                            IssueReliableBotMove(bot, angle, slowAtEnd: true);
+                            EchelonContactStats.Note(m, "responseAngle");
+                        }
+                        else if (plan.Move == ResponseMove501.SeekCover)
+                            SearchImpact501(m, plan.DestinationBearing, m.ResponseAngle501 - 1);
+                        break;
+                    }
+                    if (role == EchelonRole.Melee)
+                    {
+                        if (plan.Move == ResponseMove501.SeekCover)
+                            SearchImpact501(m, plan.DestinationBearing, m.ResponseAngle501++);
+                        break;
+                    }
+                    if (TryFiringStep(m, plan.DestinationBearing, Time.time, observed: plan.PersonallySeen) ||
+                        plan.Move != ResponseMove501.SeekCover)
+                        break;
+                    if (SearchImpact501(m, plan.DestinationBearing, m.ResponseAngle501++)) break;
+                    if (m.ResponseCover.sqrMagnitude < .01f || !BlocksCommanderFire(m.ResponseCover))
+                        m.ResponseCover = FindResponseCover(m, here);
+                    if ((m.ResponseCover - here).sqrMagnitude > 1f && m.ResponseCover.sqrMagnitude > .01f)
+                        IssueReliableBotMove(bot, m.ResponseCover, slowAtEnd: true, targetPose: .75f);
+                    break;
+            }
         }
 
         private static bool BlocksCommanderFire(Vector3 pos) =>

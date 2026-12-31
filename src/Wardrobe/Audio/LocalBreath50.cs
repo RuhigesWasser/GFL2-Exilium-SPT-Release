@@ -54,7 +54,7 @@ namespace Gfl2.Destroyer
 
                 string id = self.owner?.AudioChoice(__instance)?.Character?.id;
                 if (!DollAffinityStore.IsPlayableDollId(id)) return;
-                var replacement = self.ResolveBreathTake(id, false, __1, out _);
+                var replacement = self.ResolveBreathTake(id, false, __1, out _, __instance);
                 if (!IsLocalBreathReady(__1, replacement)) return;
                 __1 = new TaggedClip
                 {

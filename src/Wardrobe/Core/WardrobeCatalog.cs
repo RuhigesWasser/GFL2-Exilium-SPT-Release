@@ -276,6 +276,8 @@ namespace Gfl2.Destroyer
         internal static string DescribeFootwear(string footwear)
         {
             if (string.IsNullOrEmpty(footwear)) return "随衣装默认";
+            string fromProfile = CharacterAudio.TryDescribeFootwearProfile(footwear);
+            if (!string.IsNullOrEmpty(fromProfile)) return fromProfile;
             switch (footwear)
             {
                 case "Heels": return "高跟鞋";
@@ -286,6 +288,14 @@ namespace Gfl2.Destroyer
                 case "Ceramics": return "陶瓷义体足";
                 case "Voymastina": return "重装义体足";
                 case "Sneakers": return "运动鞋";
+                case "Enemy_Mech_Heavy": return "重型双足机甲";
+                case "Enemy_Merc_Heavy": return "重装佣兵靴";
+                case "Enemy_Android_Tactical": return "装甲机械步兵";
+                case "Enemy_Android_Blade": return "反关节刀锋机械足";
+                case "Enemy_Infected_Bare": return "赤足感染体";
+                case "Enemy_Marionette_Peg": return "陶瓷锥形桩足";
+                case "Enemy_ELID_Heavy": return "重型变异巨兽";
+                case "Enemy_Mascot_Soft": return "吉祥物软足";
                 default: return footwear;
             }
         }

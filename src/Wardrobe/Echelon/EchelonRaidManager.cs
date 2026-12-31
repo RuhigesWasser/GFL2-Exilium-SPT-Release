@@ -228,6 +228,8 @@ namespace Gfl2.Destroyer
             activeInstance = this;
             mainThreadId = Thread.CurrentThread.ManagedThreadId;
             EchelonRuntime.OnRaidStateCleared = ClearFriendlyCollisionCaches;
+            EchelonRuntime.OnMemberReplaced += RetireEscortAssignment501;
+            EchelonRuntime.OnMemberDowned += RetireEscortAssignment501;
             EchelonRuntime.OnMedicRemoteStim += HandleMedicRemoteStimVoice;
             EchelonSettings.EnsureLoaded();
             Banter = new EchelonBanterEngine(plugin);
@@ -303,6 +305,49 @@ namespace Gfl2.Destroyer
                     harmony.Patch(
                         ownerSprint,
                         prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnBotOwnerSprintPrefix)));
+                }
+                // Patrol and follow actions can call the mover without going through BotOwner.
+                try
+                {
+                    var directSprint = AccessTools.DeclaredMethod(typeof(BotMover), nameof(BotMover.Sprint),
+                        new[] { typeof(bool), typeof(bool) });
+                    if (directSprint == null || directSprint.IsStatic || directSprint.ReturnType != typeof(void))
+                        throw new MissingMethodException("BotMover.Sprint(bool,bool)");
+                    harmony.Patch(directSprint, prefix: new HarmonyMethod(typeof(EchelonRuntime),
+                        nameof(EchelonRuntime.BeforeFollowSprint501)) { priority = Priority.Last });
+                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Escort follow sprint hook ready.");
+                }
+                catch (Exception ex)
+                {
+                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Follow sprint hook unavailable: " + ex.GetType().Name);
+                }
+                // Only active, explicitly authorised follow steps can change
+                // horizontal motion. A missing native hook leaves path recovery intact.
+                try
+                {
+                    var motion = AccessTools.DeclaredMethod(typeof(EFT.MovementState), "ApplyMotion",
+                        new[] { typeof(Vector3).MakeByRefType(), typeof(float) });
+                    if (motion == null || motion.IsStatic) throw new MissingMethodException("MovementState.ApplyMotion");
+                    harmony.Patch(motion, prefix: new HarmonyMethod(typeof(EchelonRuntime),
+                        nameof(EchelonRuntime.BeforeFollowMotion501)) { priority = Priority.Last });
+                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Escort follow state hook ready.");
+                }
+                catch (Exception ex)
+                {
+                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Follow state hook unavailable: " + ex.GetType().Name);
+                }
+                try
+                {
+                    var input = AccessTools.DeclaredMethod(typeof(EFT.MovementContext), "ApplyMotion",
+                        new[] { typeof(Vector3), typeof(float) });
+                    if (input == null || input.IsStatic) throw new MissingMethodException("MovementContext.ApplyMotion");
+                    harmony.Patch(input, prefix: new HarmonyMethod(typeof(EchelonRuntime),
+                        nameof(EchelonRuntime.BeforeFollowContext501)) { priority = Priority.Last });
+                    Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] Escort follow context hook ready.");
+                }
+                catch (Exception ex)
+                {
+                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Follow context hook unavailable: " + ex.GetType().Name);
                 }
                 // BotSteering.ManualFixedUpdate shares its IL2CPP body with environment
                 // and rendering initializers on 48982. Steering has a unique body.
@@ -498,6 +543,9 @@ namespace Gfl2.Destroyer
                     harmony.Patch(localAggressor,
                         postfix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnLocalCommanderAggressorPostfix)));
                 EchelonResponseMetrics.Install(harmony);
+                EchelonRuntime.InstallHearing501(harmony,
+                    message => Rendering.Plugin.Log?.LogInfo(message),
+                    message => Rendering.Plugin.Log?.LogWarning(message));
 
                 // Hardware-level trigger & grenade safety lock for Hold-Fire (`静默禁射`) ROE
                 var shootDataType = AccessTools.TypeByName("ShootData");
@@ -509,7 +557,9 @@ namespace Gfl2.Destroyer
                     {
                         harmony.Patch(
                             shootMethod,
-                            prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnShootDataShootPrefix)));
+                            prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnShootDataShootPrefix))
+                            { priority = Priority.First }
+                        );
                     }
                 }
 
@@ -577,6 +627,20 @@ namespace Gfl2.Destroyer
                     message => Rendering.Plugin.Log?.LogInfo(message),
                     message => Rendering.Plugin.Log?.LogWarning(message)))
                 {
+                    EchelonSainSound501.Install(harmony, sain.Instance,
+                        message => Rendering.Plugin.Log?.LogInfo(message),
+                        message => Rendering.Plugin.Log?.LogWarning(message));
+                    try
+                    {
+                        EchelonSainTactics501.Active = new EchelonSainTactics501(sain.Instance,
+                            message => Rendering.Plugin.Log?.LogWarning(message));
+                        Rendering.Plugin.Log?.LogInfo("[GFL2-Echelon] SAIN rc4 position scoring active (sight, cover, route).");
+                    }
+                    catch (Exception ex)
+                    {
+                        EchelonSainTactics501.Active = null;
+                        Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Keeping native position selection: " + ex.GetType().Name);
+                    }
                     try
                     {
                         EchelonRuntime.SainTurn = new EchelonSainTurn501(sain.Instance);
@@ -605,6 +669,8 @@ namespace Gfl2.Destroyer
         public void Dispose()
         {
             EchelonRuntime.OnMedicRemoteStim -= HandleMedicRemoteStimVoice;
+            EchelonRuntime.OnMemberReplaced -= RetireEscortAssignment501;
+            EchelonRuntime.OnMemberDowned -= RetireEscortAssignment501;
             CancelRaidTasks();
             EchelonRuntime.ClearRaidState();
             Rescue?.Dispose();
@@ -616,10 +682,13 @@ namespace Gfl2.Destroyer
                 hudBgTex = null;
             }
             hudBoxStyle = null;
+            EchelonRuntime.ResetHearing501();
+            EchelonSainSound501.Reset();
             EchelonSainCompatibility501.Reset();
             EchelonSainVisionGuard501.Reset();
             EchelonRuntime.SainHeading = null;
             EchelonRuntime.SainTurn = null;
+            EchelonSainTactics501.Active = null;
             try { harmony.UnpatchSelf(); } catch { }
             if (Gfl2Ref.Same(activeInstance, this))
             {
@@ -713,10 +782,12 @@ namespace Gfl2.Destroyer
             var mainPlayer = gw.MainPlayer;
             if (mainPlayer == null || mainPlayer.HealthController == null || !mainPlayer.HealthController.IsAlive)
             {
+                EchelonRuntime.ResetSquadSound501();
                 CloseCommandWheel();
                 ClearCustomInteractionMenu();
                 return;
             }
+            EchelonRuntime.TickSquadSound501(mainPlayer);
 
             // Wait until the raid has genuinely transitioned to GameStatus.Started, HostGameController has placed
             // MainPlayer at the final server SpawnPoint (HandsController live), and BotSpawner zones are populated,
@@ -2416,19 +2487,55 @@ namespace Gfl2.Destroyer
                 {
                     var m = list[i];
                     if (m == null) continue;
+                    bool opened = false;
                     try
                     {
+                        opened = m.Cycle.Open(m, Time.frameCount, Time.time);
+                        if (!opened) continue;
+                        if (m.Cycle.Invalidated) EchelonSquadBrain501.Release(m);
+                        ObserveMovement501(m);
                         EchelonRuntime.MovementIssuer = m.BotOwner;
                         DemoMelee.BeforeBladeMovement(m);
-                        // Run for every seat, including those normally owned by a live brain or rescue layer.
-                        if (EchelonRuntime.TryEmergencyRegroup(m)) continue;
-                        if (EchelonRuntime.EmergencyRegroupPending(m)) continue;
-                        if (EchelonRuntime.TickCommittedPursuit(m) || EchelonRuntime.TryRespondToCommanderFire(m)) continue;
+                        if (EchelonRuntime.TryEmergencyRegroup(m) || EchelonRuntime.EmergencyRegroupPending(m))
+                        {
+                            m.Cycle.Take(EscortLayer501.Regroup);
+                            m.CombatMovementFrame = -2;
+                            continue;
+                        }
+                        if (EchelonRuntime.TickCommittedPursuit(m))
+                        {
+                            m.Cycle.Take(EscortLayer501.Pursuit);
+                            continue;
+                        }
+                        if (EchelonRuntime.TryRespondToCommanderFire(m))
+                        {
+                            m.Cycle.Take(EscortLayer501.Response);
+                            continue;
+                        }
+                        if (EchelonRuntime.TickClueSearch501(m)) continue;
                         TickFallbackMovement(m, nowUnscaled);
                     }
                     catch (Exception ex)
                     {
+                        if (opened)
+                        {
+                            m.Cycle.Cancel();
+                            m.CombatMovementFrame = -2;
+                        }
                         WarnMemberTick(m, "movement", ex, nowUnscaled, ref m.NextMovementWarningAt);
+                    }
+                    finally
+                    {
+                        if (opened)
+                        {
+                            try
+                            {
+                                if (m.Cycle.Layer != EscortLayer501.Pursuit) EchelonSquadBrain501.Release(m);
+                                EchelonRuntime.CloseInterruptedSearch501(m);
+                                EchelonRuntime.UpdateFollowDrive501(m);
+                            }
+                            finally { m.Cycle.Close(); }
+                        }
                     }
                 }
             }
@@ -2438,93 +2545,118 @@ namespace Gfl2.Destroyer
             }
         }
 
+        // A fallen actor or replacement may miss the next planning tick.
+        // Revoke both the movement and weapon receipts at the event.
+        internal static void RetireEscortAssignment501(EchelonMemberState m)
+        {
+            EchelonRuntime.ReleaseFollowDrive501(m);
+            EchelonSquadBrain501.Release(m);
+            m.Cycle.Cancel();
+        }
+
+        private static void ObserveMovement501(EchelonMemberState m)
+        {
+            if (m.Feedback.MoveId == 0 || m.Player == null) return;
+            m.Feedback.ObserveMove(m.Feedback.MoveId, m.Player.Position, Time.time,
+                m.BotOwner?.DoorOpener?.Interacting == true || m.BotOwner?.Medecine?.Using == true);
+            if (!m.Cycle.MovementChange(out bool blocked)) return;
+            if (blocked) m.NextMoveCommandTime = 0f;
+            if (m.Cycle.SquadId != 0)
+                EchelonSquadBrain501.Report(m, m.Cycle.SquadId, Time.time, !blocked, blocked);
+        }
+
         private static void TickFallbackMovement(EchelonMemberState m, float nowUnscaled)
         {
             if (!m.IsAlive || m.BotOwner == null || m.Commander == null)
                 return;
 
-            // If BigBrain is active AND actively polling this specific Doll's layers, let BigBrain drive cleanly
             bool continuing = m.CombatMovementOrder == m.Order &&
                 unchecked((uint)(Time.frameCount - m.CombatMovementFrame)) <= 1u;
             m.CombatMovementFrame = -2;
-            // Follow owns its role-specific routes even while a brain polls this seat.
-            if (m.Order != EchelonOrder.Follow && HasLiveBrainBridge(m, nowUnscaled))
-                return;
-
-            if (m.IsDowned)
+            var next = SelectFallbackLayer501(m, nowUnscaled);
+            if (next == EscortLayer501.CombatOrder)
             {
-                EchelonRuntime.EnforceDownedDollImmobilization(m);
-                return;
-            }
-
-            if (m.HasUrgentRescueTask && m.IsPrimaryRescuer && m.RescueTargetPlayer != null)
-            {
-                EchelonRuntime.ExecuteRescueLogic(m);
-                return;
-            }
-
-            if (EchelonRuntime.HasActiveTacticalAction(m))
-            {
-                EchelonRuntime.TickTacticalAction(m);
-                return;
-            }
-
-            // Match exact BigBrain priority ladder: 165 Urgent -> 155 HoldFire -> 125 CombatOrder -> 39 AreaSweep -> 38 PeaceFollow
-            bool urgentControl = EchelonRuntime.EvaluateEchelonUrgentControl(m);
-            if (urgentControl)
-            {
-                bool urgentMove = Time.time < m.UrgentRegroupUntil ||
-                                  m.LeashRecallActive ||
-                                  m.AssaultPerimeterRecallActive ||
-                                  m.Order == EchelonOrder.PushAssault;
-                EchelonRuntime.TickCompanionMovement(m, urgentMove);
-                return;
-            }
-
-            if (EchelonRuntime.ShouldEnforceHoldFireLayer(m))
-            {
-                try { m.BotOwner.ShootData?.EndShoot(); } catch { }
-                EchelonRuntime.TickCompanionMovement(m, false);
-                return;
-            }
-
-            if (EchelonRuntime.TryUnavailableMark(m)) return;
-            if (EchelonRuntime.ShouldRunCombatOrderLayer(m))
-            {
-                EchelonRuntime.TickCombatOrder(m);
-                return;
-            }
-
-            if (EchelonRuntime.ShouldRunMeleeTacticsHook != null && EchelonRuntime.ShouldRunMeleeTacticsHook(m))
-            {
-                EchelonRuntime.TickMeleeTacticsHook?.Invoke(m);
-                return;
-            }
-
-            if (m.Order == EchelonOrder.AreaSweep)
-            {
-                if (EchelonRuntime.CanWalkSweep(m)) EchelonRuntime.AdvanceSweep(m);
-                else if (m.BotOwner.Memory != null && CanTransferMovement(m) && m.SweepRadius > 0f)
+                // Check a mark with no lane before synchronising native memory.
+                // SyncFocusFireTarget can otherwise displace a clear local contact.
+                if (EchelonRuntime.TryUnavailableMark(m, out var alternate))
                 {
-                    // Give the interrupted leg a full walking budget again after the firefight.
-                    m.SweepNodeUntil = 0f;
-                    YieldCombatMovement(m, continuing);
+                    if (!m.Cycle.Running || m.Cycle.Take(next))
+                        EchelonRuntime.ExecuteMarkFallback501(m, alternate);
+                    return;
                 }
-                EchelonRuntime.TickYieldedCombat(m);
-                return;
+                if (!EchelonRuntime.ShouldRunCombatOrderLayer(m)) next = SelectFieldLayer501(m);
             }
-
-            // The priority checks above already decided whether a contact merits a response.
-            // Never repeat them from a mover hook (they can change goals and recall state).
-            if (CanTransferMovement(m) && CanYieldCombatMovement(m))
+            if (m.Cycle.Running && !m.Cycle.Take(next)) return;
+            switch (next)
             {
-                YieldCombatMovement(m, continuing);
-                // Grant movement, not ownership of sight, aim or trigger.
-                EchelonRuntime.TickYieldedCombat(m);
-                return;
+                case EscortLayer501.Down:
+                    EchelonRuntime.EnforceDownedDollImmobilization(m);
+                    return;
+                case EscortLayer501.Rescue:
+                    EchelonRuntime.ExecuteRescueLogic(m);
+                    return;
+                case EscortLayer501.Bridge:
+                    return;
+                case EscortLayer501.Tactical:
+                    EchelonRuntime.TickTacticalAction(m);
+                    return;
+                case EscortLayer501.Urgent:
+                    EchelonRuntime.TickCompanionMovement(m, Time.time < m.UrgentRegroupUntil ||
+                        m.LeashRecallActive || m.AssaultPerimeterRecallActive || m.Order == EchelonOrder.PushAssault);
+                    return;
+                case EscortLayer501.Silent:
+                    try { m.BotOwner.ShootData?.EndShoot(); } catch { }
+                    EchelonRuntime.TickCompanionMovement(m, false);
+                    return;
+                case EscortLayer501.CombatOrder:
+                    EchelonRuntime.TickCombatOrder(m);
+                    return;
+                case EscortLayer501.Melee:
+                    EchelonRuntime.TickMeleeTacticsHook?.Invoke(m);
+                    return;
+                case EscortLayer501.Sweep:
+                    if (EchelonRuntime.CanWalkSweep(m)) EchelonRuntime.AdvanceSweep(m);
+                    else if (m.BotOwner.Memory != null && CanTransferMovement(m) && m.SweepRadius > 0f)
+                    {
+                        m.SweepNodeUntil = 0f;
+                        YieldCombatMovement(m, continuing);
+                    }
+                    EchelonRuntime.TickYieldedCombat(m);
+                    return;
+                case EscortLayer501.LocalCombat:
+                    YieldCombatMovement(m, continuing);
+                    EchelonRuntime.TickYieldedCombat(m);
+                    return;
+                case EscortLayer501.Inspect:
+                case EscortLayer501.Formation:
+                    EchelonRuntime.TickCompanionMovement(m, false);
+                    return;
             }
+        }
 
-            EchelonRuntime.TickCompanionMovement(m, false);
+        // Only the seat loop may evaluate these predicates. Several advance order
+        // timers, abort an expired tactical action or change the recall flag.
+        private static EscortLayer501 SelectFallbackLayer501(EchelonMemberState m, float nowUnscaled)
+        {
+            if (m.IsDowned) return EscortLayer501.Down;
+            if (m.HasUrgentRescueTask && m.IsPrimaryRescuer && m.RescueTargetPlayer != null)
+                return EscortLayer501.Rescue;
+            if (m.IsBagOpenByCommander) return EscortLayer501.Inspect;
+            if (m.Order != EchelonOrder.Follow && !m.HoldFire && HasLiveBrainBridge(m, nowUnscaled))
+                return EscortLayer501.Bridge;
+            if (EchelonRuntime.HasActiveTacticalAction(m)) return EscortLayer501.Tactical;
+            if (EchelonRuntime.EvaluateEchelonUrgentControl(m)) return EscortLayer501.Urgent;
+            if (EchelonRuntime.ShouldEnforceHoldFireLayer(m)) return EscortLayer501.Silent;
+            if (m.CombatOrder != EchelonCombatOrderType.None) return EscortLayer501.CombatOrder;
+            return SelectFieldLayer501(m);
+        }
+
+        private static EscortLayer501 SelectFieldLayer501(EchelonMemberState m)
+        {
+            if (EchelonRuntime.ShouldRunMeleeTacticsHook?.Invoke(m) == true) return EscortLayer501.Melee;
+            if (m.Order == EchelonOrder.AreaSweep) return EscortLayer501.Sweep;
+            return CanTransferMovement(m) && CanYieldCombatMovement(m) ?
+                EscortLayer501.LocalCombat : EscortLayer501.Formation;
         }
 
         private static bool HasLiveBrainBridge(EchelonMemberState m, float now)
@@ -3560,11 +3692,32 @@ namespace Gfl2.Destroyer
                 if (m.CommanderResponseFrame == Time.frameCount || EchelonRuntime.EmergencyRegroupPending(m)) return true;
                 // Follow routes are issued only by our per-seat MovementIssuer above.
                 // A local engagement grant or live bridge must not allow a second chase.
-                if (isDestination && m.Order == EchelonOrder.Follow) return true;
+                if (m.Order == EchelonOrder.Follow && (isDestination || OwnsFollowRoute501(m, mover, Time.frameCount)))
+                    return true;
                 return !HasLiveBrainBridge(m, Time.unscaledTime) && !AllowsCombatMovement(m, targetPos, isDestination);
             }
             catch { }
             return false;
+        }
+
+        // A local engagement grant can coexist with a short escort-authored
+        // route. An outside Stop or sprint toggle must not undo that leg. EFT
+        // may run before the next seat tick, but never extend a stale grant.
+        private static bool OwnsFollowRoute501(EchelonMemberState m, BotMover mover, int frame)
+        {
+            if (unchecked((uint)(frame - m.Cycle.Frame)) > 1u ||
+                m.Cycle.Layer is not (EscortLayer501.LocalCombat or EscortLayer501.CombatOrder or
+                    EscortLayer501.Pursuit or EscortLayer501.Response or EscortLayer501.Formation or EscortLayer501.Search) ||
+                m.Feedback.MoveId == 0 ||
+                m.Feedback.Movement is not (EchelonFeedback501.MoveStage.Accepted or EchelonFeedback501.MoveStage.Advancing))
+                return false;
+            return !m.IsDowned && !m.HoldFire && !m.HasUrgentRescueTask && !m.IsBagOpenByCommander &&
+                m.TacticalAction == EchelonTacticalActionType.None &&
+                m.CombatOrder != EchelonCombatOrderType.SuppressPoint &&
+                (m.Cycle.Layer != EscortLayer501.CombatOrder ||
+                    (m.CombatOrder == EchelonCombatOrderType.FocusFire && Time.time < m.CombatOrderUntil)) &&
+                mover != null && mover.HasPathAndNoComplete && !mover.Pause &&
+                m.BotOwner?.DoorOpener?.Interacting != true && m.BotOwner?.Medecine?.Using != true;
         }
 
         private static bool ShouldBlockResponseSprint(BotOwner bot)
@@ -3576,7 +3729,8 @@ namespace Gfl2.Destroyer
                 if (!EchelonRuntime.TryGetMemberByBot(bot, out var m) || !m.IsAlive) return false;
                 int frame = Time.frameCount;
                 if (m.CommanderResponseFrame == frame || m.AimPostureFrame == frame ||
-                    EchelonRuntime.EmergencyRegroupPending(m)) return true;
+                    EchelonRuntime.EmergencyRegroupPending(m) ||
+                    (m.Order == EchelonOrder.Follow && OwnsFollowRoute501(m, bot.Mover, frame))) return true;
 
                 // EFT can request a sprint before this seat's next tick. TryEmergencyRegroup
                 // stamps every seat at tick entry. Never renew a previous aim from this hook.
@@ -3921,36 +4075,7 @@ namespace Gfl2.Destroyer
                     EchelonRuntime.NoteCommanderFire(__instance, damageInfo);
                     return;
                 }
-                if (EchelonRuntime.AlliedBotsGroup == null) return;
-
-                bool hitProtected = Gfl2Ref.Same(__instance, main) || !__instance.IsAI || EchelonRuntime.IsEchelonProfile(__instance.ProfileId);
-                if (!hitProtected) return;
-
-                IPlayer attacker = damageInfo.Player?.iPlayer;
-                if (attacker == null || EchelonRuntime.IsForbiddenNeutralTarget(attacker))
-                    return;
-
-                EchelonRuntime.LastSquadHitTime = Time.time;
-                if (EchelonRuntime.TryGetMember(__instance.ProfileId, out var hitMember))
-                    hitMember.LastHostileHitAt = Time.time;
-                EchelonRescueSystem.NoteIncomingFire(attacker);
-                if (Gfl2Ref.Same(__instance, main)) EchelonRuntime.CommanderLastHitTime = Time.time;
-                EchelonRuntime.AlliedBotsGroup.AddEnemy(attacker, EBotEnemyCause.addCauseGroup);
-                var members = EchelonRuntime.ActiveMembers;
-                for (int i = 0; i < members.Count; i++)
-                {
-                    var m = members[i];
-                    if (m?.BotOwner != null && m.IsAlive && !m.IsDowned)
-                    {
-                        try
-                        {
-                            EchelonRuntime.AlliedBotsGroup.ReportAboutEnemy(attacker, EEnemyPartVisibleType.Visible, m.BotOwner);
-                            EchelonRuntime.AlliedBotsGroup.SetEnemyPos(attacker, attacker.Position, EEnemyPartVisibleType.Visible);
-                        }
-                        catch { }
-                        break;
-                    }
-                }
+                EchelonRuntime.NoteSquadHit501(__instance, damageInfo);
             }
             catch { }
         }
@@ -4587,8 +4712,8 @@ namespace Gfl2.Destroyer
                 if (__instance != null && (shootDataOwnerRef != null || shootDataOwnerField != null) && EchelonRuntime.ActiveMembers.Count > 0)
                 {
                     var bot = shootDataOwnerRef != null ? shootDataOwnerRef(__instance) : Gfl2Cast.As<BotOwner>(shootDataOwnerField.GetValue(__instance));
-                    if (bot != null && EchelonRuntime.TryGetMemberByBot(bot, out var member) &&
-                        (member.IsBagOpenByCommander || EchelonRuntime.ShouldSuppressBotFire(member)
+                    if (bot == null || !EchelonRuntime.TryGetMemberByBot(bot, out var member)) return true;
+                    if (member.IsBagOpenByCommander || EchelonRuntime.ShouldSuppressBotFire(member)
                          // The native brain may still hold a previous GoalEnemy
                          // while its group has already switched this actor to Ally.
                          || EchelonRuntime.IsForbiddenNeutralTarget(bot.Memory?.GoalEnemy?.Person)
@@ -4598,9 +4723,14 @@ namespace Gfl2.Destroyer
                          || (member.RetiredContact != null && Gfl2Ref.Same(member.RetiredContact, bot.Memory?.GoalEnemy))
                          || (unchecked((uint)(Time.frameCount - member.OffAxisFrame)) <= 1u &&
                              member.TrackingEnemy != null && Gfl2Ref.Same(member.TrackingEnemy, bot.Memory?.GoalEnemy))
-                         ))
+                        )
                     {
                         try { bot.ShootData?.EndShoot(); } catch { }
+                        __result = false;
+                        return false;
+                    }
+                    if (!member.Cycle.AllowTriggerEntry(Time.frameCount))
+                    {
                         __result = false;
                         return false;
                     }

@@ -10,7 +10,7 @@ using UnityEngine;
 namespace Gfl2.Destroyer
 {
     /// <summary>
-    /// Step-0 Pure-Code Squad Interactive Voice Director (`SquadInteractiveDirector`):
+    /// Squad Interactive Voice Director (`SquadInteractiveDirector`):
     ///   1. Commander Tactical Command Relay (`Alt+1..6` + all 30+ EFT Y-menu/F1 phrases):
     ///      - Commander speaks the order first (for Male Commander on `Alt+1..6` hotkeys, or natively on EFT `Say`),
     ///        then waits `clipDur + 0.22s` before dispatching 1 Primary Doll Reply (strict zero-overlap serialization).

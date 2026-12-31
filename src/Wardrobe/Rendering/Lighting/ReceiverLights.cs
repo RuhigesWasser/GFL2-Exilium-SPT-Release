@@ -24,6 +24,7 @@ namespace Gfl2.Destroyer.Rendering
         private static readonly System.Reflection.PropertyInfo slotPolicy=
             typeof(LocalLightSet).GetProperty("ResponsiveSelection");
         private bool responsive,firstPerson;
+        internal int SkinColourMask {get;private set;}
         internal bool Responsive => responsive;
         private float cameraWhite;
         internal void Configure(LocalLightSet lights,bool enable,float limit){
@@ -54,7 +55,7 @@ namespace Gfl2.Destroyer.Rendering
                 int m = LayerMask.GetMask("LowPolyCollider", "HighPolyWithTerrainCollider", "Terrain", "Interactive");
                 if (m == 0)
                     m = Physics.DefaultRaycastLayers & ~LayerMask.GetMask("Player", "HitCollider", "Deadbody", "Triggers");
-                envBlockerMask = m != 0 ? m : Physics.DefaultRaycastLayers;
+                envBlockerMask = SunAperture.Occluders(m != 0 ? m : Physics.DefaultRaycastLayers);
             }
             return envBlockerMask;
         }
@@ -166,7 +167,7 @@ namespace Gfl2.Destroyer.Rendering
             double cacheWindow=narrow?.03:.12;
             if(estimates.TryGetValue(id,out var old) && (close ? clock==old.At : clock-old.At<cacheWindow) &&
                (samples[0]-old.Position).sqrMagnitude<.012f && (pos-old.Lamp).sqrMagnitude<.012f &&
-               Quaternion.Angle(turn,old.Turn)<1f){return old;}
+               Quaternion.Angle(turn,old.Turn)<1f)return old;
             float open=0,total=0,peak=0;int clear=0;
             var batch=new FalloffBatch(lamp);
             for(int i=0;i<sampleCount;i++){
@@ -193,6 +194,7 @@ namespace Gfl2.Destroyer.Rendering
                 atHead[i]=atBody[i]=0;
                 if(lamp==null||slot.Weight<=0){if(responsive){owner[i]=0;Visible[i]=0;}continue;}
                 int id=lamp.GetInstanceID();bool fresh=owner[i]!=id;
+                if(fresh)SkinColourMask=SkinLightColour.Mark(SkinColourMask,i,lamp);
                 bool isTacSpot=lamp.type==LightType.Spot && lamp.spotAngle<=90f;
                 var sample=Evaluate(lamp);
                 target[i]=sample.Reach;owner[i]=id;

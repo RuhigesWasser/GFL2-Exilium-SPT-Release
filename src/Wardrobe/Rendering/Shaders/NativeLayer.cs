@@ -85,6 +85,7 @@ namespace Gfl2.Destroyer.Rendering
             internal Vector4 BoundScreenPix,LastStrandLampScale;
             internal Texture BoundSceneDiffuse,BoundLampCookies,BoundNativeSun,BoundSunVolume,BoundPriorSun;
             internal float LastOutlineBias,LastSpecular,LastReflection,LastStrandShare;
+            internal float AuthoredFaceWidth,LastFaceWidth;
             internal sbyte MainShadowState,AddShadowState;
             internal int LightingVersion;
         }
@@ -154,7 +155,9 @@ namespace Gfl2.Destroyer.Rendering
         private sealed class DrawData
         {
             internal Entry E;internal Material[] Mats;internal SubmeshMeta[] Meta;internal DrawItem[] Draws;internal ComputeBuffer Fragment,SurfaceFragment;
-            internal Texture BoundCube;
+            internal Texture BoundCube,BoundSurfaceCube;
+            internal float LastFaceSoftening,LastDaylight;
+            internal Vector3 LastFaceAxis;
             internal readonly Vector4[] Data=new Vector4[33];
             internal UploadSlot<Vector4> MainUpload, SurfaceUpload;
             internal Vector3 LastMainDir;
@@ -166,6 +169,9 @@ namespace Gfl2.Destroyer.Rendering
             internal void Release()
             {
                 MainUpload = SurfaceUpload = default;
+                BoundCube=BoundSurfaceCube=null;
+                LastFaceSoftening=LastDaylight=0f;
+                LastFaceAxis=default;
                 foreach(var m in Mats)if(m!=null)Object.Destroy(m);
                 if(Fragment!=null)Fragment.Release();
                 if(SurfaceFragment!=null)SurfaceFragment.Release();
@@ -178,7 +184,7 @@ namespace Gfl2.Destroyer.Rendering
             internal Camera Cam;internal RenderTexture Lit,Aux,Coverage;internal Material Compose,PreviewGrade;internal bool UsedCameraColor;internal WorldSurfaceComposite WorldSurface;
             internal Action<Shader,RenderTexture> BindContour;
             internal SourcePostFrame Post;internal DepthTextureMode InitialDepth;
-            internal int ShadedFrame=-1,AOVisits;internal bool World,RawSun,DepthReady,BattleResponse,Simple;internal PrismEffects Prism;internal Behaviour ScopeTonemap;internal string PreviewSource;
+            internal int ShadedFrame=-1,AOVisits;internal bool World,RawSun,DepthReady,BattleResponse,Simple,Shaping;internal PrismEffects Prism;internal Behaviour ScopeTonemap;internal string PreviewSource;
             internal SourceShadowAtlas Shadows;internal CameraIllumination SceneLight;
             internal CommandBuffer Prepass,Color,Present;
             internal SignatureHeldLayer Held;
@@ -200,11 +206,15 @@ namespace Gfl2.Destroyer.Rendering
                 internal int HiddenPassCount;
             }
             internal PendingRsState PendingRs;
+            // Borrowed for this Render invocation only. Never clear, release
+            // or attach the host's buffer. RenderStack rebuilds it each frame.
+            internal CommandBuffer AfterOcclusion;
+            internal int OcclusionFrame=-1;
             internal MaterialUploads Uploads;
             internal readonly List<Entry> RsVisible = new List<Entry>(32);
             internal void Release()
             {
-                PendingRs.Active = false;
+                PendingRs.Active = false;AfterOcclusion=null;
                 RsVisible.Clear();
                 Uploads = default;
                 RestorePasses(this);
@@ -248,8 +258,6 @@ namespace Gfl2.Destroyer.Rendering
         private readonly Matrix4x4[] localMatrices=new Matrix4x4[4],sourceSunMatrices=new Matrix4x4[5];
         private readonly Vector4[] localShadowWeights=new Vector4[4];
         private const int MaxBotRefreshesPerFrame=3;
-        // Default-OFF live diagnostic isolators for raid wireframe/black-line A/B testing (zero default impact).
-        internal static bool DiagSkipOutline, DiagSkipHostIrradiance, DiagSkipNativeShadows, DiagUseOriginalShader, DiagDisableAOProtect, DiagSkipPrepass;
         private int botRefreshFrame=-1,botRefreshesThisFrame;
         private readonly List<SubjectEnvironment> activeDonors=new List<SubjectEnvironment>(32);
         private readonly Dictionary<SubjectEnvironment,List<Entry>> subjectEntries=new Dictionary<SubjectEnvironment,List<Entry>>();
@@ -278,6 +286,7 @@ namespace Gfl2.Destroyer.Rendering
         private readonly Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Plane> planes=new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Plane>(6);
         private readonly List<Entry> visible=new List<Entry>();private readonly List<int> dead=new List<int>();
         private readonly Vector4[] strandColours=new Vector4[4];
+        private readonly Vector4[] skinColours=new Vector4[4];
         private readonly Vector4[] lightsPos=new Vector4[4],lightsCol=new Vector4[4],lightsAtt=new Vector4[4],lightsDir=new Vector4[12];
         private readonly Light[] chosen=new Light[4];
         private readonly RaidLightMemory memory;private readonly RaidCameraColor battleColor;private readonly RaidVisibilityProbe visibilityProbe;
@@ -483,6 +492,16 @@ namespace Gfl2.Destroyer.Rendering
         private static void OnPreCullStatic(Camera cam) => _activeInstance?.Before(cam);
         private static void OnPostRenderStatic(Camera cam) => _activeInstance?.After(cam);
         internal static void OnAfterRenderStackRender(Camera cam) => _activeInstance?.FinishRenderStackFrame(cam);
+        internal static void OnRenderStackOcclusion(Camera cam,CommandBuffer cmd)
+        {
+            var layer=_activeInstance;
+            if(layer==null || cam==null || !layer.frames.TryGetValue(cam,out var f) ||
+               !f.PendingRs.Active || f.PendingRs.Frame!=Time.frameCount || f.PendingRs.Optic)return;
+            f.AfterOcclusion=null;
+            if(cmd==null || cmd.sizeInBytes<=0 || !EFT.CameraControl.CameraManager.Exist ||
+               cam!=EFT.CameraControl.CameraManager.Instance.Camera)return;
+            f.AfterOcclusion=cmd;
+        }
         internal void Unregister(SkinnedMeshRenderer r)
         {
             if(ReferenceEquals(r,null))return;
@@ -608,7 +627,7 @@ namespace Gfl2.Destroyer.Rendering
                 frames.TryGetValue(cam,out f);
                 bool floorJustDrawn501=f!=null && f.ShadedFrame==curFrame && !object.ReferenceEquals(f.MirrorFloor501,null);
                 if(f!=null){
-                    f.PendingRs.Active=false;f.RsVisible.Clear();
+                    f.PendingRs.Active=false;f.AfterOcclusion=null;f.OcclusionFrame=-1;f.RsVisible.Clear();
                     if(f.SceneLight!=null)f.SceneLight.Clear();f.ShadedFrame=-1;RestorePasses(f);if(f.Prepass!=null)f.Prepass.Clear();f.Color.Clear();if(f.Present!=null)f.Present.Clear();f.Items.Clear();
                 }
                 bool raid=EftSceneBridge.IsRaidWorldCamera(cam);
@@ -725,7 +744,7 @@ namespace Gfl2.Destroyer.Rendering
                 float fovScale = Mathf.Clamp(60f / Mathf.Max(4f, cam.fieldOfView), 1f, 12f);
                 bool deferRs = hasRsCamera && RenderStackCameraRenderHook.Installed && !RenderStackCameraRenderHook.DeferDisabled;
                 if(deferRs){
-                    bool expectSolarMask = !DiagSkipNativeShadows && !f.Simple && sun != null && sun.shadows != LightShadows.None && QualitySettings.shadows != ShadowQuality.Disable;
+                    bool expectSolarMask = !f.Simple && sun != null && sun.shadows != LightShadows.None && QualitySettings.shadows != ShadowQuality.Disable;
                     if(live!=null){
                         RefreshWorld(live,worldInputs,sun,now,cam,camPos,live,fovScale,f.Color,expectSolarMask);
                         if(live.IsLocal)memory.Capture(live,worldInputs,now,battleColor.Live,battleColor.UsesTone,battleColor.HighlightRange(now));
@@ -739,13 +758,13 @@ namespace Gfl2.Destroyer.Rendering
                     bool shadowsPrewarmed = false;
                     if(!f.Simple){
                         bool rsDeferred = cam.actualRenderingPath == RenderingPath.DeferredShading;
-                        bool rsUseHost = !DiagSkipHostIrradiance && !optic && cam.allowHDR && rsDeferred;
-                        bool rsFollowWorldLights = rsUseHost && source.Lighting != null && BattleLighting.Enabled && !DiagUseOriginalShader && BattleLighting.ResponsiveLights;
-                        bool rsRawSun = !DiagSkipNativeShadows && !expectSolarMask && f.Shadows.Available && QualitySettings.shadows != ShadowQuality.Disable;
+                        bool rsUseHost = !optic && cam.allowHDR && rsDeferred;
+                        bool rsFollowWorldLights = rsUseHost && source.Lighting != null && BattleLighting.Enabled && BattleLighting.ResponsiveLights;
+                        bool rsRawSun = !expectSolarMask && f.Shadows.Available && QualitySettings.shadows != ShadowQuality.Disable;
                         bool rsNeedsSun = rsRawSun && Mathf.Max(actor.MainColor.r, Mathf.Max(actor.MainColor.g, actor.MainColor.b)) > .0005f && actor.ShadowStrength > 0;
                         f.Shadows.Begin(cam, recordNativeCastersAction, excludeCharacterCastersAction);
                         if(rsNeedsSun)f.Shadows.CaptureSun(GetShadowCenter(actor), actor.ShadowRadius, actor.Direction, sun != null ? sun.cullingMask : cam.cullingMask);
-                        if(!DiagSkipNativeShadows){
+                        {
                             int warmedLayer = -1;
                             for(int vi=0;vi<visible.Count;vi++){
                                 var ve = visible[vi];
@@ -761,11 +780,11 @@ namespace Gfl2.Destroyer.Rendering
                         // shadow casters here during OnPreCull before FinishRenderStackFrame runs.
                         bool rsSamplesIsOne = (cam.targetTexture != null ? cam.targetTexture.antiAliasing :
                             (rsDeferred || !Gfl2Bool.CameraAllowMSAA(cam) ? 1 : Mathf.Max(1, QualitySettings.antiAliasing))) == 1;
-                        bool rsOpticShadows = optic && !DiagSkipNativeShadows && !DiagUseOriginalShader &&
+                        bool rsOpticShadows = optic &&
                             source.Lighting != null && BattleLighting.Enabled && BattleLighting.ResponsiveLights &&
                             QualitySettings.shadows != ShadowQuality.Disable && DestroyerAppearance.Instance &&
                             DestroyerAppearance.Instance.HasWorldCosmeticSubject(cam);
-                        bool rsUseL1 = rsUseHost && source.Lighting != null && BattleLighting.Enabled && !DiagUseOriginalShader && rsSamplesIsOne;
+                        bool rsUseL1 = rsUseHost && source.Lighting != null && BattleLighting.Enabled && rsSamplesIsOne;
                         for (int j = 0; rsUseL1 && j < visible.Count; j++) rsUseL1 = visible[j].LightingCompatible;
                         if ((rsOpticShadows || (rsUseL1 && BattleLighting.ResponsiveLights)) && DestroyerAppearance.Instance)
                             DestroyerAppearance.Instance.RegisterWorldCosmeticShadows(cam, this);
@@ -799,7 +818,7 @@ namespace Gfl2.Destroyer.Rendering
                 EnsureTarget(ref f.Lit,width,height,samples);
                 // P0-4: Drop dead f.Aux MRT target in raid (GTAO/Fog/TAA/Bloom all off in raid -> zero reads!)
                 if(raid)ReleaseTarget(ref f.Aux);
-                var mask=!DiagSkipNativeShadows && !f.Simple && raid && sun!=null?EftSceneBridge.PrepareCameraSolarMask(cam,true,sun):null;
+                var mask=!f.Simple && raid && sun!=null?EftSceneBridge.PrepareCameraSolarMask(cam,true,sun):null;
                 if(!raid || mask==null)EftSceneBridge.PrepareCameraSolarMask(cam,false,null);
                 if(mask!=null&&(mask.width!=width||mask.height!=height))mask=null;
                 bool hasScreenSunMask = mask != null;
@@ -850,7 +869,7 @@ namespace Gfl2.Destroyer.Rendering
                     cam.actualRenderingPath==RenderingPath.DeferredShading||!Gfl2Bool.CameraAllowMSAA(cam)?1:Mathf.Max(1,QualitySettings.antiAliasing);
                 EnsureTarget(ref f.Lit,width,height,samples);
                 ReleaseTarget(ref f.Aux);
-                var mask=!DiagSkipNativeShadows && !f.Simple && p.Sun!=null?EftSceneBridge.PrepareCameraSolarMask(cam,true,p.Sun):null;
+                var mask=!f.Simple && p.Sun!=null?EftSceneBridge.PrepareCameraSolarMask(cam,true,p.Sun):null;
                 if(mask==null)EftSceneBridge.PrepareCameraSolarMask(cam,false,null);
                 if(mask!=null&&(mask.width!=width||mask.height!=height))mask=null;
                 RecordFrameCommands(f,cam,true,false,p.Optic,p.Receiver,p.Observer,p.Live,p.Actor,p.Sun,p.Now,
@@ -862,6 +881,10 @@ namespace Gfl2.Destroyer.Rendering
                 if(f.Prepass!=null)f.Prepass.Clear();f.Color.Clear();if(f.Present!=null)f.Present.Clear();RestorePasses(f);
                 Plugin.Log.LogError("Native character rendering reverted to the compatible EFT path (RenderStack sync): "+ex);
                 Idle();
+            }
+            finally
+            {
+                f.AfterOcclusion=null;
             }
         }
 
@@ -899,11 +922,14 @@ namespace Gfl2.Destroyer.Rendering
                 // P0-3: OpticCamera never consumes CameraIllumination diffuse (entryUseHostDiffuse is false for optic);
                 // skip allocating 10 full-size RTs + 7 fullscreen passes completely when ADSing!
                 var vision=raid?RaidVision.Read(cam):default;
-                bool useHost=!DiagSkipHostIrradiance&&!f.Simple&&raid&&!optic&&cam.allowHDR&&deferred;
+                float faceStrength=raid && !f.Simple && BattleLighting.Match416 &&
+                    !vision.Intensified && !vision.BypassRoom ? 1f : 0f;
+                bool winter=faceStrength>0f && EscortDaylight.Winter;
+                bool useHost=!f.Simple&&raid&&!optic&&cam.allowHDR&&deferred;
                 // The optical view has no full-screen host diffuse pass. Its
                 // world cosmetics still need their own opaque silhouette and
                 // depth in the shadow maps already consumed by this camera.
-                bool opticShadows=optic && !f.Simple && !DiagSkipNativeShadows && !DiagUseOriginalShader &&
+                bool opticShadows=optic && !f.Simple &&
                     source.Lighting!=null && BattleLighting.Enabled && BattleLighting.ResponsiveLights &&
                     QualitySettings.shadows!=ShadowQuality.Disable && DestroyerAppearance.Instance &&
                     DestroyerAppearance.Instance.HasWorldCosmeticSubject(cam);
@@ -919,7 +945,7 @@ namespace Gfl2.Destroyer.Rendering
                 if(useHost||depthOnly){
                     // Only run the second face-flattening pass when a close face slot (<=22m optical, same zone) actually enters host diffuse!
                     bool needFlattenFace=false;
-                    bool useL1=useHost && source.Lighting!=null && BattleLighting.Enabled && !DiagUseOriginalShader && samples==1;
+                    bool useL1=useHost && source.Lighting!=null && BattleLighting.Enabled && samples==1;
                     // External legacy packs may still use numeric gain in the fourth channel.
                     for(int j=0;useL1 && j<visible.Count;j++)useL1=visible[j].LightingCompatible;
                     if(useL1 && BattleLighting.ResponsiveLights && !passesAlreadyHidden && DestroyerAppearance.Instance)
@@ -933,7 +959,7 @@ namespace Gfl2.Destroyer.Rendering
                             float optD2=(GetShadowCenter(st)-camPos).sqrMagnitude * invFovSq;
                             if(optD2>484f)continue;
                             bool sameZone=st==actor || (actor!=null && (GetShadowCenter(st)-GetShadowCenter(actor)).sqrMagnitude<=625f && Mathf.Abs(st.Sky-actor.Sky)<=0.35f);
-                            if(sameZone){needFlattenFace=true;break;}
+                            if(sameZone || (useL1 && st.DuskEscort && !vision.BypassRoom)){needFlattenFace=true;break;}
                         }
                     }
                     if(f.SceneLight==null)f.SceneLight=new CameraIllumination(cam,source.Host,source.Lighting);
@@ -943,18 +969,33 @@ namespace Gfl2.Destroyer.Rendering
                     // P1-2: Tightly scope DrawReceiver to local player, primary actor, and close actors (<=22m optical);
                     // mid/far actors NEVER enter DrawReceiver and obey Redline 1 (raw mask or analytical sun, zero blackening!)
                     const float receiverOpticalRangeSqr = 484f; // 22m
+                    // Reserve real actors first so temporary head rows can never displace one.
+                    if(useHost && f.SceneLight.Enhanced && faceStrength>0f){
+                        foreach(var candidate in visible){
+                            var state=candidate.State;
+                            if(!state.IsLocal && state!=actor &&
+                               (GetShadowCenter(state)-camPos).sqrMagnitude*invFovSq>receiverOpticalRangeSqr)continue;
+                            foreach(var part in candidate.Source){
+                                if(part?.Receiver==null || part.TaggedReceiver==null)continue;
+                                f.SceneLight.ReserveReceiver(state);
+                                break;
+                            }
+                        }
+                    }
                     foreach(var receiverEntry in visible){
                         var rState=receiverEntry.State;
                         if(raid && !rState.IsLocal && rState!=actor){
                             float opticalDistSqr=(GetShadowCenter(rState)-camPos).sqrMagnitude * invFovSq;
                             if(opticalDistSqr>receiverOpticalRangeSqr)continue;
                         }
+                        Color headBounce=receiverEntry.Slot==2 && useHost && f.SceneLight.Enhanced
+                            ? EscortDaylight.ForHead(rState,winter,faceStrength) : default;
                         bool drewAny=false;
                         for(int sub=0;sub<receiverEntry.Source.Length;sub++){
                             if(receiverEntry.Source[sub]?.Receiver!=null){
                                 var surface=receiverEntry.Source[sub];
                                 f.SceneLight.DrawReceiver(receiverEntry.R,sub,
-                                    f.SceneLight.Enhanced?surface.TaggedReceiver:surface.Receiver,rState,receiverEntry.Slot);
+                                    f.SceneLight.Enhanced?surface.TaggedReceiver:surface.Receiver,rState,receiverEntry.Slot,headBounce);
                                 drewAny=true;
                                 receiverDrawCount++;
                             }
@@ -979,7 +1020,7 @@ namespace Gfl2.Destroyer.Rendering
                     if(f.PreviewSource!=selected){f.PreviewSource=selected;Plugin.Log.LogInfo("Character preview lighting: "+selected);}
                 }
 
-                bool rawSun=!DiagSkipNativeShadows && !f.Simple && raid && mask==null && f.Shadows.Available && QualitySettings.shadows!=ShadowQuality.Disable;
+                bool rawSun=!f.Simple && raid && mask==null && f.Shadows.Available && QualitySettings.shadows!=ShadowQuality.Disable;
                 bool needsSun=rawSun && Mathf.Max(actor.MainColor.r,Mathf.Max(actor.MainColor.g,actor.MainColor.b))>.0005f && actor.ShadowStrength>0;
                 SourceShadowAtlas worldAtlas=null;
                 if(!f.Simple && portrait && live!=null && EFT.CameraControl.CameraManager.Exist){
@@ -1000,8 +1041,12 @@ namespace Gfl2.Destroyer.Rendering
                 }
                 // The authored studio owns portrait lighting. Battlefield palette
                 // adaptation is only needed in the raid or a live equipment view.
-                bool battleResponse=!DiagUseOriginalShader && (raid||live!=null);
-                if(rawSun!=f.RawSun || battleResponse!=f.BattleResponse){foreach(var draw in f.Data.Values)draw.Release();f.Data.Clear();f.RawSun=rawSun;f.BattleResponse=battleResponse;}
+                bool battleResponse=raid||live!=null;
+                // A night sensor may be enabled on an existing camera. Recreate
+                // only its cached material set when crossing the mode boundary.
+                bool shapeRaid=raid && !f.Simple && battleResponse && BattleLighting.ReadyForWorld &&
+                    RaidWorldReady.IsBattleRaid && !vision.BypassRoom;
+                if(rawSun!=f.RawSun || battleResponse!=f.BattleResponse || shapeRaid!=f.Shaping){f.Shaping=shapeRaid;foreach(var draw in f.Data.Values)draw.Release();f.Data.Clear();f.RawSun=rawSun;f.BattleResponse=battleResponse;}
                 bool sunField=!f.Simple && battleResponse && live!=null && actor.Aperture!=null && actor.Aperture.Texture!=null;
                 var previewToWorld=portrait && live!=null
                     ? Matrix4x4.TRS(GetShadowCenter(live),Quaternion.Inverse(turn),Vector3.one)*Matrix4x4.Translate(-GetShadowCenter(receiver))
@@ -1022,6 +1067,10 @@ namespace Gfl2.Destroyer.Rendering
                 bool cachedLocalShadows=false;
                 bool followWorldLights=raid && useHost && f.SceneLight.Enhanced && BattleLighting.ResponsiveLights;
                 bool lowLight=raid && useHost && f.SceneLight.Enhanced && f.BattleResponse && vision.UseLowLight;
+                // Estimate projected cheek width in render pixels once per view.
+                float faceProjection=.075f*height*Mathf.Abs(cam.projectionMatrix.m11);
+                Vector3 towardsViewer=shapeRaid?-cam.transform.forward:default;
+                Vector3 modellingDir=shapeRaid?cam.transform.rotation*new Vector3(.3099755f,.4226183f,-.8516507f):default;
                 bool needsContour=false;
                 bool anyLocalShadows=false;
                 for(int vi=0;vi<visible.Count;vi++)
@@ -1030,7 +1079,7 @@ namespace Gfl2.Destroyer.Rendering
                     var entryLive=raid?e.State:LiveSubject(e.State);
                     var entryActor=entryLive??e.State;
                     var entryTurn=portrait&&entryLive!=null?RaidLightMemory.Basis(e.Rig)*Quaternion.Inverse(RaidLightMemory.Basis(entryActor.Anchor)):Quaternion.identity;
-                    var entrySh=entryActor.ProbeFor(vision);
+                    var entrySh=shapeRaid?entryActor.CharacterProbe:entryActor.ProbeFor(vision);
                     if(portrait&&entryLive!=null)entrySh=RaidLightMemory.Rotate(entrySh,entryTurn);
                     var entryDir=entryTurn*entryActor.Direction;
                     bool entrySunField=!f.Simple&&battleResponse&&entryLive!=null&&entryActor.Aperture!=null&&entryActor.Aperture.Texture!=null&&
@@ -1053,14 +1102,40 @@ namespace Gfl2.Destroyer.Rendering
                         (GetShadowCenter(entryActor)-GetShadowCenter(actor)).sqrMagnitude<=625f &&
                         Mathf.Abs(entryActor.Sky-actor.Sky)<=0.35f);
                     bool entryUseHostDiffuse=!sourceLighting && entryInReceiver && f.SceneLight.HasAmbient && !optic && sameHostZone && entryOpticalDistSqr<=484f;
-                    if(!entryUseHostDiffuse)vision.ApplyToProbe(ref entrySh);
+                    bool escort=shapeRaid && BattleLighting.Match416 && !entryActor.IsLocal && EchelonRuntime.TryGetMember(entryActor.ProfileId,out _);
+                    bool adjust=escort && vision.UseLowLight && (lowLight || optic);
+                    if(adjust)entryActor.EscortSheltered=EscortIndoorLight.Sheltered(
+                        entryActor.EscortSheltered,entryActor.Sky,entryActor.DirectVisibility);
+                    bool sheltered=adjust && entryActor.EscortSheltered;
+                    // In the enhanced receiver the probe/screen handoff happens
+                    // once per pixel with one weight shared across all body slots.
+                    // A binary ceiling hint must not switch texture sources.
+                    if(adjust && entryInReceiver && !optic && f.SceneLight.Enhanced &&
+                       entryOpticalDistSqr<=484f && f.SceneLight.HasAmbient)
+                        entryUseHostDiffuse=true;
+                    else if(sheltered && (f.SceneLight==null || !f.SceneLight.Enhanced))
+                        entryUseHostDiffuse=false;
+                    if(shapeRaid && e.Slot!=3 &&
+                       !(entryActor.IsLocal && entryActor.OwnerPlayer!=null && entryActor.OwnerPlayer.FirstPersonPointOfView))
+                        DuskResponse.Probe(ref entrySh,entryActor);
+                    Color fill=e.Slot==2?EscortDaylight.ForHead(entryActor,winter,faceStrength):default;
+                    if(!entryUseHostDiffuse){
+                        entrySh[0,0]+=fill.r;
+                        entrySh[1,0]+=fill.g;
+                        entrySh[2,0]+=fill.b;
+                        vision.ApplyToProbe(ref entrySh);
+                    }
+
                     dd.Data[32]=new Vector4(entryUseHostDiffuse?1:0,0,rawSun && entryNeedsSun?1:0,raid && (battleResponse || spatialSun)?1:0);
                     dd.Data[28].z=entryUseScreenSun?1:0;
                     dd.Data[28].w=battleResponse?entryActor.DirectVisibility:1;
                     // One observer-independent response per actor. Source texture ramps,
                     // strand orientation and highlight width remain authored values.
-                    float support=lowLight?entryActor.HighlightSupport:1f;
-                    SetActor(dd,entryActor,entrySh,Mathf.Lerp(.12f,1f,support),entryInReceiver,vision);
+                    float glossGate=shapeRaid?entryActor.GlossGate:1f;
+                    float support=(lowLight || adjust)?entryActor.HighlightSupport:1f;
+                    bool skySurface=shapeRaid && BattleLighting.Match416 && e.Slot!=2 && entryActor.SurfaceCube!=null;
+                    float surf=skySurface && (lowLight || adjust)?entryActor.SurfaceSupport:support;
+                    SetActor(dd,entryActor,entrySh,Mathf.Lerp(.12f,1f,support)*glossGate,entryInReceiver,vision,skySurface,Mathf.Lerp(.12f,1f,surf)*glossGate);
                     // Battle shaders ALWAYS apply exact 1x visibility inside PS (screen mask -> SunVolume -> cb[28].w DirectVisibility);
                     // never double-multiply PaintedSun by DirectVisibility on the CPU when battleResponse is active!
                     float directScale=(battleResponse || spatialSun)?1f:entryActor.DirectVisibility;
@@ -1079,8 +1154,17 @@ namespace Gfl2.Destroyer.Rendering
                         lightsHash=cachedLightsHash;
                     }else{
                         count=f.Simple?0:Nearby(e,entryActor,entryTurn,portrait,entryLive!=null);
+                        if(shapeRaid){
+                            float front=Vector3.Dot(towardsViewer,entryActor.Direction);
+                            float solarRatio=entryActor.MainColor.grayscale/Mathf.Max(.01f,entryActor.ReferenceWhite);
+                            float transfer=BattleLighting.Match416 ? RaidRelight.AmbientTransfer(
+                                entryActor.IncidentAmbient,solarRatio,entryActor.Sky,entryActor.LocalBudget,entryActor.ReferenceWhite):1f;
+                            float energy=RaidRelight.ViewEnergy(entryActor.PortraitEnergy*transfer,solarRatio,
+                                entryActor.Sky,front);
+                            count=AddShaping(count,modellingDir,energy);
+                        }
                         localShadows=false;
-                        if(!DiagSkipNativeShadows&&!f.Simple&&entryActor==actor&&(raid || worldAtlas!=null)){
+                        if(!f.Simple&&entryActor==actor&&(raid || worldAtlas!=null)){
                             for(int q=0;q<4;q++){
                                 int tile=q<count?(shadowsPrewarmed?f.Shadows.FindActiveSpot(chosen[q]):f.Shadows.Spot(chosen[q],followWorldLights)):-1;
                                 localMatrices[q]=tile>=0?f.Shadows.MatrixFor(tile):Matrix4x4.identity;
@@ -1101,9 +1185,37 @@ namespace Gfl2.Destroyer.Rendering
                     float strandReflScale=(raid&&!authoredRoom)?Mathf.Lerp(0.18f,0.38f,Mathf.Clamp01(entryActor.EyeIlluminance*0.85f)):1f;
                     float surfaceSpecScale=(raid&&!authoredRoom)?Mathf.Lerp(0.84f,0.96f,Mathf.Clamp01(entryActor.EyeIlluminance*0.80f+entryActor.Sky*0.20f)):1.0f;
                     Color scaledPaintedSun=entryActor.PaintedSun*directScale;
-                    if(lowLight)scaledPaintedSun*=entryActor.KeySupport;
+                    if(lowLight || adjust)scaledPaintedSun*=entryActor.KeySupport;
+                    float hairSun=adjust && e.Slot==2 ? DuskResponse.Hair(entryActor,spatialSun) : 1f;
+                    float faceSoftening=(adjust?.8f:1f)*(1f-.22f*Mathf.Clamp01(fill.g/.05f));
+                    float daylight=shapeRaid && entryUseHostDiffuse && e.Slot!=3 &&
+                        !(entryActor.IsLocal && entryActor.OwnerPlayer!=null && entryActor.OwnerPlayer.FirstPersonPointOfView)
+                        ? DaylightResponse.Strength(entryActor) : 0f;
+                    Vector3 faceAxis=entryDir;
+                    float contactWeight=daylight>0f && e.Slot==2
+                        ? daylight*ContactResponse.Strength(entryActor) : 0f;
+                    float profileSide=0f;
+                    if(shapeRaid && e.Slot==2 && entryActor.PortraitEnergy>.00001f && count>0){
+                        // Use the head's projected axis. Camera pitch cannot
+                        // flip the SDF or turn on a light at the terminator.
+                        Vector3 h=entryActor.Anchor.Direction(Vector3.forward);
+                        float facing=(h.x*entryDir.x+h.z*entryDir.z) /
+                            Mathf.Sqrt(Mathf.Max(.01f,(h.x*h.x+h.z*h.z)*(entryDir.x*entryDir.x+entryDir.z*entryDir.z)));
+                        // Shape the authored face plane, never convert an actor-wide
+                        // fraction of occluded sun into a shadowless camera light.
+                        float structure=daylight*RaidRelight.Band(-.01f,.49f,facing);
+                        profileSide=ContactResponse.Lateral(facing);
+                        faceAxis=DaylightResponse.FaceAxis(entryDir,h,structure);
+                    }
                     // P1-6: Dirty-check per-actor lighting uniforms so stationary/throttled actors skip 95% of native SetVector/SetVectorArray writes!
-                    bool lightingChanged=dd.LastLightCount!=count || dd.LastLightsHash!=lightsHash ||
+                    // Skip the local first-person hand mesh. Third-person skin
+                    // on the neck, ears and hands follows the same curve as the face.
+                    int skinBits=shapeRaid && e.Slot!=3 && count>0
+                        ? SkinLightColour.Active(entryActor.LocalResponse.SkinColourMask,chosen,lightsPos,count) : 0;
+                    if(skinBits!=0)lightsHash=unchecked(lightsHash*397 ^ skinBits);
+                    bool lightingChanged=Mathf.Abs(dd.LastDaylight-daylight)>.0005f ||
+                        (dd.LastFaceAxis-faceAxis).sqrMagnitude>1e-8f ||
+                        Mathf.Abs(dd.LastFaceSoftening-faceSoftening)>.002f || dd.LastLightCount!=count || dd.LastLightsHash!=lightsHash ||
                         (dd.LastMainDir-entryDir).sqrMagnitude>1e-8f ||
                         Mathf.Abs(dd.LastMainColor.r-scaledPaintedSun.r)>1e-4f ||
                         Mathf.Abs(dd.LastMainColor.g-scaledPaintedSun.g)>1e-4f ||
@@ -1111,7 +1223,8 @@ namespace Gfl2.Destroyer.Rendering
                         (dd.LastCastVec-castVec).sqrMagnitude>1e-8f ||
                         (hasCastDir && (dd.LastThresholdVec-thresholdVec).sqrMagnitude>1e-8f);
                     if(lightingChanged){
-                        dd.LastLightCount=count;dd.LastLightsHash=lightsHash;dd.LastMainDir=entryDir;
+                        dd.LastDaylight=daylight;dd.LastFaceAxis=faceAxis;
+                        dd.LastFaceSoftening=faceSoftening;dd.LastLightCount=count;dd.LastLightsHash=lightsHash;dd.LastMainDir=entryDir;
                         dd.LastMainColor=scaledPaintedSun;dd.LastCastVec=castVec;dd.LastThresholdVec=thresholdVec;
                         dd.LightingVersion++;
                     }
@@ -1122,7 +1235,7 @@ namespace Gfl2.Destroyer.Rendering
                     float outCrowdSq=PerformanceProfile.OutlineCrowdMaxDistSq;
                     float secMaxSq=PerformanceProfile.SecondaryPassMaxDistSq;
                     float secCrowdSq=PerformanceProfile.SecondaryPassCrowdMaxDistSq;
-                    bool skipOutline=DiagSkipOutline || (lodCrowd && (outMaxSq<=0f || (visible.Count>6 && entryOpticalDistSqr>outCrowdSq) || entryOpticalDistSqr>outMaxSq));
+                    bool skipOutline=lodCrowd && (outMaxSq<=0f || (visible.Count>6 && entryOpticalDistSqr>outCrowdSq) || entryOpticalDistSqr>outMaxSq);
                     bool skipSecondaryPasses=lodCrowd && ((visible.Count>6 && entryOpticalDistSqr>secCrowdSq) || entryOpticalDistSqr>secMaxSq);
                     var curSharedMesh=e.R.sharedMesh;
                     Vector4 lampScale=Vector4.one;bool strandLightsReady=false;
@@ -1132,6 +1245,21 @@ namespace Gfl2.Destroyer.Rendering
                         ref var meta=ref dd.Meta[i];
                         var liquid=e.Source[i];
                         if(liquid==null || mat==null)continue;
+                        if(meta.AuthoredFaceWidth>0f){
+                            var head=e.Rig.LightHead;
+                            float span=head?faceProjection/Mathf.Max(.05f,Vector3.Distance(camPos,head.position)):0f;
+                            float faceWidth=RaidRelight.FaceTransition(meta.AuthoredFaceWidth,span,
+                                entryActor.IndirectSupport,entryActor.LocalBudget,entryActor.ReferenceWhite,BattleLighting.Definition);
+                            if(liquid.UsesFaceSkin && contactWeight>0f){
+                                float closeness=RaidRelight.Band(34f,96f,span);
+                                float defined=Mathf.Min(faceWidth,Mathf.Max(.023f,.67f*faceWidth));
+                                faceWidth+=(defined-faceWidth)*closeness*contactWeight*(1f-profileSide);
+                            }
+                            if(Mathf.Abs(meta.LastFaceWidth-faceWidth)>.0001f){
+                                mat.SetFloat(BlendWidthId,faceWidth);
+                                meta.LastFaceWidth=faceWidth;
+                            }
+                        }
                         if(curSubCount>=0 && (i>=curSubCount || curSharedMesh.GetIndexCount(i)==0))continue;
                         if(liquid.LiquidAnchor>=0 && e.Rig is OriginalRig sourceRig){
                             var pivot=sourceRig.SourcePoint(liquid.LiquidAnchor,liquid.LiquidLocal);
@@ -1158,7 +1286,7 @@ namespace Gfl2.Destroyer.Rendering
                             }
                         }
                         if(meta.HasStrandLobe){
-                            float intensity=meta.AuthoredAnisotropy*Mathf.Lerp(.12f,1f,support);
+                            float intensity=meta.AuthoredAnisotropy*(Mathf.Lerp(.12f,1f,support)*glossGate);
                             if(Mathf.Abs(meta.LastAnisotropy-intensity)>1e-5f || float.IsNaN(meta.LastAnisotropy)){
                                 meta.LastAnisotropy=intensity;
                                 mat.SetFloat(AnisotropyId,intensity);
@@ -1166,7 +1294,7 @@ namespace Gfl2.Destroyer.Rendering
                         }
                         if(liquid.Glint){
                             // Multiply by the incident lighting + live gunfire corneal catchlight.
-                            float specVal=meta.AuthoredSpecular*Mathf.Clamp01(entryActor.EyeFor(vision)+entryActor.ActiveEyeSparkle*0.85f);
+                            float specVal=meta.AuthoredSpecular*Mathf.Clamp01(entryActor.EyeFor(vision)*glossGate+entryActor.ActiveEyeSparkle*0.85f);
                             if(Mathf.Abs(meta.LastSpecular-specVal)>1e-5f || float.IsNaN(meta.LastSpecular)){
                                 meta.LastSpecular=specVal;
                                 mat.SetFloat(SpecularIntensityId,specVal);
@@ -1183,10 +1311,12 @@ namespace Gfl2.Destroyer.Rendering
                         // point as the face. Local lamp colours stay in their own inputs.
                         float share=entryUseHostDiffuse && entryUseScreenSun && e.Slot!=3 && liquid.UsesHairLight?
                             f.SceneLight.StrandShare(entryActor):0f;
-                        bool strandLights=meta.HasStrandLobe && lowLight && count>0;
+                        if(liquid.IsStrandHair && hairSun<1f)share=1f-(1f-share)*hairSun;
+                        bool strandLights=meta.HasStrandLobe && (lowLight || adjust) && count>0;
                         if(strandLights && !strandLightsReady){
                             lampScale=StrandLampScale(entryActor,camPos,count);
                             for(int n=0;n<4;n++){
+                                if(adjust)lampScale[n]=DuskResponse.Lamp(lampScale[n],support,entryActor);
                                 var lit=lightsCol[n];float k=lampScale[n];
                                 strandColours[n]=new Vector4(lit.x*k,lit.y*k,lit.z*k,lit.w);
                             }
@@ -1200,10 +1330,18 @@ namespace Gfl2.Destroyer.Rendering
                             meta.LastStrandShare=share;
                             Color key=scaledPaintedSun;
                             key.r*=1-share;key.g*=1-share;key.b*=1-share;
-                            SetLighting(f,mat,entryDir,key,count,strandLights?strandColours:lightsCol);
+                            var colours=strandLights?strandColours:lightsCol;
+                            if(skinBits!=0 && ((liquid.UsesFaceSkin && meta.AuthoredFaceWidth>0f) || liquid.UsesBodySkin) &&
+                               !liquid.IsEye && !liquid.Glint && !liquid.Transparent && !liquid.UsesStocking &&
+                               !liquid.IsStrandHair && !liquid.UsesHairLight && !liquid.IsPhysicalAccessory)
+                                colours=SkinLightColour.Apply(colours,skinColours,skinBits);
+                            bool sculpt=meta.AuthoredFaceWidth>0f && liquid.UsesFaceSkin && daylight>0f;
+                            float keyGain=DaylightResponse.MaterialKey(liquid,sculpt,daylight);
+                            key.r*=keyGain;key.g*=keyGain;key.b*=keyGain;
+                            SetLighting(f,mat,sculpt?faceAxis:entryDir,key,count,colours);
                             if(f.BattleResponse){
-                                mat.SetVector(HairCastVectorId,castVec);
-                                if(hasCastDir)mat.SetVector(Threshold,thresholdVec);
+                                mat.SetVector(HairCastVectorId,meta.FlattenFace?castVec*faceSoftening:castVec);
+                                if(hasCastDir)mat.SetVector(Threshold,sculpt ? (Vector4)faceAxis : thresholdVec);
                             }
                         }
                         if(f.BattleResponse){
@@ -1333,9 +1471,19 @@ namespace Gfl2.Destroyer.Rendering
                         bool enable=followWorldLights && needsContour;
                         f.BindContour(enable ? source.Lighting.Contour : null, enable ? f.SceneLight.TaggedSurface : null);
                     }
-                    f.WorldSurface.Record(f.Color,cam,f.Post.Output,shaded,highlights,raidScissorRects);
+                    var destination=f.Color;
+                    // Screen-space AO sees eye cards, bangs and mouth recesses
+                    // as deep holes. Only move the final foreground resolve;
+                    // the game keeps all its AO draws, opaque depth and fog.
+                    if(passesAlreadyHidden && !optic && !f.Simple && !vision.SensorActive &&
+                       f.AfterOcclusion!=null && f.AfterOcclusion.sizeInBytes>0)
+                    {
+                        destination=f.AfterOcclusion;
+                        f.OcclusionFrame=Time.frameCount;
+                    }
+                    f.WorldSurface.Record(destination,cam,f.Post.Output,shaded,highlights,raidScissorRects);
                     // Populate Deferred Depth for translucent clothing (ubertrans coats/skirts/stockings)
-                    // strictly AFTER opaque+transparent color compositing so opaque limbs behind them are
+                    // after the opaque+transparent layers are shaded so opaque limbs behind them are
                     // never clipped, while DLSS DepthIn and MotionVectors see the outer garment depth.
                     bool wroteTransDepth=false;
                     for(int ti=0;ti<f.Items.Count;ti++){
@@ -1431,7 +1579,7 @@ namespace Gfl2.Destroyer.Rendering
             return true;
         }
         internal bool ProtectSurfaceAO(Camera cam,Material effect,CommandBuffer queue,RenderTexture explicitTarget=null){
-            if(DiagDisableAOProtect || !TryCurrentFrame(cam,out var f))return false;
+            if(!TryCurrentFrame(cam,out var f))return false;
             if(occlusion.Apply(effect,f.Coverage,queue,explicitTarget)){f.AOVisits++;return true;}
             return false;
         }
@@ -1533,15 +1681,6 @@ namespace Gfl2.Destroyer.Rendering
             if(solarMask!=null)
                 EftSceneBridge.RecordSolarMaskDefaultClear(f.Prepass,solarMask);
 
-            if(DiagSkipPrepass)
-            {
-                if(solarMask!=null){
-                    f.Prepass.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
-                    f.Prepass.SetViewport(camViewport);
-                }
-                return 0;
-            }
-
             f.Prepass.SetRenderTarget(cam.allowHDR?DeferredGBufferHdr:DeferredGBufferLdr,BuiltinRenderTextureType.CameraTarget);
             f.Prepass.SetViewport(camViewport);
             f.Prepass.SetViewProjectionMatrices(camView,camProj);
@@ -1610,9 +1749,19 @@ namespace Gfl2.Destroyer.Rendering
             var localPlayer=state.OwnerPlayer;
             if(localPlayer!=null)env.Interior=localPlayer.Environment==EnvironmentType.Indoor?1:0;
             bool isPriority=state.IsLocal || state==primaryActor;
+            bool escort=!state.IsLocal && EchelonRuntime.TryGetMember(state.ProfileId,out _);
+            state.DuskEscort=escort;
+            double elapsed=state.VisibilityClock<0?-1:now-state.VisibilityClock;
+            state.VisibilityClock=now;
+            bool crossing=state.WorldInitialized && Mathf.Abs(state.LastInterior-env.Interior)>.5f;
+            if(crossing){state.NextSkyQuery=0;state.NextSunQuery=0;}
+            if(state.Aperture!=null && !isPriority)state.Aperture.Suspend();
+            if(state.WorldInitialized && !isPriority){
+                state.DirectVisibility=DuskResponse.Track(state.DirectVisibility,state.SunVisibility,elapsed,.082f,.135f);
+            }
             if(!isPriority){
                 float moveGate=distSqr>225f?0.36f:0.09f;
-                if(state.WorldInitialized && state.NextWorldRefresh>0 && now<state.NextWorldRefresh &&
+                if(!crossing && state.WorldInitialized && state.NextWorldRefresh>0 && now<state.NextWorldRefresh &&
                    (eye-state.LastRefreshHead).sqrMagnitude<moveGate){
                     if((opticalDistSqr<=6400f && now-state.LastLocalLightAt>=0.032) || (opticalDistSqr<=22500f && now-state.LastLocalLightAt>=0.30))
                         UpdateSubjectLocalLights(state,eye,sun,now,false,distSqr);
@@ -1622,7 +1771,7 @@ namespace Gfl2.Destroyer.Rendering
                 // In crowds, mid/far NPCs standing within 5m in the same indoor/outdoor zone
                 // share a fresh neighbour's diffuse sky irradiance & reflection sample without duplicate raycasts,
                 // while ALWAYS evaluating narrow-cone tactical flashlights independently per subject!
-                if(visible.Count>6 && distSqr>81f){
+                if(!escort && visible.Count>6 && distSqr>81f){
                     for(int di=0;di<activeDonors.Count;di++){
                         var donor=activeDonors[di];
                         if(donor.WorldInitialized && now-donor.LastActualRefreshAt<0.22 &&
@@ -1641,7 +1790,10 @@ namespace Gfl2.Destroyer.Rendering
                 }
                 // Cap non-local physics raycast & probe refreshes per frame so 30-50 simultaneous
                 // bots spawning or rounding a corner never cause a raycast frame-time spike.
-                if(botRefreshesThisFrame>=MaxBotRefreshesPerFrame){
+                // Reserve at most one extra slot for an overdue escort. Do not
+                // transfer a neighbour's room state to a moving squad member.
+                bool overdue=escort && (!state.WorldInitialized || now-state.LastActualRefreshAt>.16);
+                if(botRefreshesThisFrame>=MaxBotRefreshesPerFrame+(overdue?1:0)){
                     if(!state.WorldInitialized){
                         // REDLINE 2: NEVER copy pitch-black indoor lighting from an indoor player/donor onto a sunlit outdoor enemy!
                         // Only borrow from a donor in the SAME indoor/outdoor environment; otherwise run zero-raycast InitializeColdStartFast!
@@ -1657,7 +1809,7 @@ namespace Gfl2.Destroyer.Rendering
                             float d2=(donor.LastRefreshHead-eye).sqrMagnitude;
                             if(d2<bestDist){bestDist=d2;best=donor;}
                         }
-                        if(best!=null)state.CopyLightingFrom(best);
+                        if(best!=null && !escort)state.CopyLightingFrom(best);
                         else state.InitializeColdStartFast(env,sun,now,source.StudioCube,battleColor.LocalKnee,cam);
                         state.NextWorldRefresh=0;
                     }
@@ -1667,6 +1819,7 @@ namespace Gfl2.Destroyer.Rendering
                 }
                 botRefreshesThisFrame++;
             }
+            bool largeMove=(eye-state.LastRefreshHead).sqrMagnitude>2.25f;
             state.LastRefreshHead=eye;
             double crowdPad=visible.Count>24?0.05:0.0;
             state.NextWorldRefresh=now+(distSqr<=144f?0.045:(distSqr<=400f?0.11:0.18))+crowdPad;
@@ -1677,8 +1830,8 @@ namespace Gfl2.Destroyer.Rendering
             bool shareRefl=false;
             Texture sharedReflTex=null;
             Vector4 sharedReflDec=default;
-            if(!isPriority && !BattleLighting.UseSourceLighting){
-                SubjectEnvironment reflDonor=null;
+            SubjectEnvironment reflDonor=null;
+            if(!isPriority && !escort && !BattleLighting.UseSourceLighting){
                 if(primaryActor!=null && primaryActor.Reflection!=null &&
                    Mathf.Abs(primaryActor.LastInterior-env.Interior)<0.5f &&
                    (GetShadowCenter(primaryActor)-GetShadowCenter(state)).sqrMagnitude<=100f &&
@@ -1704,7 +1857,23 @@ namespace Gfl2.Destroyer.Rendering
                 }
             }
             int maxCubeSize=isPriority?128:64;
-            state.Update(env,skyOpen,state.ProbeRenderer,sun,worldFrame,now,true,null,shareRefl,sharedReflTex,sharedReflDec,asyncCubeCb,maxCubeSize,battleColor.LocalKnee,cam);
+            var queryDir=sun!=null?-sun.transform.forward:state.Direction;
+            if(now>=state.NextSunQuery || (eye-state.SunQueryPoint).sqrMagnitude>.09f || Vector3.Dot(queryDir,state.SunQueryDir)<.997f){
+                state.NextSunQuery=(float)now+(escort?.082f:.16f);state.SunQueryPoint=eye;state.SunQueryDir=queryDir;
+                if(sun==null||!sun.isActiveAndEnabled)state.SunVisibility=1;
+                else{
+                    var root=state.OwnerRoot;int clear=0;
+                    for(int i=0;i<3;i++)if(RayClear(Vector3.Lerp(eye,GetShadowCenter(state),i*.5f),queryDir,Mathf.Max(15,QualitySettings.shadowDistance),root,SunAperture.Occluders(sun.cullingMask)))clear++;
+                    state.SunVisibility=clear/3f;
+                }
+            }
+            if(!state.WorldInitialized || elapsed<0 || elapsed>.8)
+                state.DirectVisibility=state.SunVisibility;
+            else if(isPriority)
+                state.DirectVisibility=DuskResponse.Track(state.DirectVisibility,state.SunVisibility,elapsed,.082f,.135f);
+            if(state.Aperture!=null && (distSqr>100f || sun==null || !sun.isActiveAndEnabled || sun.intensity<=0 ||
+               largeMove))state.Aperture.Suspend();
+            state.Update(env,skyOpen,state.ProbeRenderer,sun,worldFrame,now,true,null,shareRefl,sharedReflTex,sharedReflDec,asyncCubeCb,maxCubeSize,battleColor.LocalKnee,cam,reflDonor);
             bool primaryClose=(state==primaryActor || state.IsLocal) && distSqr<=100f;
             if(!CharacterRenderPolicy.SimplifiedLighting&&primaryClose&&state.Aperture==null)state.Aperture=new SunAperture();
             if(CharacterRenderPolicy.SimplifiedLighting&&state.Aperture!=null){state.Aperture.Dispose();state.Aperture=null;}
@@ -1715,16 +1884,6 @@ namespace Gfl2.Destroyer.Rendering
             }else if(state.Aperture!=null){
                 state.Aperture.CompletePendingDiscard();
             }
-            if(now>=state.NextSunQuery || (eye-state.SunQueryPoint).sqrMagnitude>.09f || Vector3.Dot(state.Direction,state.SunQueryDir)<.997f){
-                state.NextSunQuery=(float)now+.16f;state.SunQueryPoint=eye;state.SunQueryDir=state.Direction;
-                if(sun==null||!sun.isActiveAndEnabled)state.SunVisibility=1;
-                else{
-                    var root=state.OwnerRoot;int clear=0;
-                    for(int i=0;i<3;i++)if(RayClear(Vector3.Lerp(eye,GetShadowCenter(state),i*.5f),state.Direction,Mathf.Max(15,QualitySettings.shadowDistance),root,sun.cullingMask))clear++;
-                    state.SunVisibility=clear/3f;
-                }
-            }
-            state.DirectVisibility=Mathf.Lerp(state.DirectVisibility,state.SunVisibility,TemporalResponse.Fraction(Time.unscaledDeltaTime,.15f));
 
             float sunEnergy=state.MainColor.grayscale*state.DirectVisibility;
             var resultant=state.Direction*sunEnergy;float total=sunEnergy;
@@ -1738,7 +1897,9 @@ namespace Gfl2.Destroyer.Rendering
             var stateSHRows=new ProbeRows501(ref state.SH);
             float ambient=Mathf.Max(0,.2126f*stateSHRows[0,0]+.7152f*stateSHRows[1,0]+.0722f*stateSHRows[2,0]);
             var desiredCast=resultant/Mathf.Max(.0001f,total+ambient);
-            state.CastVector=Vector3.Lerp(state.CastVector,desiredCast,TemporalResponse.Fraction(Time.unscaledDeltaTime,.10f));
+            double castStep=now-state.LastActualRefreshAt;
+            state.CastVector=(!state.WorldInitialized || castStep>.8 || castStep<0)
+                ? desiredCast : Vector3.Lerp(state.CastVector,desiredCast,TemporalResponse.Fraction(castStep,.10f));
             state.WorldInitialized=true;
             state.LastActualRefreshAt=now;
             state.LastInterior=env.Interior;
@@ -1756,6 +1917,12 @@ namespace Gfl2.Destroyer.Rendering
                 int h=count;
                 for(int n=0;n<count;n++){
                     var p=lightsPos[n];var c=lightsCol[n];var a=lightsAtt[n];var d=lightsDir[n];
+                    // No one-centimetre quantization of a normalized camera
+                    // direction. Sub-degree tracking matters on glossy hair.
+                    if(p.w==0f && c.x>0f && chosen[n]==null){
+                        h=(h*397)^Mathf.RoundToInt(p.x*4096f);h=(h*397)^Mathf.RoundToInt(p.y*4096f);h=(h*397)^Mathf.RoundToInt(p.z*4096f);
+                        h=(h*397)^Mathf.RoundToInt(c.x*8192f);
+                    }
                     if(exact && chosen[n]!=null && chosen[n].type==LightType.Spot){
                         // Snapshot and light uniforms must agree on the pose of narrow moving cones.
                         h=(h*397)^p.x.GetHashCode();h=(h*397)^p.y.GetHashCode();h=(h*397)^p.z.GetHashCode();
@@ -1893,6 +2060,20 @@ namespace Gfl2.Destroyer.Rendering
             }
             coveragePct=100f*totalArea/fullArea;
         }
+        private int AddShaping(int count,Vector3 dir,float energy)
+        {
+            if(!(energy>.00001f))return count;
+            for(int n=0;n<4;n++){
+                if(chosen[n]!=null || lightsCol[n].sqrMagnitude>0f)continue;
+                lightsPos[n]=new Vector4(dir.x,dir.y,dir.z,0f);
+                lightsCol[n]=new Vector4(energy,.99183f*energy,.977402f*energy,energy);
+                lightsAtt[n]=new Vector4(0f,0f,0f,1f);
+                lightsDir[n]=new Vector4(0f,0f,1f,0f);
+                lightsDir[4+n]=lightsDir[8+n]=Vector4.zero;
+                return Math.Max(count,n+1);
+            }
+            return count;
+        }
         private int Nearby(Entry entry,SubjectEnvironment actor,Quaternion turn,bool portrait,bool live)
         {
             actor.ActiveEyeSparkle=0f;
@@ -1956,6 +2137,31 @@ namespace Gfl2.Destroyer.Rendering
             }
             return rays;
         }
+        private static readonly Vector3[] OpeningRays=BuildOpeningRays();
+        private static Vector3[] BuildOpeningRays()
+        {
+            var rays=new Vector3[12];
+            for(int i=0;i<rays.Length;i++){
+                float a=i*(Mathf.PI/6f);
+                rays[i]=new Vector3(Mathf.Cos(a),.08f,Mathf.Sin(a)).normalized;
+            }
+            return rays;
+        }
+        // A short ray through a window is insufficient on its own. The
+        // second leg must actually see sky. Cache along with the hemisphere
+        // and stop after two openings. No queries for distant crowds.
+        private float OpeningVisibility(Vector3 pos,Transform owner,int mask,float sky)
+        {
+            if(sky>=.56f)return 0f;
+            int hits=0;
+            var start=pos-Vector3.up*.12f;
+            foreach(var dir in OpeningRays){
+                if(!RayClear(start,dir,4.5f,owner,mask))continue;
+                if(RayClear(start+dir*4.5f,Vector3.up,35f,owner,mask) && ++hits==2)break;
+            }
+            // Light carried in from outdoors remains weaker than direct sky.
+            return hits==0?0f:hits==1?.40f:.54f;
+        }
         private float SkyVisibility(SubjectEnvironment state,float distSqr){
             Vector3 pos=state.Anchor.LightHead.position;
             if(Time.unscaledTime<state.NextSkyQuery && (pos-state.SkyPosition).sqrMagnitude<.16f)return state.SkyOpenness;
@@ -1963,14 +2169,14 @@ namespace Gfl2.Destroyer.Rendering
             int rayMask=SunAperture.GetSkyBlockerMask();
             bool farNpc=!state.IsLocal && distSqr>625f;
             var rays=farNpc?SkyDirectionsFar:SkyDirections;
-            float interval=farNpc?.50f:.30f;
+            float interval=farNpc?.50f:(state.DuskEscort?.18f:.30f);
             if(CharacterRenderPolicy.SimplifiedLighting){
                 // The cel character only needs an open-sky/covered classification.
                 // A nearby wall must not darken it by its fractional hemisphere area.
                 bool open=false;
                 for(int ri=0;ri<rays.Length;ri++)if(RayClear(pos,rays[ri],1000f,owner,rayMask)){open=true;break;}
                 state.SkyPosition=pos;state.NextSkyQuery=Time.unscaledTime+interval;
-                return state.SkyOpenness=open?1:0;
+                state.OpeningSample=0f;return state.SkyOpenness=open?1:0;
             }
             int clear=0;
             float rayDist=Mathf.Clamp(QualitySettings.shadowDistance,35f,90f);
@@ -1985,7 +2191,11 @@ namespace Gfl2.Destroyer.Rendering
                 if(!blocked)clear++;
             }
             state.SkyPosition=pos;state.NextSkyQuery=Time.unscaledTime+interval;
-            return state.SkyOpenness=clear/(float)rays.Length;
+            float visibleSky=clear/(float)rays.Length;
+            state.OpeningSample=!farNpc && !state.IsPortrait && BattleLighting.ReadyForWorld &&
+                BattleLighting.LowLight && RaidWorldReady.IsBattleRaid
+                ? OpeningVisibility(pos,owner,rayMask,visibleSky) : 0f;
+            return state.SkyOpenness=visibleSky;
         }
         private static void MRT(CommandBuffer cb,Camera cam,RenderTexture color,RenderTexture auxiliary,bool clear){
             if(auxiliary!=null){
@@ -2034,10 +2244,23 @@ namespace Gfl2.Destroyer.Rendering
             UploadVectors(m, Attenuation, lightsAtt, ref f.Uploads.Attenuation);
             UploadVectors(m, Directions, lightsDir, ref f.Uploads.Direction);
         }
+        private static readonly int BlendWidthId=Shader.PropertyToID("_BlendSmoothness");
+        // Only the dedicated face distance field uses the angular transition.
+        // Hair, eyes, makeup and material masks can have the same property name.
+        private static float FaceWidth(NativeLibrary.Surface surface, Material src)
+        {
+            if(surface.FaceShadow<0 || surface.IsEye || surface.IsStrandHair ||
+               !src.HasProperty(BlendWidthId) || !src.IsKeywordEnabled("_USE_BLEND_TEX") ||
+               !src.HasProperty("_BlendTex") || !src.GetTexture("_BlendTex") ||
+               !src.HasProperty("_UseGIFlatten") || src.GetFloat("_UseGIFlatten")<.5f)return 0f;
+            float width=src.GetFloat(BlendWidthId);
+            return width>0f && width<=1f?width:0f;
+        }
+
         // Only the miss path needs a closure over f. Keep the same per-surface
         // branch, reads and material construction order as the original conversion.
         private static Material[] CloneMaterials501(Frame f,Entry e)
-            => Array.ConvertAll(e.Source,s=>s==null?null:new Material(f.BattleResponse?(f.World&&!f.RawSun?s.BattleScreen:s.Battle):(f.World&&!f.RawSun?s.World:s.Material)));
+            => Array.ConvertAll(e.Source,s=>NativeLibrary.CreateDrawMaterial(s,f.BattleResponse,f.World,f.RawSun,f.Shaping));
         private DrawData DataFor(Frame f,Entry e)
         {
             DrawData d;int key=e.InstanceId;
@@ -2059,6 +2282,7 @@ namespace Gfl2.Destroyer.Rendering
                 bool strand=surface.IsStrandHair && m.HasProperty(AnisotropyId);
                 float originalLobe=strand?m.GetFloat(AnisotropyId):0f;
                 d.Meta[i]=new SubmeshMeta{
+                    AuthoredFaceWidth=f.Shaping && e.Slot==2?FaceWidth(surface,srcMat):0f,
                     HasOutlineBias=hasOutBias,
                     AuthoredOutlineBias=hasOutBias&&srcMat.HasProperty(MaterialOutlineBias)?srcMat.GetFloat(MaterialOutlineBias):0f,
                     HasScreenPix=m.HasProperty(ScreenPixId),
@@ -2089,17 +2313,19 @@ namespace Gfl2.Destroyer.Rendering
             }
             f.Data.Add(key,d);return d;
         }
-        private void SetActor(DrawData item,SubjectEnvironment lighting,SphericalHarmonicsL2 sh,float reflection,bool inReceiver,RaidVision vision)
+        private void SetActor(DrawData item,SubjectEnvironment lighting,SphericalHarmonicsL2 sh,float reflection,bool inReceiver,RaidVision vision,bool skySurface,float opaqueReflection)
         {
             var e=item.E;var r=e.R;var data=item.Data;Matrix4x4 objectToWorld=r.localToWorldMatrix,worldToObject=r.worldToLocalMatrix;
             WriteMatrix(data,0,objectToWorld);WriteMatrix(data,4,worldToObject);
             data[9]=new Vector4(0,0,0,objectToWorld.determinant<0?-1:1);
             data[10]=new Vector4(0,4,1,0);data[11]=new Vector4(0,1,2,3);data[12]=Vector4.zero;data[13]=Vector4.one;
             data[15]=data[16]=new Vector4(1,1,0,0);
-            Texture cube=lighting.Reflection;data[14]=lighting.ReflectionFor(vision);
-            data[14].x*=reflection;
+            Texture cube=skySurface?lighting.SurfaceCube:lighting.Reflection;
+            var originalDecode=lighting.ReflectionFor(vision);
+            data[14]=skySurface?lighting.SurfaceDecode:originalDecode;
+            data[14].x*=opaqueReflection;originalDecode.x*=reflection;
             PackSH(data,sh,1f);
-            SetBuffers(item,e,worldToObject,cube,inReceiver);
+            SetBuffers(item,e,worldToObject,cube,inReceiver,lighting.Reflection,originalDecode);
         }
         internal static void PackSH(Vector4[] data,SphericalHarmonicsL2 sh,float intensity,int offset=17)
         {
@@ -2111,7 +2337,7 @@ namespace Gfl2.Destroyer.Rendering
             data[offset+6]=new Vector4(shRows[0,8]*intensity,shRows[1,8]*intensity,shRows[2,8]*intensity,1);
         }
         private static void WriteMatrix(Vector4[] data,int start,Matrix4x4 m){for(int i=0;i<4;i++)data[start+i]=m.GetColumn(i);}
-        private static void SetBuffers(DrawData d,Entry e,Matrix4x4 inverse,Texture cube,bool inReceiver)
+        private static void SetBuffers(DrawData d,Entry e,Matrix4x4 inverse,Texture cube,bool inReceiver,Texture surfaceCube,Vector4 surfaceDecode)
         {
             if(e.Slot==2){
                 Vector3 f=e.Rig.Direction(Vector3.forward),u=e.Rig.Direction(Vector3.up);
@@ -2124,13 +2350,15 @@ namespace Gfl2.Destroyer.Rendering
                 var flags=d.Data[28];d.Data[28].z=0;
                 if(d.Data[32].z>0){d.Data[28].x=0;d.Data[28].w=1;}
                 else if(inReceiver && flags.z>0)d.Data[28].z=1;
+                var opaqueDecode=d.Data[14];d.Data[14]=surfaceDecode;
                 try { UploadFragment(d.SurfaceFragment, d.Data, ref d.SurfaceUpload); }
-                finally { d.Data[28]=flags; }
+                finally { d.Data[28]=flags;d.Data[14]=opaqueDecode; }
             }
             WriteMatrix(d.Data,4,inverse);
-            if(!Gfl2Ref.Same(d.BoundCube,cube)){
+            if(!Gfl2Ref.Same(d.BoundCube,cube) || !Gfl2Ref.Same(d.BoundSurfaceCube,surfaceCube)){
+                d.BoundSurfaceCube=surfaceCube;
                 d.BoundCube=cube;
-                for(int i=0;i<d.Mats.Length;i++)if(d.Mats[i]!=null)d.Mats[i].SetTexture(Cube,cube);
+                for(int i=0;i<d.Mats.Length;i++)if(d.Mats[i]!=null)d.Mats[i].SetTexture(Cube,d.SurfaceFragment!=null && e.Source[i].NeedsSurfaceDepth?surfaceCube:cube);
             }
         }
         private static void RenderOpaque(CommandBuffer cb,List<DrawItem> items)
@@ -2310,6 +2538,7 @@ namespace Gfl2.Destroyer.Rendering
         private static bool warnedPassRestore;
         private static void RestorePasses(Frame f)
         {
+            int togCount=0;
             Exception error=null;
             List<KeyValuePair<Material,int>> pending=null;
             foreach(var kv in f.Saved){
@@ -2320,12 +2549,13 @@ namespace Gfl2.Destroyer.Rendering
                         if(kv.Key==null)break;
                         for(;bits!=0;i++,bits>>=1)if((bits&1)!=0){
                             kv.Key.SetShaderPassEnabled(AutoPasses[i],true);
+                            togCount++;
                         }
                     }catch(Exception ex){
                         // Resume after the failed bit. Never replay earlier successful writes.
                         error=ex;
                         if((bits&1)!=0){
-                            try{if(kv.Key!=null){kv.Key.SetShaderPassEnabled(AutoPasses[i],true);}}
+                            try{if(kv.Key!=null){kv.Key.SetShaderPassEnabled(AutoPasses[i],true);togCount++;}}
                             catch(Exception){failedMask|=1<<i;}
                         }
                         i++;bits>>=1;

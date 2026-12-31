@@ -215,8 +215,21 @@ namespace Gfl2.Destroyer
             roleKeyIgnoreCase["bossWedge"] = "role.blackdivboss";
             roleKeyIgnoreCase["848424"] = "role.blackdivboss";
 
+            // Official SPT 5.0 / EFT 1.0 WildSpawnType exact faction aliases
+            // (Note: bossScourgeEventLab & followerScourgeEventLab are deliberately NOT hard-mapped until dedicated design/voice assignment.)
+            foreach (string bd50 in new[] { "blackDivision", "bossBullyBlackDiv", "followerBullyBlackDiv", "pmcBotBlackDiv", "pmcBotBlackDivSeason", "followerWedgeLab" })
+                roleKeyIgnoreCase[bd50] = "role.blackdiv";
+            roleKeyIgnoreCase["bossWedgeLab"] = "role.blackdivboss";
+
             foreach (string rf in new[] { "ruafRifleman", "ruafRiflemanSenior", "ruafAutorifleman", "ruafGrenadier", "ruafMarksman", "ruafMachinegunner", "remnantRifleman", "848400", "848401", "848402", "848403", "848404", "848405", "848406" })
                 roleKeyIgnoreCase[rf] = "role.ruaf";
+            foreach (string rf50 in new[] { "vsRF", "vsRFSniper", "vsRFFight" })
+                roleKeyIgnoreCase[rf50] = "role.ruaf";
+
+            roleKeyIgnoreCase["infectedScreamer"] = "role.infectedAssault";
+            roleKeyIgnoreCase["exUsecFree"] = "role.exUsec";
+            roleKeyIgnoreCase["assaultTutorial"] = "role.assault";
+            roleKeyIgnoreCase["sentry"] = "role.pmcBot";
 
             roleKeyIgnoreCase["1170"] = "role.followeruntar";
             roleKeyIgnoreCase["1171"] = "role.bossuntarlead";

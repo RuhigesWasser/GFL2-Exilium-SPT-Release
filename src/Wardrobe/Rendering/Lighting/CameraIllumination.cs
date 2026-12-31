@@ -34,7 +34,7 @@ namespace Gfl2.Destroyer.Rendering
         private bool layeredRequired;
         private int layeredIdle;
         private readonly ReceiverFrame receiverFrame;
-        private bool lastHands;
+        private bool lastHands,lastWasHead;
         private RenderTexture neutralScratch;
         private readonly RenderTargetIdentifier[] incidentTargets=new RenderTargetIdentifier[2];
         private int lastRow;
@@ -134,14 +134,20 @@ namespace Gfl2.Destroyer.Rendering
             if(!v.Create())throw new InvalidOperationException("Could not allocate "+name);
         }
         internal void Clear(){start.Clear();finish.Clear();late.Clear();lastStartAnchor=null;hasStartAnchor=false;HasIncident=HasAmbient=HasNeutral=false;}
-        internal void DrawReceiver(SkinnedMeshRenderer renderer,int sub,Material pass,SubjectEnvironment state,int slot){
+        internal void ReserveReceiver(SubjectEnvironment state)=>receiverFrame.Register(state);
+        internal void DrawReceiver(SkinnedMeshRenderer renderer,int sub,Material pass,SubjectEnvironment state,int slot,Color headBounce){
             if(pass==null)return;
             float ldrFill=camera!=null&&!camera.allowHDR?1f:0f;
             var anchor=state?.Anchor;
             bool hands=slot==3;
             bool changed=!hasStartAnchor||!Gfl2Ref.Same(lastStartAnchor,anchor);
-            if(changed || (Enhanced&&hands!=lastHands)){
-                if(Enhanced && changed)lastRow=receiverFrame.Register(state);
+            bool head=headBounce.g>0f;
+            if(changed || (Enhanced && (hands!=lastHands || head!=lastWasHead))){
+                if(Enhanced){
+                    int actor=receiverFrame.Register(state);
+                    lastRow=head?receiverFrame.HeadRow(actor,headBounce):actor;
+                }
+                lastWasHead=head;
                 // W only carries the tag during the private matte pass. The actual
                 // map GBuffer path keeps its normal LDR/HDR fill and stencil.
                 WriteActorGlobals(start,anchor,Enhanced?lastRow*16f+(hands?8f:0f):ldrFill);
@@ -290,7 +296,7 @@ namespace Gfl2.Destroyer.Rendering
             needFlattenFace&=measureDiffuse;
             SelectPath(useL1 && lit!=null && lit.antiAliasing==1 && lit.width==width && lit.height==height);
             neutralScratch=Enhanced && needFlattenFace?lit:null;
-            if(Enhanced)receiverFrame.Begin(camera,width,height,sun,sunMask!=null,useLowLight);
+            if(Enhanced)receiverFrame.Begin(camera,width,height,sun,sunMask!=null,useLowLight,state.Sky);
             Clear();DrawCount=0;
             recordState=state;recordSun=sunMask;recordWidth=width;recordHeight=height;
             recordFlattenFace=needFlattenFace;SetScissorRects(actorScissors);

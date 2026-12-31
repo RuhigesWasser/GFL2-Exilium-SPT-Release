@@ -20,7 +20,8 @@ namespace Gfl2.MainMenu
         private bool _albumBankTried, _albumBankHeld;
         private readonly Dictionary<string, Sprite> _albumCovers = new Dictionary<string, Sprite>(StringComparer.Ordinal);
         private Image _albumDisc;
-        private TextMeshProUGUI _albumIndex, _albumTitle, _albumDetails, _trackClock;
+        private TextMeshProUGUI _albumIndex, _albumTitle, _albumDetails, _trackClock, _albumQueueLabel;
+        private BridgeChartGraphic _albumQueuePlate;
         private RectTransform _musicDeck, _trackProgress;
         private Vector2 _deckArea;
         private int _shownAlbumId, _clockSeconds = -1, _clockDuration = -1;
@@ -112,7 +113,7 @@ namespace Gfl2.MainMenu
         private void BuildMusicTurntable(RectTransform panel)
         {
             _musicDeck = panel;
-            _musicNowLabel.rectTransform.sizeDelta = new Vector2(740, 24);
+            _musicNowLabel.rectTransform.sizeDelta = new Vector2(784, 22);
             Surface("ElapsedRail", panel, Form.Rule, 32, 106, ClockWidth, 2, Thin);
             _trackProgress = Surface("Elapsed", panel, Form.Rule, 32, 106, 0, 2, LightInk).rectTransform;
             _trackClock = Ink(panel, "PlayTime", "", 464, 95, 140, 24, 13, EtchedInk, TextAlignmentOptions.Left);
@@ -126,10 +127,28 @@ namespace Gfl2.MainMenu
             _albumDisc.preserveAspect = true;
             _albumDisc.rectTransform.pivot = new Vector2(.5f, .5f);
             _albumDisc.rectTransform.anchoredPosition = new Vector2(168, -326);
-            _albumTitle = Ink(panel, "AlbumName", "", 40, 468, 256, 42, 20, CloudInk, TextAlignmentOptions.Center, true);
-            _albumDetails = Ink(panel, "AlbumDetails", "", 40, 514, 256, 30, 14, EtchedInk, TextAlignmentOptions.Center);
+            _albumTitle = Ink(panel, "AlbumName", "", 40, 458, 256, 34, 19, CloudInk, TextAlignmentOptions.Center, true);
+            _albumDetails = Ink(panel, "AlbumDetails", "", 40, 492, 256, 24, 13.5f, EtchedInk, TextAlignmentOptions.Center);
             ExiliumLanguage.MenuFace(_albumTitle);
             ExiliumLanguage.MenuFace(_albumDetails);
+            _albumQueuePlate = Surface("Btn_AlbumQueue", panel, Form.Row, 44, 524, 248, 34,
+                new Color(.05f, .15f, .21f, .88f), Thin, Color.clear, 6);
+            BindChart(_albumQueuePlate, () =>
+            {
+                if (!BridgeMusicFallback.Ready || _musicSelectedAlbumIdx < 0 || _musicSelectedAlbumIdx >= _musicAlbums.Count) return;
+                var album = _musicAlbums[_musicSelectedAlbumIdx];
+                CountAlbumInPlaylist(album, out int inCount, out int totalCount);
+                if (totalCount <= 0) return;
+                PortCue("SubChip_Music", true);
+                if (BridgeMusicFallback.SetPlaylistAlbum(album.CdId, inCount < totalCount))
+                {
+                    RefreshMusicModalContents(autoLocateSelectedAlbum: false, resetTrackScroll: false);
+                    _musicNextPoll = 0f;
+                    SyncTrack();
+                }
+            });
+            _albumQueueLabel = Ink(_albumQueuePlate.transform, "Lbl", "", 8, 0, 232, 34, 13.5f, CloudInk, TextAlignmentOptions.Center, true);
+            ExiliumLanguage.MenuFace(_albumQueueLabel);
             FitMusicDeck();
 
             void DiscArrow(float x, int step)
@@ -220,6 +239,32 @@ namespace Gfl2.MainMenu
             }
             _albumDetails.text = valid ? count + ExiliumLanguage.Choice(" 首", count == 1 ? " track" : " tracks") +
                 (duration > 0 ? "    /    " + MusicDuration(MusicSeconds(duration)) : "") : "";
+            if (_albumQueuePlate != null)
+            {
+                bool showQueue = valid && count > 0 && BridgeMusicFallback.SupportsPlaylist;
+                _albumQueuePlate.gameObject.SetActive(showQueue);
+                if (showQueue)
+                {
+                    CountAlbumInPlaylist(album, out int inCount, out int totalCount);
+                    bool allIn = inCount == totalCount;
+                    bool partial = inCount > 0 && inCount < totalCount;
+                    if (_albumQueueLabel != null)
+                    {
+                        _albumQueueLabel.text = allIn
+                            ? ExiliumLanguage.Choice("✓ 移除整张专辑", "✓ Remove Album")
+                            : partial
+                                ? ExiliumLanguage.Choice("+ 补全专辑 (", "+ Add Rest (") + inCount + "/" + totalCount + ")"
+                                : ExiliumLanguage.Choice("+ 加入整张专辑", "+ Add Album");
+                        _albumQueueLabel.color = allIn ? AmberInk : partial ? LightInk : CloudInk;
+                    }
+                    _albumQueuePlate.Tint(
+                        allIn ? new Color(.24f, .18f, .05f, .92f)
+                            : partial ? new Color(.06f, .20f, .26f, .90f)
+                            : new Color(.05f, .15f, .21f, .86f),
+                        allIn ? AmberInk : partial ? LightInk : Thin,
+                        Color.clear, allIn);
+                }
+            }
             _discPlayingId = 0;
             _discInMotion = false;
             TickMusicTurntable();
@@ -262,8 +307,11 @@ namespace Gfl2.MainMenu
             icon.enabled = icon.sprite != null;
             icon.preserveAspect = true;
             float w = AlbumWidth - 16;
-            var name = Ink(row, "Album", ExiliumTypography.Display(album.Title), 52, 0, w - 96, MusicRowHeight,
+            bool hasQueueBtn = MusicTrackCount(album) > 0 && BridgeMusicFallback.SupportsPlaylist;
+            var name = Ink(row, "Album", ExiliumTypography.Display(album.Title), 52, 0, w - (hasQueueBtn ? 132 : 96), MusicRowHeight,
                 15, selected ? Color.white : CloudInk, TextAlignmentOptions.Left);
+            name.enableWordWrapping = false;
+            name.overflowMode = TextOverflowModes.Ellipsis;
             ExiliumLanguage.MenuFace(name);
             string count = MusicTrackCount(album).ToString(CultureInfo.InvariantCulture);
             bool playing = containsSelection && AudibleTrackId != 0;
@@ -272,7 +320,7 @@ namespace Gfl2.MainMenu
             if (containsSelection) { _albumMarker = number; _albumCount = count; }
         }
 
-        private void BuildTrackLabel(Transform row, Track track, int index, bool selected, bool playing)
+        private void BuildTrackLabel(Transform row, Track track, int index, bool selected, bool playing, bool hasQueueBtn = false, string albumSuffix = null)
         {
             float width = MusicDeckWidth - 40f - (AlbumLeft + AlbumWidth + 20f) - 16f;
             string number = (index + 1).ToString("D2", CultureInfo.InvariantCulture);
@@ -284,10 +332,17 @@ namespace Gfl2.MainMenu
             string title = track.Title;
             if (duration.Length > 0 && title.EndsWith("·   " + duration, StringComparison.Ordinal))
                 title = title.Substring(0, title.Length - duration.Length - 4).TrimEnd();
-            var name = Ink(row, "Track", ExiliumTypography.Display(title), 48, 0, width - 120, MusicRowHeight,
+            string display = ExiliumTypography.Display(title);
+            if (!string.IsNullOrEmpty(albumSuffix))
+                display += "  <size=78%><color=#7FA8BA>· " + ExiliumTypography.Display(albumSuffix) + "</color></size>";
+            float durX = hasQueueBtn ? width - 98f : width - 66f;
+            float nameW = hasQueueBtn ? width - 154f : width - 120f;
+            var name = Ink(row, "Track", display, 48, 0, nameW, MusicRowHeight,
                 15.5f, selected ? Color.white : CloudInk, TextAlignmentOptions.Left);
+            name.enableWordWrapping = false;
+            name.overflowMode = TextOverflowModes.Ellipsis;
             ExiliumLanguage.MenuFace(name);
-            Ink(row, "Length", duration, width - 66, 0, 52, MusicRowHeight, 13, selected ? LightInk : EtchedInk,
+            Ink(row, "Length", duration, durX, 0, 52, MusicRowHeight, 13, selected ? LightInk : EtchedInk,
                 TextAlignmentOptions.Right);
         }
     }

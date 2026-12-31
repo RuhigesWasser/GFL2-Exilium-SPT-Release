@@ -29,7 +29,21 @@ namespace Gfl2.Destroyer
             "fixedTurn", "nativeClosed", "partLane", "partBlocked", "aimKept",
             "turnReached", "turnCloser", "turnStalled", "sprintHeld",
             "advance", "screen", "seekLane", "support", "pursuitReturn", "pursuitStalled", "sainTurn",
-            "triggerCooldown", "cueTurn", "solidRecover", "nativeAimSkip", "nativeShootSkip"
+            "triggerCooldown", "cueTurn", "solidRecover", "nativeAimSkip", "nativeShootSkip",
+            "sainStepPlan", "sainStepChanged", "sainRoutePlan", "sainRouteChanged", "doorWait", "doorTimeout",
+            "heard", "heardLook", "keepEffective", "recheckRefused", "nearOverride",
+            "heardStep", "heardGun", "heardQuiet", "heardVoice", "heardNear",
+            "heardSquad", "squadSound", "heardFar",
+            "searchSound", "searchSight", "searchShared", "searchGo", "searchProgress", "searchFound",
+            "searchNoPost", "searchDrop", "searchDone", "searchTurn",
+            "searchSourceChanged", "searchRecall", "searchRevoked", "searchVeto", "searchInvalid",
+            "searchOvertaken", "searchRetry", "searchAdvance", "searchCheck", "searchClear", "searchBlind",
+            "briefSightLoss", "responseAngle", "responseSearch", "routeRecheck", "resumeLane", "laneOpened",
+            "routeMissing", "routeMismatch", "routeSideStep", "routeNoOffer", "routeDeclined",
+            "triggerWait", "triggerNoLaunch", "triggerRecover", "triggerRefusalRecover", "triggerCycle",
+            "triggerObstructed", "triggerDry", "triggerFault", "sainGunInput", "sainGunHeard",
+            "sainStepInput", "sainStepHeard", "searchNoGeometry", "searchMoveDenied",
+            "sainSearchPlan", "sainSearchChanged", "searchBackoff", "sainPeekCheck", "sainPeekUsed"
         };
         private static readonly Dictionary<string, int> Index = new(StringComparer.Ordinal);
         private static readonly bool Enabled;
@@ -204,12 +218,7 @@ namespace Gfl2.Destroyer
 
         static EchelonContactStats()
         {
-            try
-            {
-                var trace = Environment.GetEnvironmentVariable("GFL2_RESPONSE_TRACE");
-                Enabled = trace == "1" || trace == "summary";
-            }
-            catch { Enabled = false; }
+            Enabled = false;
             for (int i = 0; i < Stages.Length; ++i) Index.Add(Stages[i], i);
             Reset();
         }

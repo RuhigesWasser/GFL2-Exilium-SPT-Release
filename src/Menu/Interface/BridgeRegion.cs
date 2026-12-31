@@ -62,14 +62,20 @@ namespace Gfl2.MainMenu
             Material blitMat=null;
             try{
                 var uv=UnityEngine.Sprites.DataUtility.GetOuterUV(image.overrideSprite?image.overrideSprite:image.sprite);
-                var sh=Shader.Find("Unlit/Texture") ?? Shader.Find("Sprites/Default");
-                if(sh!=null){
-                    blitMat=new Material(sh){hideFlags=HideFlags.HideAndDontSave};
-                    blitMat.mainTextureScale=new Vector2(uv.z-uv.x,uv.w-uv.y);
-                    blitMat.mainTextureOffset=new Vector2(uv.x,uv.y);
-                    Graphics.Blit(image.mainTexture,rt,blitMat);
-                }else{
+                bool fullUv=uv.x<=1e-4f && uv.y<=1e-4f && uv.z>=1f-1e-4f && uv.w>=1f-1e-4f;
+                if(fullUv){
                     Graphics.Blit(image.mainTexture,rt);
+                }else{
+                    var sh=Shader.Find("Hidden/BlitCopy");
+                    if(sh!=null){
+                        blitMat=new Material(sh){hideFlags=HideFlags.HideAndDontSave};
+                        blitMat.mainTextureScale=new Vector2(uv.z-uv.x,uv.w-uv.y);
+                        blitMat.mainTextureOffset=new Vector2(uv.x,uv.y);
+                        if(blitMat.HasProperty("_Color"))blitMat.SetColor("_Color",Color.white);
+                        Graphics.Blit(image.mainTexture,rt,blitMat);
+                    }else{
+                        Graphics.Blit(image.mainTexture,rt);
+                    }
                 }
                 RenderTexture.active=rt;
                 read=new Texture2D(FieldSize,FieldSize,TextureFormat.RGBA32,false,true);

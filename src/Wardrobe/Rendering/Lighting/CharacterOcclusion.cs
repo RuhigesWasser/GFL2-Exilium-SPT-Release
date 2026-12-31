@@ -19,11 +19,28 @@ namespace Gfl2.Destroyer.Rendering
         }
         private static void Finalizer(Previous __state){Owner=__state.Owner;Commands=__state.Commands;}
     }
-    // Note: RenderStackStructure.HbaoStructure.HbaoRenderer.GetFinalPass() is inlined by IL2CPP (CallerCount=0)
-    // in EFT 1.3.5.1, and Harmony-detouring RenderStackUtils.BlitFullscreenTriangle(..., RenderTargetIdentifier, ...)
-    // corrupts Il2CppInterop native->managed marshaling of the 40-byte by-value RenderTargetIdentifier struct
-    // (throwing NullReferenceException every frame). ElmoLounge suppresses RenderStack HBAO via non-inlined
-    // HbaoRenderer.RenderHbao() + HbaoFeature; legacy HBAO maps continue using BufferedOcclusion + CharacterOcclusionHook.
+    // IL2CPP inlines GetFinalPass. Observe the renderer once it has recorded
+    // this camera's AO, without detouring by-value RenderTargetIdentifier calls.
+    [HarmonyPatch(typeof(RenderStackStructure.HbaoStructure.HbaoRenderer),"RenderHbao")]
+    internal static class RenderStackOcclusionHook
+    {
+        private static bool warned;
+        private static void Postfix(RenderStackStructure.HbaoStructure.HbaoRenderer __instance, bool __runOriginal)
+        {
+            if(!__runOriginal || __instance==null)return;
+            try
+            {
+                if(__instance._wasEnabled)
+                    NativeLayer.OnRenderStackOcclusion(__instance._camera,__instance._cmdBuf);
+            }
+            catch(System.Exception ex)
+            {
+                if(warned)return;
+                warned=true;
+                Plugin.Log?.LogWarning("[GFL2-RsHook] AO observation unavailable: "+ex.Message);
+            }
+        }
+    }
     [HarmonyPatch(typeof(HBAO_Core),"GetFinalPass")]
     internal static class CharacterOcclusionHook
     {

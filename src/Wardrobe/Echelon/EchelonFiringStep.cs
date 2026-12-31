@@ -14,14 +14,16 @@ namespace Gfl2.Destroyer
 
         // An impact report only suggests a position to check. Neither a clear sample
         // nor arrival grants visibility, assigns a target, or authorizes a shot.
-        internal static bool TryFiringStep(EchelonMemberState member, Vector3 lastKnown, float now, bool focus = false, bool ordinary = false)
+        internal static bool TryFiringStep(EchelonMemberState member, Vector3 lastKnown, float now, bool focus = false,
+            bool ordinary = false, bool observed = false, CombatPursuitMoveState pursuit = null)
         {
             if (member?.Player == null || member.Commander == null || member.BotOwner?.Mover == null ||
                 !member.IsAlive || member.IsDowned || member.RejoiningInCombat || member.HasUrgentRescueTask ||
                 member.IsBagOpenByCommander || member.LeashRecallActive || member.AssaultPerimeterRecallActive ||
                 member.UrgentRegroupUntil > now || member.MedicRequestedUntil > now || member.MeleeChargeUntil > now ||
                 member.TacticalAction != EchelonTacticalActionType.None || member.BotOwner.Medecine?.Using == true ||
-                ShouldEnforceHoldFireLayer(member) || IsMemberBusyWithGrenade(member) || EmergencyRegroupPending(member))
+                ShouldEnforceHoldFireLayer(member) || IsMemberBusyWithGrenade(member) || EmergencyRegroupPending(member) ||
+                ReloadingInCover(member.BotOwner))
                 return false;
             // A mark or damage response must not bypass the role-specific Follow planner.
             if (member.Order == EchelonOrder.Follow && RoleOf(member) != EchelonRole.Vanguard)
@@ -64,9 +66,18 @@ namespace Gfl2.Destroyer
             var facing = member.Commander.LookDirection;
             facing.y = 0f;
             if (facing.sqrMagnitude < 0.001f) facing = forward;
+            // Only the current personal pursuit gets a squad preference.
+            // Other orders and unseen bearings keep the normal probe sequence.
+            long assignment = observed ? member.Cycle.SquadId : 0;
+            int flank = assignment != 0 ? EchelonSquadBrain501.SideFor(member, now, 0) :
+                (member.Seat & 1) == 0 ? 1 : -1;
+            int rank = assignment != 0 ? EchelonSquadBrain501.OffsetFor(member, now) : 0;
+            var search = FiringStepSearches.GetValue(member, _ => new StepSearch());
+            bool matching = assignment == search.Assignment;
+            bool tracked = search.Receipt != 0 && search.Receipt == member.Feedback.MoveId;
             var previous = member.ResponseCover;
             bool stalled = false;
-            if (previous.sqrMagnitude > 0.01f && HasAssaultPath(bot.Mover, previous) &&
+            if (matching && previous.sqrMagnitude > 0.01f && HasAssaultPath(bot.Mover, previous) &&
                 (!ordinary || EchelonRaidManager.AllowsCombatMovement(member, previous, true)) &&
                 FiringStepHasLane(member, here, previous, leader, facing, lastKnown, now, out _))
             {
@@ -78,8 +89,9 @@ namespace Gfl2.Destroyer
                     member.ActiveMoveProgressPos = here;
                     member.ActiveMoveStuckSince = now;
                 }
-                if (now - member.ActiveMoveStuckSince < 0.85f)
+                if (tracked ? !member.Feedback.NeedsRepath : now - member.ActiveMoveStuckSince < 0.85f)
                 {
+                    if (pursuit != null) pursuit.RouteReceipt = tracked ? search.Receipt : 0;
                     EchelonContactStats.Note(member, "stepWalking");
                     return true;
                 }
@@ -89,22 +101,29 @@ namespace Gfl2.Destroyer
             // A gun behind a long sill cannot clear it by repeating the same
             // lateral probes. Rotate a bounded subset, retaining the original
             // side and diagonal choices as well as two short forward pairs.
-            if ((member.Seat & 1) != 0) right = -right;
-            var search = FiringStepSearches.GetValue(member, _ => new StepSearch());
-            bool same = search.Valid && now >= search.At && now - search.At <= 4f &&
+            if (flank < 0) right = -right;
+            bool same = matching && search.Valid && now >= search.At && now - search.At <= 4f &&
                 search.Order == member.Order && search.Alert == member.CommanderResponseId &&
                 search.Focus == focus && search.Ordinary == ordinary &&
                 (search.Known - lastKnown).sqrMagnitude < 25f && (search.Anchor - here).sqrMagnitude < 25f;
             if (!same)
             {
                 search.Valid = true;
+                search.Assignment = assignment;
                 search.Order = member.Order;
                 search.Alert = member.CommanderResponseId;
                 search.Focus = focus;
                 search.Ordinary = ordinary;
                 search.Anchor = here;
-                search.Cursor = 0;
                 search.AvoidUntil = now;
+            }
+            // The rear rank tries a forward diagonal before joining the side
+            // probes. Reconsider a new flank without forgetting a failed walk.
+            if (!same || search.Flank != flank || search.Rank != rank)
+            {
+                search.Flank = flank;
+                search.Rank = rank;
+                search.Cursor = rank == 0 ? 0 : 12;
             }
             search.Known = lastKnown;
             search.At = now;
@@ -114,6 +133,7 @@ namespace Gfl2.Destroyer
             bool haveFallback = false;
             // Height, wall and capsule rejects cost no path calculation. Count only
             // paths that actually reached NavMesh, including complete moves EFT refused.
+            var plan = new EchelonPositionPlan501(observed);
             int completePaths = 0;
             const int samples = 12, options = 16;
             int first = search.Cursor;
@@ -125,6 +145,8 @@ namespace Gfl2.Destroyer
                 if (i == samples)
                 {
                     if (!haveFallback) break;
+                    // A sight-only fallback must not outrank an open barrel.
+                    if (IssuePreferred()) return true;
                     hit = fallback;
                 }
                 else
@@ -161,37 +183,62 @@ namespace Gfl2.Destroyer
                 if (!ValidateProjectedSlot(here, hit, 1.5f, out var step, ref stats)) continue;
                 ++completePaths;
 
-                // The normal follow stop radius (0.85 m) can leave the weapon behind
-                // the same corner. Require EFT to accept a short, complete walk.
-                var issuer = MovementIssuer;
-                MovementIssuer = bot;
-                try
-                {
-                    if (bot.Mover.Pause) bot.Mover.Pause = false;
-                    if (bot.BotLay?.IsLay == true) bot.BotLay.IsLay = false;
-                    bot.SetPose(1f);
-                    bot.Mover.SetTargetMoveSpeed(1f);
-                    if (bot.GoToPoint(step, false, 0.20f, getUpWithCheck: true, mustHaveWay: false,
-                        mustGetUp: false, onlyShortTrie: false, force: true) != NavMeshPathStatus.PathComplete)
-                    {
-                        bot.Mover.Stop();
-                        continue;
-                    }
-                    member.ResponseCover = step;
-                    member.ActiveMoveProgressPos = here;
-                    member.ActiveMoveStuckSince = now;
-                    // A disappearing path must not repeat its endpoint or send
-                    // a newly arrived escort straight back to its last position.
-                    search.WalkFrom = here;
-                    search.WalkTo = step;
-                    search.AvoidUntil = now + 2.5f;
-                    EchelonContactStats.Note(member, "step");
-                    return true;
-                }
-                finally { MovementIssuer = issuer; }
+                if (!plan.WantMore(step, lastKnown, plan.Crosses(lastKnown, here, step)) && IssuePreferred()) return true;
             }
+            if (IssuePreferred()) return true;
             EchelonContactStats.Note(member, "stepFailed");
             return false;
+
+            bool IssuePreferred()
+            {
+                while (plan.Take(out var step, out bool changed))
+                {
+                    // The normal follow stop radius (0.85 m) can leave the weapon behind
+                    // the same corner. Require EFT to accept a short, complete walk.
+                    var issuer = MovementIssuer;
+                    MovementIssuer = bot;
+                    try
+                    {
+                        if (bot.Mover.Pause) bot.Mover.Pause = false;
+                        if (bot.BotLay?.IsLay == true) bot.BotLay.IsLay = false;
+                        bot.SetPose(1f);
+                        bot.Mover.SetTargetMoveSpeed(1f);
+                        long ticket = member.Feedback.RequestMove(here, step, now, .20f);
+                        bool accepted = false;
+                        try
+                        {
+                            accepted = bot.GoToPoint(step, false, 0.20f, getUpWithCheck: true, mustHaveWay: false,
+                                mustGetUp: false, onlyShortTrie: false, force: true) == NavMeshPathStatus.PathComplete;
+                        }
+                        finally { member.Feedback.ResolveMove(ticket, accepted, now); }
+                        if (ticket != 0 && ticket != member.Feedback.MoveId) return true;
+                        if (!accepted)
+                        {
+                            bot.Mover.Stop();
+                            continue;
+                        }
+                        member.ResponseCover = step;
+                        search.Receipt = ticket;
+                        if (pursuit != null) pursuit.RouteReceipt = ticket;
+                        member.ActiveMoveProgressPos = here;
+                        member.ActiveMoveStuckSince = now;
+                        // A disappearing path must not repeat its endpoint or send
+                        // a newly arrived escort straight back to its last position.
+                        search.WalkFrom = here;
+                        search.WalkTo = step;
+                        search.AvoidUntil = now + 2.5f;
+                        EchelonContactStats.Note(member, "step");
+                        if (plan.Enabled)
+                        {
+                            EchelonContactStats.Note(member, "sainStepPlan");
+                            if (changed) EchelonContactStats.Note(member, "sainStepChanged");
+                        }
+                        return true;
+                    }
+                    finally { MovementIssuer = issuer; }
+                }
+                return false;
+            }
         }
 
         // Weak keys keep this short search local to the actual member. No
@@ -200,7 +247,8 @@ namespace Gfl2.Destroyer
         {
             internal bool Valid, Focus, Ordinary;
             internal EchelonOrder Order;
-            internal int Alert, Cursor;
+            internal int Alert, Cursor, Flank, Rank;
+            internal long Assignment, Receipt;
             internal float At, AvoidUntil;
             internal Vector3 Anchor, Known, WalkFrom, WalkTo;
         }
@@ -226,6 +274,8 @@ namespace Gfl2.Destroyer
             {
                 if (other == null || other == member || !other.IsAlive || other.Player == null) continue;
                 if (BlocksFiringStep(here, step, known, other.Player.Position)) return false;
+                if (other.PursuitMove.HasRoute && (other.PursuitMove.Goal - step).sqrMagnitude <
+                    FollowSlotSpacing * FollowSlotSpacing) return false;
                 if (other.CommanderResponseId == member.CommanderResponseId && other.ResponseCover.sqrMagnitude > 0.01f &&
                     ((other.ResponseCover - step).sqrMagnitude < FollowSlotSpacing * FollowSlotSpacing ||
                      BlocksFiringStep(here, step, known, other.ResponseCover))) return false;

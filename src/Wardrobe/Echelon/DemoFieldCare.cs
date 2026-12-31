@@ -19,10 +19,13 @@ namespace Gfl2.Destroyer
         // deadline is ours. A manual call replacing it always keeps its own deadline.
         private static EchelonMemberState approaching, stalled;
         private static float approachUntil, approachStarted, lastProgress, bestDistance, retryAt;
+        private static EchelonMemberState requestedMedic;
+        private static Player requestedActor;
 
         internal static void ResetRaid()
         {
             StopApproach();
+            CancelRequest();
             stalled = null;
             retryAt = 0f;
             Patients.Clear();
@@ -38,7 +41,41 @@ namespace Gfl2.Destroyer
 
         private static bool CanAssist(EchelonMemberState m) =>
             DemoRoleSkills.IsCurrent(m) && DemoRoles.Resolve(m) == EchelonRole.Medic && !m.HasUrgentRescueTask &&
-            !m.IsPrimaryRescuer && !m.IsBagOpenByCommander && m.BotOwner?.Medecine?.Using != true;
+            !m.IsPrimaryRescuer && !m.IsBagOpenByCommander && EchelonRaidManager.IsLiveObject(m.BotOwner) &&
+            m.BotOwner.BotState == EBotState.Active && Gfl2Ref.Same(m.BotOwner.GetPlayer, m.Player) &&
+            m.BotOwner.Medecine?.Using != true;
+
+        // The addressed actor owns the 20 s call, including its shorter treatment cooldown.
+        // Another medic may still respond independently under the normal automatic rules.
+        internal static EchelonMemberState Request(Player main, int seatMask, float now)
+        {
+            if (main == null || !Gfl2Ref.Same(main, DemoRoleSkills.Commander) ||
+                main.ActiveHealthController?.IsAlive != true || EchelonRuntime.IsCommanderDowned ||
+                EchelonRuntime.IsPlayerDowned(main)) return null;
+            EchelonMemberState nearest = null;
+            float best = float.PositiveInfinity;
+            foreach (var m in EchelonRuntime.ActiveMembers)
+            {
+                if (m == null || m.Seat < 1 || m.Seat > 4 ||
+                    (seatMask != 0 && (seatMask & (1 << (m.Seat - 1))) == 0) || !CanAssist(m)) continue;
+                float sq = (main.Position - m.Player.Position).sqrMagnitude;
+                if (sq < best) { best = sq; nearest = m; }
+            }
+            if (nearest == null) return null;
+            ClearCommanderRequests();
+            requestedMedic = nearest;
+            requestedActor = nearest.Player;
+            nearest.MedicRequestedUntil = now + 20f;
+            nearest.NextMoveCommandTime = 0f;
+            return nearest;
+        }
+
+        private static void CancelRequest()
+        {
+            if (requestedMedic != null && !OwnsApproach(requestedMedic)) requestedMedic.MedicRequestedUntil = 0f;
+            requestedMedic = null;
+            requestedActor = null;
+        }
 
         private static bool Safe(EchelonMemberState m, float now) =>
             m.BotOwner?.Memory?.IsUnderFire != true && now - Math.Max(m.LastCombatEngageTime, m.LastHostileHitAt) >= 8f;
@@ -123,10 +160,15 @@ namespace Gfl2.Destroyer
             if (approaching != null && (!quiet || !OwnsApproach(approaching) || !CanApproach(approaching, now) ||
                 main?.ActiveHealthController?.IsAlive != true || EchelonRuntime.IsCommanderDowned ||
                 EchelonRuntime.IsPlayerDowned(main))) StopApproach("medAbort");
-            if (now < nextScan || !DemoRoleSkills.HasRolePassive(EchelonRole.Medic)) return;
+            if (requestedMedic != null && (requestedMedic.MedicRequestedUntil <= now ||
+                !CanAssist(requestedMedic) || !Gfl2Ref.Same(requestedActor, requestedMedic.Player) ||
+                main?.ActiveHealthController?.IsAlive != true || EchelonRuntime.IsCommanderDowned ||
+                EchelonRuntime.IsPlayerDowned(main))) CancelRequest();
+            if (now < nextScan) return;
             nextScan = now + .50f;
             // External rescue can own the downed state without setting the built-in flag.
-            if (main?.ActiveHealthController?.IsAlive != true || EchelonRuntime.IsCommanderDowned || EchelonRuntime.IsPlayerDowned(main))
+            if (!DemoRoleSkills.HasRolePassive(EchelonRole.Medic) || main?.ActiveHealthController?.IsAlive != true ||
+                EchelonRuntime.IsCommanderDowned || EchelonRuntime.IsPlayerDowned(main))
             {
                 ClearCommanderRequests();
                 return;
@@ -138,9 +180,13 @@ namespace Gfl2.Destroyer
             {
                 var medic = members[i];
                 if (medic == null || medic.MedicRequestedUntil <= now || OwnsApproach(medic)) continue;
+                if (!CanAssist(medic))
+                {
+                    medic.MedicRequestedUntil = 0f;
+                    continue;
+                }
                 manual = true;
                 StopApproach("medAbort");
-                if (!CanAssist(medic)) continue;
                 if ((main.Position - medic.Player.Position).sqrMagnitude <= 3.2f * 3.2f &&
                     Treat(medic, main, true, now, null)) return;
             }
@@ -237,6 +283,7 @@ namespace Gfl2.Destroyer
         private static void ClearCommanderRequests()
         {
             StopApproach();
+            CancelRequest();
             var squad = EchelonRuntime.ActiveMembers;
             for (int i = 0; i < squad.Count; ++i)
                 if (squad[i] != null) squad[i].MedicRequestedUntil = 0f;

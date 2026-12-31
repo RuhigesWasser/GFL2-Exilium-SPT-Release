@@ -118,6 +118,10 @@ namespace Gfl2.Destroyer
                 var all = world?.AllAlivePlayersList;
                 if (all == null) return;
                 float radius = RoleOf(m) == EchelonRole.Vanguard ? 65f : 45f;
+                // A report extends visual verification for one source only. A
+                // closer contact still gets both ordinary selection slots.
+                object subject = !alarm && !focus && !m.ReturnFire && m.Order == EchelonOrder.Follow &&
+                    m.Lock == EchelonLock.None && !m.HasUrgentRescueTask ? m.Mind.InspectSubject(now) : null;
                 float best = radius * radius, secondBest = best;
                 Player nearest = null, alternate = null;
                 Vector3 point = default, alternatePoint = default;
@@ -132,11 +136,13 @@ namespace Gfl2.Destroyer
                             (probeAttacker && Gfl2Ref.Same(p, commanderAttacker))) continue;
                         var pos = p.Position;
                         float sq = (pos - here).sqrMagnitude;
-                        if (!(sq < secondBest) || Gfl2Ref.Same(p, nearest) || Gfl2Ref.Same(p, alternate) ||
+                        bool inspecting = subject != null && sq <= 100f * 100f && Gfl2Ref.Same(subject, p);
+                        if ((!(sq < secondBest) && !inspecting) || Gfl2Ref.Same(p, nearest) || Gfl2Ref.Same(p, alternate) ||
                             p.HealthController?.IsAlive != true || IsPlayerDowned(p) || group.IsAlly(p) ||
                             !EchelonRaidManager.IsWildHostileToCommander(p, p.AIData?.BotOwner?.BotsGroup, m.Commander))
                             continue;
                         EchelonContactStats.Note(m, "hostile");
+                        if (inspecting) EchelonContactStats.Note(m, "searchCheck");
                         var chest = pos + Vector3.up * 1.15f;
                         // Point-blank proximity can cue a turn. Beyond that require the native field of view.
                         bool sector = sensor != null && sensor.IsPointInVisibleSector(chest);
@@ -145,7 +151,7 @@ namespace Gfl2.Destroyer
                             // If the commander is looking straight at a nearby hostile, cue a turn
                             // even when the escort's native view cone still faces the walking route.
                             // Both observers must have clear geometry. Native vision still gates fire.
-                            if (focus || alarm || !CommanderSpotted(m, chest))
+                            if (focus || alarm || (inspecting && sq >= radius * radius) || !CommanderSpotted(m, chest))
                             {
                                 EchelonContactStats.Note(m, "fieldReject");
                                 continue;
@@ -162,10 +168,23 @@ namespace Gfl2.Destroyer
                                     Physics.Linecast(eye, head.position, EchelonTacticalSight.SightMask, QueryTriggerInteraction.Ignore))
                                 {
                                     EchelonContactStats.Note(m, "eyeBlocked");
+                                    if (inspecting) EchelonContactStats.Note(m, "searchBlind");
                                     continue;
                                 }
                                 chest = head.position;
                             }
+                        }
+                        if (inspecting && !(sq < secondBest))
+                        {
+                            var verified = CheckContact(m, group, p, period, now);
+                            if (verified?.IsVisible == true)
+                            {
+                                m.Mind.Inspected = verified;
+                                m.Mind.InspectedUntil = now + .55f;
+                                RepairOpponentContact(m, p);
+                                EchelonContactStats.Note(m, "searchClear");
+                            }
+                            continue;
                         }
                         if (sq < best)
                         {
@@ -207,6 +226,8 @@ namespace Gfl2.Destroyer
                     EchelonContactStats.Note(m, "initiative");
                 }
                 var contact = CheckContact(m, group, nearest, period, now);
+                if (subject != null && Gfl2Ref.Same(subject, nearest) && contact?.IsVisible == true)
+                    EchelonContactStats.Note(m, "searchClear");
                 if (contact != null) RepairOpponentContact(m, nearest);
                 if (contact?.IsVisible == true && contact.CanShoot) return;
                 // A clear ray is not proof of native sight. Do not let a single stale
@@ -216,6 +237,8 @@ namespace Gfl2.Destroyer
                     var other = CheckContact(m, group, alternate, period, now);
                     if (other != null)
                     {
+                        if (subject != null && Gfl2Ref.Same(subject, alternate) && other.IsVisible)
+                            EchelonContactStats.Note(m, "searchClear");
                         RepairOpponentContact(m, alternate);
                         if (other.IsVisible) return;
                         if (contact == null)
@@ -412,11 +435,14 @@ namespace Gfl2.Destroyer
             m.LastBlockedFrame = Time.frameCount;
             if (now - m.LaneBlockedSince < 0.42f || now < m.NextLocalStepAt) return;
             m.NextLocalStepAt = now + 0.50f;
-            TryFiringStep(m, enemy.CurrPosition, now, ordinary: true);
+            TryFiringStep(m, enemy.CurrPosition, now, ordinary: true, observed: true);
         }
 
-        internal static bool TryUnavailableMark(EchelonMemberState m)
+        // A blocked mark can mean either a close substitute or returning to
+        // the assigned post. Choose first and let the seat commit before acting.
+        internal static bool TryUnavailableMark(EchelonMemberState m, out EnemyInfo alternate)
         {
+            alternate = null;
             if (m.CombatOrder != EchelonCombatOrderType.FocusFire || !HasActiveCombatOrder(m) ||
                 m.BotOwner?.Medecine?.Using == true || IsMemberBusyWithGrenade(m) ||
                 m.MedicRequestedUntil > Time.time || (ShouldRunMeleeTacticsHook?.Invoke(m) ?? false)) return false;
@@ -429,7 +455,7 @@ namespace Gfl2.Destroyer
             var near = FindDirectAlternative(m, 24f);
             if (near != null && !Gfl2Ref.Same(near.Person, marked))
             {
-                TickSelectedTarget(m, near);
+                alternate = near;
                 return true;
             }
             if (m.Order == EchelonOrder.Follow)
@@ -443,8 +469,13 @@ namespace Gfl2.Destroyer
                 if ((m.Player.Position - anchor).sqrMagnitude <= radius * radius) return false;
             }
             else return false;
-            TickCompanionMovement(m, false);
             return true;
+        }
+
+        internal static void ExecuteMarkFallback501(EchelonMemberState m, EnemyInfo alternate)
+        {
+            if (alternate != null) TickSelectedTarget(m, alternate);
+            else TickCompanionMovement(m, false);
         }
     }
 }

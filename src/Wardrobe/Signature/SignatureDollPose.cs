@@ -377,7 +377,7 @@ namespace Gfl2.Destroyer
         internal float DollSupportResidual {get;private set;}
 
         private bool compact,nativeCompact,swappedPistol;
-        internal void ConfigureDollPose(string model,string defaultModel,bool escortPistol=false)
+        internal void ConfigureDollPose(string model,string defaultModel,bool escortPistol=false,bool portrait=false)
         {
             if (FirstPerson || costume==null || Type<1 || Type>6) return;
             bool grip=SignatureVisual.DollSlot(model,"Grip",out var mount);
@@ -386,12 +386,14 @@ namespace Gfl2.Destroyer
             if (!top && !grip) return;
             armFrame=new OriginalRig.DollArmFrame();
             int host=Type==1 ? CommanderCategory.Resolve(item) : 0;
-            nativeCompact=host==1;
-            armFrame.PistolPair=escortPistol && host>=2 && host<=6;
+            bool escortNativePistol=escortPistol && !portrait && host==1;
+            nativeCompact=host==1 && !escortNativePistol;
+            armFrame.PistolPair=escortPistol && ((host>=2 && host<=6) || escortNativePistol);
             compact=Type==1 && !nativeCompact && !armFrame.PistolPair;
             swappedPistol=armFrame.PistolPair && model!=defaultModel;
-            // Keep both authored EFT hand animations for a matching compact host.
-            // The cosmetic follows the palm, with no second pose solve.
+            // Keep both authored EFT hand animations for a matching compact host
+            // on players and lobby previews, while routing in-raid escort pistols
+            // through PistolPair so EFT 5.0 idle_aim never leaves the support arm outstretched.
             // A PMC can wear any actor. Never import that actor's unrelated weapon pose.
             if (!nativeCompact && !portraitCommander && !string.IsNullOrEmpty(defaultModel))
                 costume.SampleHands(armFrame,defaultModel);

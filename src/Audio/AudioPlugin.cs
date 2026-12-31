@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using BepInEx;
 using BepInEx.Configuration;
@@ -34,12 +37,21 @@ namespace Gfl2.ElmoAudio
     public sealed class AudioPlugin : BasePlugin
     {
         public const string Id="com.gfl2.elmoaudio";
-        private const string PluginVersion="1.0.10-rc1";
+        private const string PluginVersion="1.0.10";
         private const string PluginName="Exilium • Elmo audio";
         internal ManualLogSource Logger => base.Log;
         AudioPluginHost hostRunner;
         ConfigEntry<int> home,room;
+        ConfigEntry<string> homeMode,roomMode,homePlaylist,roomPlaylist;
         ConfigEntry<bool> enabledSetting;
+        sealed class QueueState
+        {
+            public readonly List<int> Raw=new List<int>();
+            public readonly List<int> ShuffleBag=new List<int>();
+            public readonly List<int> History=new List<int>();
+        }
+        readonly QueueState bridgeQueue=new QueueState(), loungeQueue=new QueueState();
+        readonly System.Random shuffleRng=new System.Random();
         internal ConfigEntry<bool> HoverSoundEnabled;
         internal ConfigEntry<float> MusicLoudnessScale;
         internal ConfigEntry<float> CabinAmbienceScale;
@@ -95,6 +107,12 @@ namespace Gfl2.ElmoAudio
                 CabinAmbienceScale=Config.Bind("Audio","CabinAmbienceScale",2.0f,new ConfigDescription("Bridge cabin ambience on top of EFT Overall and Menu Ambient. 0 = mute, 1 = original level, 2 = SPT 5.0 default.",new AcceptableValueRange<float>(0f,5.0f)));
                 home=Config.Bind("Records","Bridge",30027,"Main menu record AudioId.");
                 room=Config.Bind("Records","Lounge",30155,"One record for the entire Elmo lounge, including the arcade selector.");
+                homeMode=Config.Bind("Records","BridgePlayMode",ModeSingle,"Bridge jukebox playback mode: single, sequence, or shuffle.");
+                roomMode=Config.Bind("Records","LoungePlayMode",ModeSingle,"Lounge jukebox playback mode: single, sequence, or shuffle.");
+                homePlaylist=Config.Bind("Records","BridgePlaylist","","Optional comma-separated AudioIds for bridge sequential/shuffle playback. Empty = all available tracks.");
+                roomPlaylist=Config.Bind("Records","LoungePlaylist","","Optional comma-separated AudioIds for lounge sequential/shuffle playback. Empty = all available tracks.");
+                LoadQueueState(bridgeQueue,homePlaylist.Value);
+                LoadQueueState(loungeQueue,roomPlaylist.Value);
                 homeGood=Pick(Bridge);roomGood=Pick(Lounge);
                 host=new GameObject("Elmo native mix");host.transform.SetParent(parentTransform,false);
                 Mix=new NativeMix(host,Library,this);
@@ -116,16 +134,246 @@ namespace Gfl2.ElmoAudio
         internal void Failed(int id)
         {
             if(preview==id)ClearPreview();
-            if(home.Value==id&&homeGood!=id&&Library.Available(homeGood))home.Value=homeGood;
-            if(room.Value==id&&roomGood!=id&&Library.Available(roomGood))room.Value=roomGood;
+            if(home.Value==id){
+                if(GetPlayMode(Bridge)==ModeSingle||!AdvanceAfterEnd(Bridge,id))
+                    if(homeGood!=id&&Library.Available(homeGood))home.Value=homeGood;
+            }
+            if(room.Value==id){
+                if(GetPlayMode(Lounge)==ModeSingle||!AdvanceAfterEnd(Lounge,id))
+                    if(roomGood!=id&&Library.Available(roomGood))room.Value=roomGood;
+            }
             Changed();
         }
-        internal bool Select(string scope,int id)
+        static bool SameSelection(int a,int b)=>a==b||(a==30027||a==30028)&&(b==30027||b==30028);
+        static string NormalizePlayMode(string mode)
+        {
+            if(string.Equals(mode,ModeSequence,StringComparison.OrdinalIgnoreCase))return ModeSequence;
+            if(string.Equals(mode,ModeShuffle,StringComparison.OrdinalIgnoreCase))return ModeShuffle;
+            return ModeSingle;
+        }
+        QueueState QueueFor(string scope)=>scope==Bridge?bridgeQueue:loungeQueue;
+        ConfigEntry<string> ModeConfigFor(string scope)=>scope==Bridge?homeMode:roomMode;
+        ConfigEntry<string> PlaylistConfigFor(string scope)=>scope==Bridge?homePlaylist:roomPlaylist;
+        static void LoadQueueState(QueueState q,string raw)
+        {
+            q.Raw.Clear();q.ShuffleBag.Clear();q.History.Clear();
+            if(string.IsNullOrWhiteSpace(raw))return;
+            var seen=new HashSet<int>();
+            foreach(var part in raw.Split(new[]{',',';',' ','\t','\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
+                if(int.TryParse(part,NumberStyles.Integer,CultureInfo.InvariantCulture,out int id)&&id>0&&id!=TarkovDisc.Off&&seen.Add(id))
+                    q.Raw.Add(id);
+            }
+        }
+        void SavePlaylist(string scope,QueueState q)
+        {
+            q.ShuffleBag.Clear();
+            try{PlaylistConfigFor(scope).Value=string.Join(",",q.Raw);}
+            catch(Exception e){Warn("Could not save playlist: "+e.Message);}
+            Changed();
+        }
+        bool CanQueue(string scope,int id)=>id>0&&id!=TarkovDisc.Off&&Library.CanSelect(scope,id);
+        List<int> AllPlayableIds(string scope)
+        {
+            var albums=ElmoMusicApi.GetAlbums(scope);
+            var ordered=albums
+                .Select(a=>new{
+                    Album=a,
+                    MinOrder=a.Tracks!=null&&a.Tracks.Length>0?a.Tracks.Where(t=>t!=null&&t.Available).Select(t=>t.Order).DefaultIfEmpty(int.MaxValue).Min():int.MaxValue
+                })
+                .OrderBy(x=>x.MinOrder).ThenBy(x=>x.Album.CdId);
+            var ids=new List<int>();
+            var seen=new HashSet<int>();
+            foreach(var item in ordered){
+                if(item.Album.Tracks==null)continue;
+                foreach(var tr in item.Album.Tracks.Where(t=>t!=null&&t.Available).OrderBy(t=>t.Slot)){
+                    if(CanQueue(scope,tr.AudioId)&&seen.Add(tr.AudioId))ids.Add(tr.AudioId);
+                }
+            }
+            return ids;
+        }
+        List<int> ActiveQueue(string scope)
+        {
+            var q=QueueFor(scope);
+            var custom=new List<int>(q.Raw.Count);
+            var seen=new HashSet<int>();
+            foreach(int id in q.Raw)if(CanQueue(scope,id)&&seen.Add(id))custom.Add(id);
+            return custom.Count>0?custom:AllPlayableIds(scope);
+        }
+        internal string GetPlayMode(string scope)=>NormalizePlayMode(ModeConfigFor(scope)?.Value);
+        internal bool SetPlayMode(string scope,string mode)
+        {
+            if(!Active)return false;
+            string norm=NormalizePlayMode(mode);
+            var cfg=ModeConfigFor(scope);
+            if(cfg==null)return false;
+            try{cfg.Value=norm;}
+            catch(Exception e){Warn("Could not save play mode: "+e.Message);return false;}
+            QueueFor(scope).ShuffleBag.Clear();
+            Changed();
+            return true;
+        }
+        internal string CyclePlayMode(string scope)
+        {
+            string cur=GetPlayMode(scope);
+            string next=cur==ModeSingle?ModeSequence:cur==ModeSequence?ModeShuffle:ModeSingle;
+            SetPlayMode(scope,next);
+            return next;
+        }
+        internal int[] GetPlaylist(string scope)
+        {
+            var q=QueueFor(scope);
+            var result=new List<int>(q.Raw.Count);
+            var seen=new HashSet<int>();
+            foreach(int id in q.Raw)if(CanQueue(scope,id)&&seen.Add(id))result.Add(id);
+            return result.ToArray();
+        }
+        internal bool TogglePlaylistTrack(string scope,int id)
+        {
+            if(!Active||!CanQueue(scope,id))return false;
+            var q=QueueFor(scope);
+            int idx=q.Raw.IndexOf(id);
+            if(idx>=0)q.Raw.RemoveAt(idx);
+            else q.Raw.Add(id);
+            SavePlaylist(scope,q);
+            return true;
+        }
+        internal bool SetPlaylistAlbum(string scope,int cdId,bool include)
+        {
+            if(!Active)return false;
+            var album=ElmoMusicApi.GetAlbums(scope).FirstOrDefault(a=>a!=null&&a.CdId==cdId);
+            if(album==null||album.Tracks==null)return false;
+            var tracks=album.Tracks.Where(t=>t!=null&&t.Available&&CanQueue(scope,t.AudioId)).OrderBy(t=>t.Slot).Select(t=>t.AudioId).ToList();
+            if(tracks.Count==0)return false;
+            var q=QueueFor(scope);
+            bool modified=false;
+            if(include){
+                var existing=new HashSet<int>(q.Raw);
+                foreach(int id in tracks){
+                    if(existing.Add(id)){q.Raw.Add(id);modified=true;}
+                }
+            }else{
+                var remove=new HashSet<int>(tracks);
+                int removed=q.Raw.RemoveAll(id=>remove.Contains(id));
+                modified=removed>0;
+            }
+            if(modified)SavePlaylist(scope,q);
+            return true;
+        }
+        internal bool ClearPlaylist(string scope)
+        {
+            if(!Active)return false;
+            var q=QueueFor(scope);
+            if(q.Raw.Count==0)return true;
+            q.Raw.Clear();
+            SavePlaylist(scope,q);
+            return true;
+        }
+        void PushHistory(QueueState q,int id)
+        {
+            if(id<=0||id==TarkovDisc.Off)return;
+            if(q.History.Count>0&&SameSelection(q.History[q.History.Count-1],id))return;
+            q.History.Add(id);
+            if(q.History.Count>64)q.History.RemoveAt(0);
+        }
+        void EnsureShuffleBag(QueueState q,List<int> queue,int current)
+        {
+            var valid=new HashSet<int>(queue);
+            for(int i=q.ShuffleBag.Count-1;i>=0;i--){
+                if(!valid.Contains(q.ShuffleBag[i])||(queue.Count>1&&SameSelection(q.ShuffleBag[i],current)))
+                    q.ShuffleBag.RemoveAt(i);
+            }
+            if(q.ShuffleBag.Count>0)return;
+            foreach(int id in queue){
+                if(queue.Count>1&&SameSelection(id,current))continue;
+                q.ShuffleBag.Add(id);
+            }
+            for(int i=q.ShuffleBag.Count-1;i>0;i--){
+                int j=shuffleRng.Next(i+1);
+                int tmp=q.ShuffleBag[i];q.ShuffleBag[i]=q.ShuffleBag[j];q.ShuffleBag[j]=tmp;
+            }
+        }
+        bool ShouldAutoAdvance(string scope,int current)
+        {
+            if(GetPlayMode(scope)==ModeSingle)return false;
+            var queue=ActiveQueue(scope);
+            if(queue.Count==0)return false;
+            if(queue.Count==1&&SameSelection(queue[0],current))return false;
+            return true;
+        }
+        int PeekNextTrack(string scope,int current)
+        {
+            var queue=ActiveQueue(scope);
+            if(queue.Count==0)return 0;
+            if(queue.Count==1)return queue[0];
+            string pm=GetPlayMode(scope);
+            if(pm==ModeShuffle){
+                var q=QueueFor(scope);
+                EnsureShuffleBag(q,queue,current);
+                return q.ShuffleBag.Count>0?q.ShuffleBag[q.ShuffleBag.Count-1]:queue[0];
+            }
+            int idx=queue.FindIndex(x=>SameSelection(x,current));
+            return queue[idx>=0?(idx+1)%queue.Count:0];
+        }
+        int PopNextTrack(string scope,int current)
+        {
+            var queue=ActiveQueue(scope);
+            if(queue.Count==0)return 0;
+            if(queue.Count==1)return queue[0];
+            string pm=GetPlayMode(scope);
+            if(pm==ModeShuffle){
+                var q=QueueFor(scope);
+                EnsureShuffleBag(q,queue,current);
+                if(q.ShuffleBag.Count==0)return queue[0];
+                int last=q.ShuffleBag.Count-1;
+                int picked=q.ShuffleBag[last];
+                q.ShuffleBag.RemoveAt(last);
+                return picked;
+            }
+            int idx=queue.FindIndex(x=>SameSelection(x,current));
+            return queue[idx>=0?(idx+1)%queue.Count:0];
+        }
+        bool AdvanceAfterEnd(string scope,int current)
+        {
+            int next=PopNextTrack(scope,current);
+            if(next<=0||SameSelection(next,current))return false;
+            PushHistory(QueueFor(scope),current);
+            return SelectInternal(scope,next,recordHistory:false);
+        }
+        internal bool NextTrack(string scope)
+        {
+            if(!Active)return false;
+            int current=Pick(scope);
+            int next=PopNextTrack(scope,current);
+            if(next<=0)return false;
+            PushHistory(QueueFor(scope),current);
+            return SelectInternal(scope,next,recordHistory:false);
+        }
+        internal bool PreviousTrack(string scope)
+        {
+            if(!Active)return false;
+            int current=Pick(scope);
+            var q=QueueFor(scope);
+            while(q.History.Count>0){
+                int last=q.History.Count-1;
+                int prev=q.History[last];
+                q.History.RemoveAt(last);
+                if(CanQueue(scope,prev)&&!SameSelection(prev,current))
+                    return SelectInternal(scope,prev,recordHistory:false);
+            }
+            var queue=ActiveQueue(scope);
+            if(queue.Count==0)return false;
+            int idx=queue.FindIndex(x=>SameSelection(x,current));
+            int target=queue[idx>=0?(idx-1+queue.Count)%queue.Count:queue.Count-1];
+            return SelectInternal(scope,target,recordHistory:false);
+        }
+        internal bool Select(string scope,int id)=>SelectInternal(scope,id,recordHistory:true);
+        bool SelectInternal(string scope,int id,bool recordHistory)
         {
             if(!Active||!Library.CanSelect(scope,id))return false;
             var cfg=scope==Bridge?home:room;
             if(previewScope==scope){Player.FinishPreview(scope,id);ClearPreview();}
             if(cfg.Value==id)return true;
+            if(recordHistory)PushHistory(QueueFor(scope),cfg.Value);
             try{cfg.Value=id;}
             catch(Exception e){Warn("Could not save selection: "+e.Message);return false;}
             Player.Forget(scope);Changed();
@@ -150,11 +398,13 @@ namespace Gfl2.ElmoAudio
             bool active=area==scope&&Active;
             int current=active?Player.Current:0;
             bool silent=(previewScope==scope&&active?preview:id)==TarkovDisc.Off;
+            var playlist=GetPlaylist(scope);
             return new PlaybackState{
                 Area=scope,SelectedId=id,SelectedTitle=Library.Title(id),PreviewId=previewScope==scope?preview:0,
                 Context=mode,Active=active,CanPreview=PreviewAllowed(scope),PlayingId=current,CurrentTitle=Library.Title(current),
                 PendingId=active?Player.Pending:0,Muted=Mix.MusicZero||!Mix.Valid||silent,Playing=active&&Player.Running,
-                Seconds=active?Player.Elapsed:0,Length=active?Player.Duration:0};
+                Seconds=active?Player.Elapsed:0,Length=active?Player.Duration:0,
+                PlayMode=GetPlayMode(scope),PlaylistCount=playlist.Length,PlaylistIds=playlist};
         }
         internal bool HandleGame(int id)
         {
@@ -361,10 +611,19 @@ namespace Gfl2.ElmoAudio
         {
             int selection=Pick(area);
             int id=forced!=0&&selection!=TarkovDisc.Off?forced:selection;
-            if(preview!=0&&PreviewAllowed(previewScope)){id=preview;bus=MusicPlayer.Try;}
+            bool autoQueue=forced==0&&preview==0&&bus==area&&selection!=TarkovDisc.Off&&ShouldAutoAdvance(area,selection);
+            if(preview!=0&&PreviewAllowed(previewScope)){id=preview;bus=MusicPlayer.Try;autoQueue=false;}
             else if(id==30027&&mode=="inventory"&&(Links.Refit||Time.unscaledTime-inventoryAt>=.6f)&&Library.Available(30028))
                 id=30028;
-            Player.Tick(id,bus);
+            int upcoming=autoQueue?PeekNextTrack(area,selection):0;
+            Player.Tick(id,bus,autoQueue,upcoming);
+            if(autoQueue&&Player.EndReached&&AdvanceAfterEnd(area,selection)){
+                int nextSel=Pick(area);
+                int nextId=nextSel;
+                if(nextId==30027&&mode=="inventory"&&(Links.Refit||Time.unscaledTime-inventoryAt>=.6f)&&Library.Available(30028))
+                    nextId=30028;
+                Player.Tick(nextId,bus,ShouldAutoAdvance(area,nextSel),PeekNextTrack(area,nextSel));
+            }
             if(id==TarkovDisc.Off&&bus==Bridge)homeGood=id;
             if(Player.Current==id&&Player.Running&&bus==area){
                 if(area==Bridge)homeGood=Pick(Bridge);else roomGood=Pick(Lounge);

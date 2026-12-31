@@ -32,7 +32,7 @@ namespace Gfl2.MainMenu
     {
         public const string PluginGuid = "com.gfl2.mainmenuoverhaul";
         public const string PluginName = "GFL2 Elmo Bridge Main Menu Overhaul";
-        public const string PluginVersion = "2.9.5-rc1";
+        public const string PluginVersion = "2.9.5";
 
         internal ManualLogSource Logger => base.Log;
         private PluginHost _host;

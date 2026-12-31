@@ -121,6 +121,7 @@ namespace Gfl2.Destroyer
             wheelSeatCursor = 0;
             wheelFixedSeatMask = 0;
             wheelFixedMember = null;
+            wheelPinnedProfile501 = null;
             wheelPointer = Vector2.zero;
             wheelHoldActive = false;
             wheelHoldOwner = null;
@@ -141,36 +142,70 @@ namespace Gfl2.Destroyer
             return list;
         }
 
-        private int ResolveWheelSeatMaskOverride(EchelonTarget target, out EchelonMemberState singleMember)
+        // The index in a role list changes when another member joins, falls or revives.
+        // Pin the selected instance and original seat. Zero only means an intentional group.
+        private string wheelPinnedProfile501;
+
+        private bool TryResolveWheelSelection501(EchelonTarget target, out EchelonMemberState singleMember, out int mask)
         {
             singleMember = null;
-            if (wheelFixedSeatMask != 0 && wheelFixedMember != null && wheelFixedMember.IsAlive && !wheelFixedMember.IsDowned)
+            mask = 0;
+            if (wheelFixedSeatMask == 0 && wheelSeatCursor == 0) return true;
+            var pinned = wheelFixedMember;
+            if (pinned == null || pinned.Seat < 1 || pinned.Seat > WardrobeAssignments.EscortSeats ||
+                pinned.ProfileId != wheelPinnedProfile501) return false;
+
+            int bit = 1 << (pinned.Seat - 1);
+            if (wheelFixedSeatMask != 0 ? bit != wheelFixedSeatMask : pinned.Seat != wheelSeatCursor)
+                return false;
+            var members = EchelonRuntime.ActiveMembers;
+            for (int i = 0; i < members.Count; i++)
             {
-                singleMember = wheelFixedMember;
-                return wheelFixedSeatMask;
+                if (!ReferenceEquals(members[i], pinned)) continue;
+                if (!pinned.IsAlive || pinned.IsDowned ||
+                    !EchelonOrders.AcceptsOrder(EchelonRuntime.RoleOf(pinned), pinned.Lock, target, false, EchelonRuntime.ResolveRole == null))
+                    return false;
+                singleMember = pinned;
+                mask = bit;
+                return true;
             }
-            if (wheelSeatCursor <= 0) return 0;
-            var candidates = CollectWheelRoleCandidates(target);
-            if (wheelSeatCursor <= candidates.Count)
-            {
-                singleMember = candidates[wheelSeatCursor - 1];
-                return 1 << (singleMember.Seat - 1);
-            }
-            wheelSeatCursor = 0;
-            return 0;
+            return false;
         }
+
+        private static string WheelMemberLabel501(EchelonMemberState member) =>
+            $"{member.Seat:00} · {ExiliumLanguage.Display(member.Nickname ?? string.Empty)}";
 
         private void CycleWheelSeatCursor(int delta)
         {
-            if (!wheelTarget.HasValue) return;
+            if (delta == 0 || !wheelTarget.HasValue || wheelFixedSeatMask != 0) return;
             var candidates = CollectWheelRoleCandidates(wheelTarget.Value);
-            if (candidates.Count < 2)
+            if (candidates.Count == 0) return;
+            if (!TryResolveWheelSelection501(wheelTarget.Value, out var pinned, out _))
             {
-                wheelSeatCursor = 0;
-                return;
+                // Only an explicit scroll may replace a lost selection. Walk from the
+                // original seat in the requested direction, skipping the group sector.
+                // A new occupant of the same seat is last after wrapping.
+                int best = WardrobeAssignments.EscortSeats + 1;
+                foreach (var candidate in candidates)
+                {
+                    int distance = delta > 0 ? candidate.Seat - wheelSeatCursor : wheelSeatCursor - candidate.Seat;
+                    if (distance <= 0) distance += WardrobeAssignments.EscortSeats;
+                    if (distance >= best) continue;
+                    best = distance;
+                    wheelFixedMember = candidate;
+                }
             }
-            int total = candidates.Count + 1; // 0 = all in role, 1..N = individual member
-            wheelSeatCursor = (wheelSeatCursor + delta + total) % total;
+            else
+            {
+                if (candidates.Count < 2 && pinned == null) return;
+                int index = pinned == null ? 0 : candidates.IndexOf(pinned) + 1;
+                if (pinned != null && index == 0) return;
+                int total = candidates.Count + 1;
+                int next = (index + delta + total) % total;
+                wheelFixedMember = next == 0 ? null : candidates[next - 1];
+            }
+            wheelPinnedProfile501 = wheelFixedMember?.ProfileId;
+            wheelSeatCursor = wheelFixedMember?.Seat ?? 0;
         }
 
         private bool CanOpenCommandWheel(Player player)
@@ -240,6 +275,7 @@ namespace Gfl2.Destroyer
                 manager.wheelSeatCursor = 0;
                 manager.wheelFixedSeatMask = 0;
                 manager.wheelFixedMember = null;
+                manager.wheelPinnedProfile501 = null;
                 manager.wheelPointer = Vector2.zero;
                 return false;
             }
@@ -264,15 +300,7 @@ namespace Gfl2.Destroyer
 
                 if (manager.wheelTarget.HasValue)
                 {
-                    var target = manager.wheelTarget.Value;
-                    int seatOverride = manager.ResolveWheelSeatMaskOverride(target, out var singleMember);
-                    var actions = manager.BuildCurrentWheelActions(target, singleMember);
-                    int choice = manager.WheelSelection(actions.Count);
-                    manager.CloseCommandWheel();
-                    if (choice >= 0 && choice < actions.Count)
-                    {
-                        manager.DispatchWheelAction(main, target, actions[choice].Kind, actions[choice].Label, overrideSeatMask: seatOverride);
-                    }
+                    manager.ConfirmWheelSelection(main);
                 }
                 else
                 {
@@ -329,15 +357,7 @@ namespace Gfl2.Destroyer
                 {
                     if (manager.wheelTarget.HasValue)
                     {
-                        var target = manager.wheelTarget.Value;
-                        int seatOverride = manager.ResolveWheelSeatMaskOverride(target, out var singleMember);
-                        var actions = manager.BuildCurrentWheelActions(target, singleMember);
-                        int choice = manager.WheelSelection(actions.Count);
-                        manager.CloseCommandWheel();
-                        if (choice >= 0 && choice < actions.Count)
-                        {
-                            manager.DispatchWheelAction(main, target, actions[choice].Kind, actions[choice].Label, overrideSeatMask: seatOverride);
-                        }
+                        manager.ConfirmWheelSelection(main);
                     }
                     else
                     {
@@ -400,6 +420,7 @@ namespace Gfl2.Destroyer
                             manager.wheelSeatCursor = 0;
                             manager.wheelFixedSeatMask = 0;
                             manager.wheelFixedMember = null;
+                            manager.wheelPinnedProfile501 = null;
                             manager.wheelPointer = Vector2.zero;
                         }
                         else
@@ -447,11 +468,17 @@ namespace Gfl2.Destroyer
                 wheelSeatCursor = 0;
                 wheelFixedSeatMask = picked.FixedSeatMask;
                 wheelFixedMember = picked.FixedMember;
+                wheelPinnedProfile501 = wheelFixedMember?.ProfileId;
                 wheelPointer = Vector2.zero;
                 return;
             }
             var target = wheelTarget.Value;
-            int seatOverride = ResolveWheelSeatMaskOverride(target, out var singleMember);
+            if (!TryResolveWheelSelection501(target, out var singleMember, out int seatOverride))
+            {
+                CloseCommandWheel();
+                NotificationManagerClass_Notify(ExiliumLanguage.Choice("所选队员已不可用，指令已取消", "Unit unavailable. Order canceled."));
+                return;
+            }
             var actions = BuildCurrentWheelActions(target, singleMember);
             int actionChoice = WheelSelection(actions.Count);
             CloseCommandWheel();
@@ -490,6 +517,7 @@ namespace Gfl2.Destroyer
                     wheelSeatCursor = 0;
                     wheelFixedSeatMask = 0;
                     wheelFixedMember = null;
+                    wheelPinnedProfile501 = null;
                     wheelPointer = Vector2.zero;
                 }
                 else
@@ -518,32 +546,24 @@ namespace Gfl2.Destroyer
             if (submenu)
             {
                 var roleTarget = wheelTarget.Value;
-                EchelonMemberState singleMember = null;
-                if (wheelFixedSeatMask != 0 && wheelFixedMember != null && wheelFixedMember.IsAlive && !wheelFixedMember.IsDowned)
+                if (!TryResolveWheelSelection501(roleTarget, out var singleMember, out _))
                 {
-                    singleMember = wheelFixedMember;
-                    title = (ExiliumLanguage.Active ? $"Solo · {ExiliumLanguage.Display(singleMember.Nickname)}" : $"单控 · {singleMember.Nickname}");
+                    bool canCycle = wheelFixedSeatMask == 0 && EchelonRuntime.SelectSeats(roleTarget) != 0;
+                    GUI.Label(new Rect(center.x - 160f, center.y - 25f, 320f, 24f),
+                        canCycle ? ExiliumLanguage.Choice("队员不可用，滚轮切换", "Unit unavailable. Scroll to switch.")
+                                 : ExiliumLanguage.Choice("队员不可用，右键重选", "Unit unavailable. RMB to reselect."), hudTextStyle);
+                    return;
+                }
+                if (singleMember != null)
+                {
+                    title = ExiliumLanguage.Choice("单控 · ", "Solo · ") + WheelMemberLabel501(singleMember);
                 }
                 else
                 {
-                    var candidates = CollectWheelRoleCandidates(roleTarget);
-                    if (candidates.Count >= 2)
-                    {
-                        if (wheelSeatCursor > 0 && wheelSeatCursor <= candidates.Count)
-                        {
-                            singleMember = candidates[wheelSeatCursor - 1];
-                            title = (ExiliumLanguage.Active ? $"Solo · {ExiliumLanguage.Display(singleMember.Nickname)} · Scroll to switch" : $"单控 · {singleMember.Nickname}（滚轮切换）");
-                        }
-                        else
-                        {
-                            title = (ExiliumLanguage.Active ? $"{EchelonWheelText.Label(TargetNames[(int)roleTarget])} ({candidates.Count}) · Scroll for solo" : $"{TargetNames[(int)roleTarget]}（全员 {candidates.Count} 人 · 滚轮切单人）");
-                        }
-                    }
-                    else
-                    {
-                        if (candidates.Count == 1) singleMember = candidates[0];
-                        title = EchelonWheelText.Label(TargetNames[(int)roleTarget]);
-                    }
+                    int countInRole = CollectWheelRoleCandidates(roleTarget).Count;
+                    title = EchelonWheelText.Label(TargetNames[(int)roleTarget]);
+                    if (countInRole >= 2)
+                        title += ExiliumLanguage.Active ? $" ({countInRole}) · Scroll for solo" : $"（全员 {countInRole} 人 · 滚轮切单人）";
                 }
                 actions = BuildCurrentWheelActions(roleTarget, singleMember);
             }
@@ -651,22 +671,13 @@ namespace Gfl2.Destroyer
 
         private bool RequestMedic(Player player, bool fromVoicePhrase = false, int overrideSeatMask = 0)
         {
-            EchelonMemberState nearest = null;
-            float best = float.MaxValue;
-            foreach (var m in EchelonRuntime.ActiveMembers)
-            {
-                if (!m.IsAlive || m.IsDowned || m.HasUrgentRescueTask || EchelonRuntime.RoleOf(m) != EchelonRole.Medic) continue;
-                if (overrideSeatMask != 0 && (overrideSeatMask & (1 << (m.Seat - 1))) == 0) continue;
-                float d = (player.Position - m.Player.Position).sqrMagnitude;
-                if (d < best) { best = d; nearest = m; }
-            }
+            var nearest = DemoFieldCare.Request(player, overrideSeatMask, Time.time);
             if (nearest == null)
             {
                 if (!fromVoicePhrase)
                     NotificationManagerClass_Notify(ExiliumLanguage.Choice("当前没有可响应的医疗队员", "No medics available."));
                 return false;
             }
-            nearest.MedicRequestedUntil = Time.time + 20f;
             NotificationManagerClass_Notify(ExiliumLanguage.Display(nearest.Nickname) + ExiliumLanguage.Choice(" · 前往急救", " · Moving to assist"));
             if (fromVoicePhrase) spokenOrderSeats = 1 << (nearest.Seat - 1);
             if (!fromVoicePhrase)
@@ -679,7 +690,7 @@ namespace Gfl2.Destroyer
                     isMajorOrder: true,
                     wingmanCategory: "Cover",
                     targetSeatMask: 1 << (nearest.Seat - 1),
-                    silent: false,
+                    silent: nearest.HoldFire,
                     singleResponder: nearest);
             }
             return true;
@@ -708,7 +719,7 @@ namespace Gfl2.Destroyer
                     }
                 }
                 if (singleCount == 1 && only != null)
-                    squadTargetLabel = only.Nickname;
+                    squadTargetLabel = WheelMemberLabel501(only);
             }
             switch (kind)
             {
@@ -862,7 +873,7 @@ namespace Gfl2.Destroyer
                 kind == EchelonWheelActionKind.HoldFire ? "停火" :
                 kind == EchelonWheelActionKind.ReturnFire ? "受击还击" : "自由开火";
             string targetLabel = (overrideSeatMask != 0 && applied == 1 && firstResponder != null)
-                ? firstResponder.Nickname
+                ? WheelMemberLabel501(firstResponder)
                 : TargetNames[(int)target];
             NotificationManagerClass_Notify(applied == 0 ? ExiliumLanguage.Choice("当前没有符合条件的队员或架枪目标", "No eligible units or overwatch targets.") :
                 ExiliumLanguage.Active ? $"{EchelonWheelText.Label(targetLabel)} · {EchelonWheelText.Label(actionText)} ({applied})" :
@@ -920,7 +931,8 @@ namespace Gfl2.Destroyer
             {
                 snap.InSubmenu = true;
                 snap.Target = manager.wheelTarget.Value;
-                manager.ResolveWheelSeatMaskOverride(snap.Target, out var singleMember);
+                if (!manager.TryResolveWheelSelection501(snap.Target, out var singleMember, out _))
+                    return true; // Keep the wheel open for RMB, without previewing a different unit.
                 var actions = manager.BuildCurrentWheelActions(snap.Target, singleMember);
                 int choice = manager.WheelSelection(actions.Count);
                 if (choice >= 0 && choice < actions.Count)

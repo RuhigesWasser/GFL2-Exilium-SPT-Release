@@ -1,8 +1,8 @@
 # 逃离塔科夫 · 追放  /  GFL2 Exilium for SPT
 
-**SPT 5.0 Demo RC1** · SPT 5.0.0 / 5.0.1 · Windows x64 · Unity IL2CPP · BepInEx 6 · [MITNC-1.1](LICENSE)
+**SPT 5.0 Demo R2** · SPT 5.0.0 / 5.0.1 · Windows x64 · Unity IL2CPP · BepInEx 6 · [MITNC-1.1](LICENSE)
 
-[中文](#zh) · [English](#en) · [更新说明 / Release Notes (RC1)](CHANGELOG-RC1.md) · [资产清单 / Assets](docs/assets.md) · [生成数据 / Generated data](docs/generated.md) · [第三方声明 / Notices](THIRD_PARTY.md)
+[中文](#zh) · [English](#en) · [更新说明 / Release Notes (R2)](CHANGELOG-R2.md) · [资产清单 / Assets](docs/assets.md) · [生成数据 / Generated data](docs/generated.md) · [第三方声明 / Notices](THIRD_PARTY.md)
 
 <a id="zh"></a>
 ## 中文
@@ -21,7 +21,7 @@
 | 检查六个程序集的源码及类型引用 | `Check` | SPT 5.0 编译环境，无需模组资产 |
 | 核对自备文件是否齐全 | `Assets` | 外部资产根目录，无需启动游戏 |
 | 编译六个业务程序集 | `Modules` | 编译环境、14 份生成数据源码和 492 项嵌入资源 |
-| 生成可直接安装的未打包版 | `Build` | 编译环境、生成数据、嵌入资源和 10,231 项运行时文件 |
+| 生成可直接安装的未打包版 | `Build` | 编译环境、生成数据、嵌入资源和 10,247 项运行时文件 |
 
 `Check` 使用空数据契约，输出带有 `ReferenceAssembly` 标记的检查文件，无法在游戏中运行。`Modules` 只编译 DLL。完整安装请使用 `Build`，它会重新编译全部六个模块并复制清单中的运行时文件。若缺少输入，构建会停止并列出部分缺失路径。文件齐全后仍需确认模型、动作和语音的版本相互匹配。
 
@@ -80,7 +80,7 @@ Even with all assets supplied, this source tree produces an unpackaged build. Pl
 | Compile all six assemblies and check type references | `Check` | SPT 5.0 build environment, no mod assets |
 | Check the supplied files against the manifests | `Assets` | External asset directory, no game launch |
 | Build the six application assemblies | `Modules` | Build environment, 14 generated C# inputs and 492 embedded resources |
-| Create an installable, unpackaged build | `Build` | Build environment, generated inputs, embedded resources and 10,231 runtime files |
+| Create an installable, unpackaged build | `Build` | Build environment, generated inputs, embedded resources and 10,247 runtime files |
 
 `Check` uses data-free contracts. Its outputs carry the `ReferenceAssembly` attribute and cannot execute in the game. `Modules` produces DLLs only. For a complete installation, use `Build` to compile all six modules and copy the listed runtime files. Missing inputs stop the build and the script prints a sample of the missing paths. Models, animations and voice data must also match one another.
 
