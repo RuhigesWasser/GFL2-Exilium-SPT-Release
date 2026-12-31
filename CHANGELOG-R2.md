@@ -38,6 +38,9 @@
 - 优化战局明暗过渡、室内外光照及头发、脸部与眼部受光，修复 HBAO 下角色面部偏黑问题；优化专武与角色模型之间的光照对齐衔接；改进 DX11 / DX12 渲染兼容性与加载异常回退。
 
 ### 五、音频与背景音乐
+- 本分支的战局指挥官语音（含呼吸、受伤与死亡语音）跟随游戏的「聊天音量」。队友语音仍叠加 F12 的 `TeammateVoiceVolume`，敌方语音保持原有音量。
+- 在 F12 的「GFL2 Character Wardrobe → Audio」中，`SelfFootstepVolume` 调整第一人称自身脚步，`TeammateFootstepVolume` 调整护航队友及同组联机玩家的脚步。两项均为 0–1.5 倍，默认 1，0 静音，下一步生效。两项独立于聊天音量，只改变本机播放，保留敌方脚步和 AI 听觉。
+- 衣柜、舰桥与艾莫号音频选项补充中文悬停提示，沿用已有配置键。
 - 新增战局内友军/护航队友语音独立音量控制，支持在游戏声音设置的「聊天音量」与 F12 配置菜单中即时调节并叠乘生效（同时服从游戏整体音量，不影响敌方语音、枪声与脚步声）。
 - 实装 Demo 版专武自定义枪声，全面校准战局脚步声响度与材质响应（含雪地、沥青、玻璃、沼泽及重落地回退），优化本地呼吸音控制与按编队自动过滤语音，清理部分饮食与医疗用品音频中的多余人声，并隔离角色语音声道。
 - 更新艾莫号音乐播放组件，优化默认响度、舰桥/藏身处/商人界面间的互斥切歌体验、顺序与随机列表连播以及音频输出设备切换与静音恢复。
@@ -79,6 +82,9 @@
 - Refined raid dark/bright lighting transitions, indoor/outdoor ambient response, and hair/face/eye illumination; fixed HBAO darkening on character faces; aligned signature weapon lighting with character ambient response; improved DX11 / DX12 rendering compatibility and safe rollback on asset attach failure.
 
 ### 5. Audio & Soundtrack
+- In this branch, in-raid commander voice lines, breathing, pain and death sounds follow Chat Volume. Ally voices retain the additional F12 `TeammateVoiceVolume` multiplier. Enemy voices are unchanged.
+- In F12 under GFL2 Character Wardrobe → Audio, `SelfFootstepVolume` controls first-person footsteps and `TeammateFootstepVolume` controls escorts and co-op squadmates. Both take effect on the next step and range from 0 (mute) to 1.5, with 1 as the default. These local playback controls are independent of Chat Volume and leave enemy footsteps and AI hearing unchanged.
+- Added Chinese hover tips for wardrobe, bridge and Elmo audio settings. Existing configuration keys are preserved.
 - Added independent live volume control for in-raid allied and escort teammate voices, stacking EFT's Chat Volume setting with an F12 configuration multiplier while obeying Overall Volume without affecting enemy voices, gunshots, or footsteps.
 - Added Demo custom signature weapon audio, calibrated footstep loudness and surface response across snow, asphalt, glass, swamp, and heavy landings, refined local breath handling and squad-aware voice filtering, cleaned stray vocal cues from selected consumable sounds, and isolated character voice routing.
 - Updated the Elmo Bridge audio module with tuned default loudness, mutually exclusive music transitions across Bridge/Hideout/Trader screens, sequential and shuffled playlist playback, and audio output device recovery.

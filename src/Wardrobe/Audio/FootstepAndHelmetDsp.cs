@@ -506,12 +506,33 @@ namespace Gfl2.Destroyer
             catch { return true; }
         }
 
+        private BepInEx.Configuration.ConfigEntry<float> selfStepVolume, teammateStepVolume;
+
+        private bool IsTeammateStep(Player player, ObservedPlayerView observed)
+        {
+            if (teammateStepVolume == null || teammateStepVolume.Value == 1f) return false;
+            try
+            {
+                bool remote = player is null;
+                if (remote ? observed.IsYourPlayer : player.IsYourPlayer) return false;
+                string profile = remote ? observed.ProfileId : player.ProfileId;
+                string equipment = string.IsNullOrEmpty(profile)
+                    ? (remote ? observed.PlayerBody : player.PlayerBody)?.Equipment?.Id.ToString() : null;
+                if (owner.IsEscortActor(profile, equipment)) return true;
+                if ((remote ? observed.IsAI : player.IsAI) || !Singleton<GameWorld>.Instantiated) return false;
+                string group = remote ? observed.GroupId : player.GroupId;
+                return !string.IsNullOrEmpty(group) && group == Singleton<GameWorld>.Instance?.MainPlayer?.GroupId;
+            }
+            catch (Exception) { return false; } // A despawning actor keeps the original mix.
+        }
+
         private static void BeginStep(SoundBank __instance, BetterSource source, ref float __3, float __4, out StepContext __state)
         {
             __state = step;
             step = default;
             var self = active;
             if (self == null || __instance == null || source == null || self.stepLookup.Count == 0) return;
+            float volumeScale = 1f;
             try
             {
                 WardrobeChoice choice;
@@ -539,6 +560,7 @@ namespace Gfl2.Destroyer
                     var body = v.PlayerBody;
                     string equipment = body == null || body.Equipment == null ? null : body.Equipment.Id.ToString();
                     choice = self.owner.AudioChoice(v.ProfileId, equipment, false, v.Side);
+                    if (self.IsTeammateStep(null, v)) volumeScale = self.teammateStepVolume.Value;
                     ss = obsCtrl._currentSet;
                     ground = GetSurfaceName(obsCtrl._currentSurface);
                     outdoorUncovered = GetObservedEnvironment(obsCtrl) == EnvironmentType.Outdoor && !GetObservedUnderRoof(obsCtrl);
@@ -566,6 +588,8 @@ namespace Gfl2.Destroyer
                     if (knownStepSources.Count > 128) knownStepSources.Clear();
                     knownStepSources[source] = player;
                     choice = self.owner.AudioChoice(player);
+                    if (personal) volumeScale = self.selfStepVolume?.Value ?? 1f;
+                    else if (self.IsTeammateStep(player, null)) volumeScale = self.teammateStepVolume.Value;
                     ss = player._currentSet;
                     ground = GetSurfaceName(player.CurrentSurface);
                     outdoorUncovered = player.Environment == EnvironmentType.Outdoor && (!player.IsYourPlayer || !player.IsUnderRoof);
@@ -712,6 +736,12 @@ namespace Gfl2.Destroyer
                     __3 = Mathf.Clamp(__3, 0f, 1f) * Mathf.Pow(10f, -cut / 2000f);
             }
             catch (Exception e) { self.Failure("footsteps", e); }
+            finally
+            {
+                // Apply once after footwear attenuation, including native surface fallbacks.
+                if (volumeScale != 1f && float.IsFinite(volumeScale))
+                    __3 = Math.Clamp(__3 * volumeScale, 0f, 1f);
+            }
         }
 
         private static void EndStep(StepContext __state) { step = __state; }

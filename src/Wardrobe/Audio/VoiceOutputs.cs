@@ -172,9 +172,11 @@ namespace Gfl2.Destroyer
                             ? uiSilent
                             : (output.Bus == VoiceBus.Earpiece ? earpieceSilent : silent);
                         bool held = !group || source.outputAudioMixerGroup != group || busSilent;
-                        float scaledGain = output.Bus == VoiceBus.Earpiece
-                            ? Mathf.Clamp01(output.Gain * effectiveTeammateScale)
-                            : output.Gain;
+                        float scaledGain = output.Gain;
+                        if (output.Bus == VoiceBus.PlayerSpeech)
+                            scaledGain *= eftChatVolumeScale;
+                        else if (output.Bus == VoiceBus.Earpiece)
+                            scaledGain = Mathf.Clamp01(scaledGain * effectiveTeammateScale);
                         float gain = held ? 0f : scaledGain;
                         if (source.volume != gain) source.volume = gain;
                     }

@@ -101,16 +101,16 @@ namespace Gfl2.ElmoAudio
             try{
                 Library=Catalog.Open(pluginFolder);
                 Tarkov=new TarkovDisc(this);
-                enabledSetting=Config.Bind("Audio","Enabled",true,"Use Elmo music and bridge feedback. Volume stays under the game sound controls.");
-                HoverSoundEnabled=Config.Bind("Audio","HoverSoundEnabled",true,"Play UI hover highlight cue (1020292) when moving the cursor over bridge controls.");
-                MusicLoudnessScale=Config.Bind("Audio","MusicLoudnessScale",4.5f,new ConfigDescription("Elmo records on top of EFT Overall and Music. 0 = mute, 1 = original level, 4.5 = SPT 5.0 default. Applies immediately.",new AcceptableValueRange<float>(0f,6.0f)));
-                CabinAmbienceScale=Config.Bind("Audio","CabinAmbienceScale",2.0f,new ConfigDescription("Bridge cabin ambience on top of EFT Overall and Menu Ambient. 0 = mute, 1 = original level, 2 = SPT 5.0 default.",new AcceptableValueRange<float>(0f,5.0f)));
-                home=Config.Bind("Records","Bridge",30027,"Main menu record AudioId.");
-                room=Config.Bind("Records","Lounge",30155,"One record for the entire Elmo lounge, including the arcade selector.");
-                homeMode=Config.Bind("Records","BridgePlayMode",ModeSingle,"Bridge jukebox playback mode: single, sequence, or shuffle.");
-                roomMode=Config.Bind("Records","LoungePlayMode",ModeSingle,"Lounge jukebox playback mode: single, sequence, or shuffle.");
-                homePlaylist=Config.Bind("Records","BridgePlaylist","","Optional comma-separated AudioIds for bridge sequential/shuffle playback. Empty = all available tracks.");
-                roomPlaylist=Config.Bind("Records","LoungePlaylist","","Optional comma-separated AudioIds for lounge sequential/shuffle playback. Empty = all available tracks.");
+                enabledSetting=Config.Bind("Audio","Enabled",true,"艾莫号音频总开关。启用舰桥音乐和界面反馈音，音量仍受游戏声音设置控制。\nUse Elmo music and bridge feedback. Volume stays under the game sound controls.");
+                HoverSoundEnabled=Config.Bind("Audio","HoverSoundEnabled",true,"悬停提示音。鼠标移到舰桥按钮上时播放提示音。\nPlay UI hover highlight cue (1020292) when moving the cursor over bridge controls.");
+                MusicLoudnessScale=Config.Bind("Audio","MusicLoudnessScale",4.5f,new ConfigDescription("艾莫号音乐音量。与游戏整体和音乐音量叠乘，立即生效。0 静音，1 原始音量，默认 4.5。\nElmo records on top of EFT Overall and Music. 0 = mute, 1 = original level, 4.5 = SPT 5.0 default. Applies immediately.",new AcceptableValueRange<float>(0f,6.0f)));
+                CabinAmbienceScale=Config.Bind("Audio","CabinAmbienceScale",2.0f,new ConfigDescription("舰桥舱内环境音量。与游戏整体和菜单环境音量叠乘。0 静音，1 原始音量，默认 2。\nBridge cabin ambience on top of EFT Overall and Menu Ambient. 0 = mute, 1 = original level, 2 = SPT 5.0 default.",new AcceptableValueRange<float>(0f,5.0f)));
+                home=Config.Bind("Records","Bridge",30027,"舰桥主菜单播放的曲目编号（AudioId）。\nMain menu record AudioId.");
+                room=Config.Bind("Records","Lounge",30155,"休息室曲目编号（AudioId），也用于街机选择界面。\nOne record for the entire Elmo lounge, including the arcade selector.");
+                homeMode=Config.Bind("Records","BridgePlayMode",ModeSingle,"舰桥播放模式。single 单曲，sequence 顺序播放，shuffle 随机播放。\nBridge jukebox playback mode: single, sequence, or shuffle.");
+                roomMode=Config.Bind("Records","LoungePlayMode",ModeSingle,"休息室播放模式。single 单曲，sequence 顺序播放，shuffle 随机播放。\nLounge jukebox playback mode: single, sequence, or shuffle.");
+                homePlaylist=Config.Bind("Records","BridgePlaylist","","舰桥播放列表。顺序或随机播放时用英文逗号分隔曲目编号，留空使用全部可用曲目。\nOptional comma-separated AudioIds for bridge sequential/shuffle playback. Empty = all available tracks.");
+                roomPlaylist=Config.Bind("Records","LoungePlaylist","","休息室播放列表。顺序或随机播放时用英文逗号分隔曲目编号，留空使用全部可用曲目。\nOptional comma-separated AudioIds for lounge sequential/shuffle playback. Empty = all available tracks.");
                 LoadQueueState(bridgeQueue,homePlaylist.Value);
                 LoadQueueState(loungeQueue,roomPlaylist.Value);
                 homeGood=Pick(Bridge);roomGood=Pick(Lounge);

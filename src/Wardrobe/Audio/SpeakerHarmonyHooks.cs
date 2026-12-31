@@ -78,6 +78,14 @@ namespace Gfl2.Destroyer
                         new BepInEx.Configuration.AcceptableValueRange<float>(0f, 1.5f)));
                 SetTeammateVoiceScale(teammateVoiceVolumeConfig.Value);
                 teammateVoiceVolumeConfig.SettingChanged += OnTeammateVoiceVolumeChanged;
+                selfStepVolume = owner.Config.BindLocalized("Audio", "SelfFootstepVolume", 1f,
+                    new BepInEx.Configuration.ConfigDescription(
+                        "自身脚步音量（下一步生效）\n仅调整战局中自己第一人称听到的脚步。0 静音，1 原始音量，1.5 放大。独立于聊天音量，不改变队友、敌方脚步或 AI 听觉。\nOwn first-person raid footsteps only. 0 = mute, 1 = original, 1.5 = boost.",
+                        new BepInEx.Configuration.AcceptableValueRange<float>(0f, 1.5f)));
+                teammateStepVolume = owner.Config.BindLocalized("Audio", "TeammateFootstepVolume", 1f,
+                    new BepInEx.Configuration.ConfigDescription(
+                        "队友脚步音量（下一步生效）\n仅调整自己听到的护航队友和同组联机玩家脚步。0 静音，1 原始音量，1.5 放大。独立于聊天音量，不改变自己、敌方脚步或 AI 听觉。\nEscort and co-op squad footsteps only. 0 = mute, 1 = original, 1.5 = boost.",
+                        new BepInEx.Configuration.AcceptableValueRange<float>(0f, 1.5f)));
             }
 
             active = this;
@@ -2346,7 +2354,7 @@ namespace Gfl2.Destroyer
                         Length = original.Length > 0.05f ? original.Length : hClip.length,
                         NetId = original.NetId,
                         Mask = original.Mask,
-                        Volume = hVol,
+                        Volume = isLocal ? hVol * self.eftChatVolumeScale : hVol,
                         Falloff = original.Falloff,
                         Exclude = original.Exclude
                     };
@@ -2397,7 +2405,7 @@ namespace Gfl2.Destroyer
                         Length = shiverLen,
                         NetId = template.NetId,
                         Mask = template.Mask,
-                        Volume = shiverVol,
+                        Volume = isLocal ? shiverVol * self.eftChatVolumeScale : shiverVol,
                         Falloff = shiverFalloff,
                         Exclude = template.Exclude
                     };
@@ -2522,7 +2530,7 @@ namespace Gfl2.Destroyer
                         Length = Mathf.Clamp(breathClip.length, 0.30f, maxBreathLen),
                         NetId = template.NetId,
                         Mask = template.Mask,
-                        Volume = outBreathVol,
+                        Volume = isLocal ? outBreathVol * self.eftChatVolumeScale : outBreathVol,
                         Falloff = outBreathFalloff,
                         Exclude = template.Exclude
                     };
@@ -2714,7 +2722,7 @@ namespace Gfl2.Destroyer
                     Length = scheduledLen,
                     NetId = template.NetId,
                     Mask = template.Mask,
-                    Volume = outVolume,
+                    Volume = isLocal ? outVolume * self.eftChatVolumeScale : outVolume,
                     Falloff = effFalloff,
                     Exclude = template.Exclude
                 };

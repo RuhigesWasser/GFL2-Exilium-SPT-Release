@@ -60,7 +60,7 @@ namespace Gfl2.Destroyer
                 {
                     Clip = replacement,
                     Length = Mathf.Clamp(replacement.length, 0.30f, 4.2f),
-                    Volume = Mathf.Min(__1.Volume, 0.54f),
+                    Volume = Mathf.Min(__1.Volume, 0.54f) * self.eftChatVolumeScale,
                     Falloff = LocalBreathFalloff(__1),
                     Mask = __1.Mask,
                     NetId = __1.NetId,
