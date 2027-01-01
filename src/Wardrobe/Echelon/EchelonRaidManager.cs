@@ -20,6 +20,7 @@ using EFT.Quests;
 using EFT.UI;
 using HarmonyLib;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using SPT.Common.Http;
 using UnityEngine;
 using UnityEngine.AI;
@@ -89,11 +90,21 @@ namespace Gfl2.Destroyer
         public string raidId;
         public string[] escortNames;
         public string itemsJson;
+        public bool englishMail;
     }
 
     internal sealed partial class EchelonRaidManager : IDisposable
     {
         private static EchelonRaidManager activeInstance;
+        internal static Player TransitCommander416()
+        {
+            var game = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
+            if (game == null || !ReferenceEquals(activeInstance?.currentWorld, game) ||
+                EchelonRuntime.LootSettledForCurrentRaid) return null;
+            var commander = game.MainPlayer;
+            return commander != null && commander.IsYourPlayer && commander.HealthController?.IsAlive == true
+                ? commander : null;
+        }
         private static FieldInfo SpawnerBotCreatorField => EftReflectionBindings.SpawnerBotCreatorField;
         private static FieldInfo SpawnerDeadBodiesField => EftReflectionBindings.SpawnerDeadBodiesField;
         private static FieldInfo SpawnerAllPlayersField => EftReflectionBindings.SpawnerAllPlayersField;
@@ -187,10 +198,10 @@ namespace Gfl2.Destroyer
         {
             owner = plugin;
             voiceAlertsEnemiesConfig = plugin.Config.Bind("Echelon", "TacticalVoiceAlertsEnemies", false,
-                "开启后，通过长按 Y 战术轮盘发出的有声指令会同步向附近敌方 AI 广播语音声源（停火静音手势不受影响）。");
+                "有声指令惊动敌人\n开启后，通过长按 Y 战术轮盘发出的有声指令会同步向附近敌方 AI 广播语音声源（停火静音手势不受影响）。");
             commandWheelHoldSecondsConfig = plugin.Config.Bind("Echelon", "CommandWheelHoldSeconds", 0.13f,
                 new ConfigDescription(
-                    "长按 Y 呼出战术指令轮盘所需的按住时长（秒，原版为 0.20s）。轻按 Y 仍正常触发原版快捷语音。",
+                    "指令轮盘长按时间\n长按 Y 呼出战术指令轮盘所需的按住时长（秒，原版为 0.20s）。轻按 Y 仍正常触发原版快捷语音。",
                     new AcceptableValueRange<float>(0.08f, 0.35f)));
             activeInstance = this;
             mainThreadId = Thread.CurrentThread.ManagedThreadId;
@@ -210,6 +221,13 @@ namespace Gfl2.Destroyer
             {
                 harmony.Patch(AccessTools.PropertySetter(typeof(BotMemory), nameof(BotMemory.GoalEnemy)),
                     prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(PreferDefenderPrefix)));
+                var loseTarget = AccessTools.DeclaredMethod(typeof(BotAimingData), nameof(BotAimingData.LoseTarget), Type.EmptyTypes);
+                if (loseTarget != null)
+                {
+                    harmony.Patch(
+                        loseTarget,
+                        prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(KeepCombatAimPrefix416)));
+                }
                 var addEnemy = AccessTools.Method(typeof(BotsGroup), nameof(BotsGroup.AddEnemy), new[] { typeof(IPlayer), typeof(EBotEnemyCause) });
                 if (addEnemy != null)
                 {
@@ -362,9 +380,18 @@ namespace Gfl2.Destroyer
                     {
                         harmony.Patch(
                             shootMethod,
-                            prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnShootDataShootPrefix)));
+                            prefix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(OnShootDataShootPrefix)),
+                            postfix: new HarmonyMethod(typeof(EchelonRaidManager), nameof(ConfirmTrigger416)));
                     }
                 }
+
+                // HarmonyX can run SAIN's ShootData prefix even when ours returns false.
+                // That prefix presses the firearm directly. Gate the actual press too.
+                var triggerMethod = AccessTools.DeclaredMethod(typeof(Player.FirearmController),
+                    nameof(Player.FirearmController.SetTriggerPressed), new[] { typeof(bool) });
+                if (triggerMethod != null)
+                    harmony.Patch(triggerMethod, prefix: new HarmonyMethod(typeof(EchelonRaidManager),
+                        nameof(GuardEscortTrigger416)) { priority = HarmonyLib.Priority.Last });
 
                 var grenadeCtrlType = AccessTools.TypeByName("BotGrenadeController");
                 if (grenadeCtrlType != null && !grenadeCtrlType.IsGenericType)
@@ -425,6 +452,7 @@ namespace Gfl2.Destroyer
                 }
 
                 LobbyBridge?.InstallPatches(harmony);
+                EchelonRuntime.InstallObservers416(harmony);
                 Rescue?.InstallPatches(harmony);
             }
             catch (Exception e)
@@ -449,6 +477,7 @@ namespace Gfl2.Destroyer
             EchelonRuntime.OnMedicRemoteStim -= HandleMedicRemoteStimVoice;
             CancelRaidTasks();
             EchelonRuntime.ClearRaidState();
+            EchelonRuntime.ResetObservers416();
             Rescue?.Dispose();
             LobbyBridge?.Dispose();
             Banter?.Dispose();
@@ -540,6 +569,7 @@ namespace Gfl2.Destroyer
             var mainPlayer = gw.MainPlayer;
             if (mainPlayer == null || mainPlayer.HealthController == null || !mainPlayer.HealthController.IsAlive)
             {
+                DemoRoleSkills.Tick(null);
                 CloseCommandWheel();
                 ClearCustomInteractionMenu();
                 return;
@@ -585,15 +615,17 @@ namespace Gfl2.Destroyer
 
             if (EchelonRuntime.ActiveMembers.Count == 0)
             {
+                DemoRoleSkills.Tick(null);
                 CloseCommandWheel();
                 return;
             }
 
+            EchelonRuntime.EnsureSainReads416();
             TickPostActivationBindings(mainPlayer);
             Gfl2.ExiliumProgression.Client.DemoFrameArmor.Tick();
             SyncDynamicFriendlyAlliesPeriodic(gw, mainPlayer);
             Rescue?.Tick(mainPlayer);
-            DemoFieldCare.Tick(mainPlayer);
+            DemoRoleSkills.Tick(mainPlayer);
             TickSweepClearAutoReturn(gw, mainPlayer);
 
             // Per-Doll heartbeat fallback: drives any Doll whose BigBrain custom layer hasn't polled within 1.25s
@@ -860,6 +892,11 @@ namespace Gfl2.Destroyer
                     }
 
                     CustomizationFallback.SanitizeProfile(profile);
+
+                    if (EchelonRuntime.EscortFixActive416)
+                    {
+                        EchelonRuntime.NotePreparedEscortSeat416(profile.Id, dto.seat);
+                    }
 
                     ICollection<ResourceKey> keys = profile.GetAllPrefabPaths(false)?.ToList();
                     if (keys != null && keys.Count > 0)
@@ -1255,7 +1292,7 @@ namespace Gfl2.Destroyer
                 Banter.NotifyDollDeployed(memberState);
                 Rendering.Plugin.Log?.LogInfo($"[Echelon/Reserve] seat={memberState.Seat} secure={EchelonRuntime.SecureAmmoCount(botPlayer)}");
 
-                NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(memberState.Nickname)} deployed. Hold Y for orders · F nearby for pack or revive." : $"【艾莫号通讯】{memberState.Nickname} 已部署（长按 Y 呼出战术轮盘 · 近身 F 调取携行包/紧急施救）"));
+                NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{EchelonWheelText.Member(memberState)} deployed. Hold Y for orders · F nearby for pack or revive." : $"【艾莫号通讯】{memberState.Nickname} 已部署（长按 Y 呼出战术轮盘 · 近身 F 调取携行包/紧急施救）"));
             }
             catch (Exception e)
             {
@@ -1643,7 +1680,7 @@ namespace Gfl2.Destroyer
             return bone.position.sqrMagnitude < float.PositiveInfinity;
         }
 
-        private static bool HasBladeOnlyLoadout(Player player, IKnifeController knife)
+        internal static bool HasBladeOnlyLoadout(Player player, IKnifeController knife)
         {
             var eq = player.Equipment;
             return eq != null && knife.Item != null &&
@@ -1679,6 +1716,11 @@ namespace Gfl2.Destroyer
             // Wait until BotOwner.PreActivate has attached BotsGroup, PatrollingData, Tactic, and Settings
             if (botOwner.BotsGroup?.BotZone == null || botOwner.PatrollingData == null || botOwner.Tactic == null)
                 return;
+            if (botOwner.Settings?.FileSettings == null)
+                return;
+            var privateSettings = EchelonRuntime.EnsurePrivateBotFileSettings(botOwner);
+            if (privateSettings == null)
+                return;
 
             m.PostActivationBound = true;
             try
@@ -1696,14 +1738,21 @@ namespace Gfl2.Destroyer
                     botOwner.StandBy.CanDoStandBy = false;
                     botOwner.StandBy.Activate();
                 }
-                var privateSettings = EchelonRuntime.EnsurePrivateBotFileSettings(botOwner);
-                if (privateSettings?.Mind != null)
+                if (privateSettings.Mind != null)
                 {
                     privateSettings.Mind.CAN_STAND_BY = false;
                     botOwner.Settings.GetAlwaysFriendlyBotTypes()?.Clear();
                     botOwner.Settings.GetFriendlyBotTypes()?.Clear();
                     botOwner.Settings.GetFriendNoWarnBotTypes()?.Clear();
                     botOwner.Settings.GetWarnBotTypes()?.Clear();
+                }
+                if (privateSettings.Shoot != null)
+                {
+                    privateSettings.Shoot.VALIDATE_MALFUNCTION_CHANCE = 0;
+                }
+                if (botOwner.WeaponManager?.Malfunctions != null)
+                {
+                    botOwner.WeaponManager.Malfunctions._ignoreMalfunction = true;
                 }
             }
             catch { }
@@ -1883,7 +1932,7 @@ namespace Gfl2.Destroyer
             }
         }
 
-        private static bool IsWildHostileToCommander(Player p, BotsGroup enemyGroup, Player mainPlayer)
+        internal static bool IsWildHostileToCommander(Player p, BotsGroup enemyGroup, Player mainPlayer)
         {
             if (p == null || enemyGroup == null || mainPlayer == null) return false;
             if (!p.IsAI || ReferenceEquals(p, mainPlayer) || EchelonRuntime.IsProtectedFriendly(p) || EchelonRuntime.IsForbiddenNeutralTarget(p))
@@ -2393,24 +2442,41 @@ namespace Gfl2.Destroyer
                     }
                 }
             }
-            bool anySweeping = false;
-            bool anyReached = false;
-            bool anyExpired = false;
-            Vector3 sweepCenter = Vector3.zero;
-            EchelonMemberState leader = null;
-
-            for (int i = 0; i < members.Count; i++)
+            // One dispatch gives its seats the same point and deadline. A later
+            // solo assault must not inherit an earlier group's clear or timeout.
+            int pending = 0;
+            for (int i = 0; i < members.Count; ++i)
             {
                 var m = members[i];
                 if (m == null || !m.IsAlive || m.IsDowned || m.Order != EchelonOrder.PushAssault) continue;
-                anySweeping = true;
-                if (leader == null) leader = m;
-                if (m.AssaultObjectivePoint.sqrMagnitude > 0.01f) sweepCenter = m.AssaultObjectivePoint;
-                if (m.AssaultPointReached) anyReached = true;
-                if (m.AssaultObjectiveUntil > 0f && now >= m.AssaultObjectiveUntil) anyExpired = true;
+                if (EchelonRuntime.DeferAutoRegroup416(m, now)) m.AssaultClearSince = -1f;
+                else pending |= 1 << i;
             }
-            if (!anySweeping) return;
+            for (int i = 0; pending != 0 && i < members.Count; ++i)
+            {
+                if ((pending & (1 << i)) == 0) continue;
+                var leader = members[i];
+                int group = 0;
+                bool reached = false;
+                for (int j = i; j < members.Count; ++j)
+                {
+                    if ((pending & (1 << j)) == 0) continue;
+                    var peer = members[j];
+                    if (j != i && (peer.AssaultObjectiveUntil != leader.AssaultObjectiveUntil ||
+                        peer.AssaultObjectivePoint != leader.AssaultObjectivePoint)) continue;
+                    group |= 1 << j;
+                    reached |= peer.AssaultPointReached;
+                }
+                pending &= ~group;
+                TickAssaultAutoReturn416(gw, now, leader, group, reached);
+            }
+        }
 
+        private void TickAssaultAutoReturn416(GameWorld gw, float now, EchelonMemberState leader, int group, bool anyReached)
+        {
+            var members = EchelonRuntime.ActiveMembers;
+            var sweepCenter = leader.AssaultObjectivePoint;
+            bool expired = leader.AssaultObjectiveUntil > 0f && now >= leader.AssaultObjectiveUntil;
             bool areaClear = false;
             if (anyReached && sweepCenter.sqrMagnitude > 0.01f)
             {
@@ -2458,10 +2524,13 @@ namespace Gfl2.Destroyer
                 }
             }
 
-            if (areaClear || anyExpired)
+            else leader.AssaultClearSince = -1f;
+
+            if (areaClear || expired)
             {
                 for (int i = 0; i < members.Count; i++)
                 {
+                    if ((group & (1 << i)) == 0) continue;
                     var m = members[i];
                     if (m == null || !m.IsAlive || m.IsDowned || m.Order != EchelonOrder.PushAssault) continue;
                     m.Order = EchelonOrder.Follow;
@@ -2474,19 +2543,36 @@ namespace Gfl2.Destroyer
                 }
                 if (areaClear)
                 {
-                    NotificationManagerClass_Notify("【艾莫号通讯】目标区域已肃清，全小队归建随行！");
-                    if (leader != null)
+                    NotificationManagerClass_Notify(ExiliumLanguage.Choice("【艾莫号通讯】目标区域已肃清，突击队员归队！", "[Elmo] Area clear. Assault team regrouping."));
+                    if (!leader.HoldFire)
                         Banter.PlayDollAcknowledge(leader, EPhraseTrigger.Clear);
                 }
             }
         }
 
+        internal static int SpokenReplyMask416(Player mainPlayer, int? assigned)
+        {
+            int responders = 0;
+            foreach (var member in EchelonRuntime.ActiveMembers)
+            {
+                if (member == null || !member.IsAlive || member.IsDowned || member.HoldFire ||
+                    member.Seat < 1 || member.Seat > 4 || !ReferenceEquals(member.Commander, mainPlayer)) continue;
+                int bit = 1 << (member.Seat - 1);
+                if (!assigned.HasValue || (assigned.Value & bit) != 0) responders |= bit;
+            }
+            return responders;
+        }
+
+        // Only seats which actually accepted a spoken order may answer it. A zero
+        // mask means dispatch failed. Non-order chatter leaves this unset.
+        private int? spokenOrderSeats;
         internal static void NotifyCommanderTacticalPhrase(Player mainPlayer, EPhraseTrigger phrase)
         {
             var inst = activeInstance;
             if (inst == null || mainPlayer == null || EchelonRuntime.ActiveMembers.Count == 0 || EchelonRuntime.IsCommanderDowned)
                 return;
 
+            inst.spokenOrderSeats = 0;
             switch (phrase)
             {
                 case EPhraseTrigger.NeedMedkit:
@@ -2505,6 +2591,8 @@ namespace Gfl2.Destroyer
                 case EPhraseTrigger.Silence:
                 case EPhraseTrigger.HoldFire:
                     inst.DispatchWheelAction(mainPlayer, EchelonTarget.Squad, EchelonWheelActionKind.HoldFire, fromVoicePhrase: true);
+                    inst.spokenOrderSeats = null;
+                    SquadInteractiveDirector.Instance?.CancelSpokenReplies();
                     return;
                 case EPhraseTrigger.Fire:
                     inst.DispatchWheelAction(mainPlayer, EchelonTarget.Squad, EchelonWheelActionKind.WeaponsFree, fromVoicePhrase: true);
@@ -2512,7 +2600,7 @@ namespace Gfl2.Destroyer
                 case EPhraseTrigger.FollowMe:
                 case EPhraseTrigger.Regroup:
                 case EPhraseTrigger.GetBack:
-                    inst.IssueSquadOrder(mainPlayer, EchelonOrder.RegroupUrgent, "【艾莫号通讯】全小队收拢随行！", fromVoicePhrase: true);
+                    inst.IssueSquadOrder(mainPlayer, EchelonOrder.RegroupUrgent, (ExiliumLanguage.Active ? "[Elmo] Squad regrouping." : "【艾莫号通讯】全小队收拢随行！"), fromVoicePhrase: true);
                     break;
                 case EPhraseTrigger.GoForward:
                 case EPhraseTrigger.Look:
@@ -2545,28 +2633,20 @@ namespace Gfl2.Destroyer
                 case EPhraseTrigger.RightFlank:
                     inst.IssueFlankOrder(mainPlayer, left: phrase == EPhraseTrigger.LeftFlank, fromVoicePhrase: true);
                     break;
+                default:
+                    inst.spokenOrderSeats = null;
+                    break;
             }
 
-            // Respect HoldFire stealth silence: skip loud Doll spoken replies when all alive escort members are in HoldFire
-            var liveMembers = EchelonRuntime.ActiveMembers;
-            bool squadSilentHoldFire = false;
-            if (liveMembers.Count > 0)
+            int? assigned = inst.spokenOrderSeats;
+            inst.spokenOrderSeats = null;
+            int responders = SpokenReplyMask416(mainPlayer, assigned);
+            if (responders == 0)
             {
-                bool hasLive = false;
-                bool allSilent = true;
-                for (int i = 0; i < liveMembers.Count; i++)
-                {
-                    var m = liveMembers[i];
-                    if (m == null || !m.IsAlive || m.IsDowned) continue;
-                    hasLive = true;
-                    if (!m.HoldFire) { allSilent = false; break; }
-                }
-                squadSilentHoldFire = hasLive && allSilent;
+                SquadInteractiveDirector.Instance?.CancelSpokenReplies();
+                return;
             }
-            if (squadSilentHoldFire) return;
-
-            // Route ALL 30+ EFT Y-menu / F1 Commander tactical phrases to serialized zero-overlap Doll Primary (+ optional Wingman) replies!
-            SquadInteractiveDirector.Instance?.HandleCommanderSpokenPhrase(mainPlayer, phrase);
+            SquadInteractiveDirector.Instance?.HandleCommanderSpokenPhrase(mainPlayer, phrase, responders);
         }
 
         internal static void AcknowledgeClassSkill(EchelonMemberState member, EchelonRole role)
@@ -2773,32 +2853,35 @@ namespace Gfl2.Destroyer
             if (order == EchelonOrder.MoveToPoint)
             {
                 EchelonRuntime.SetOrderBeacon(appliedMask, "Move", targetPoint, (ExiliumLanguage.Active ? "Move to Point" : "前进落位") + roeTag, new Color(0.35f, 0.88f, 1.0f, 0.95f), 5.5f);
-                toast = toast ?? $"【艾莫号通讯】全小队向准星点前进落位（{aimDist:F0}m{roeTag}）！";
+                toast ??= ExiliumLanguage.Active ? $"[Elmo] Squad moving to the marked point ({aimDist:F0} m{roeTag})." : $"【艾莫号通讯】全小队向准星点前进落位（{aimDist:F0}m{roeTag}）！";
             }
             else if (order == EchelonOrder.PushAssault)
             {
                 EchelonRuntime.SetOrderBeacon(appliedMask, "Assault", targetPoint, (ExiliumLanguage.Active ? "Assault" : "突击清扫"), new Color(1.0f, 0.45f, 0.22f, 0.96f), 6.0f);
-                toast = toast ?? $"【艾莫号通讯】全小队解除禁射，突入准星区域清扫（{aimDist:F0}m，肃清后自动归队）！";
+                toast ??= ExiliumLanguage.Active ? $"[Elmo] Weapons free. Assaulting the marked area ({aimDist:F0} m). Regroup when clear." : $"【艾莫号通讯】全小队解除禁射，突入准星区域清扫（{aimDist:F0}m，肃清后自动归队）！";
             }
             else if (order == EchelonOrder.HoldPosition)
             {
                 if (!aimNearSelf)
                 {
                     EchelonRuntime.SetOrderBeacon(appliedMask, "Hold", targetPoint, EchelonWheelText.Label("定点驻守") + roeTag, new Color(1.0f, 0.82f, 0.28f, 0.95f), 5.5f);
-                    toast = toast ?? $"【艾莫号通讯】全小队推进至准星点架枪死守（{aimDist:F0}m{roeTag}）！";
+                    toast ??= ExiliumLanguage.Active ? $"[Elmo] Squad holding the marked point ({aimDist:F0} m{roeTag})." : $"【艾莫号通讯】全小队推进至准星点架枪死守（{aimDist:F0}m{roeTag}）！";
                 }
                 else
                 {
-                    toast = toast ?? $"【艾莫号通讯】全小队就地架枪驻守{roeTag}！";
+                    toast ??= ExiliumLanguage.Active ? $"[Elmo] Squad holding here{roeTag}." : $"【艾莫号通讯】全小队就地架枪驻守{roeTag}！";
                 }
             }
             else
             {
-                toast = toast ?? $"【艾莫号通讯】全小队收拢随行{roeTag}！";
+                toast ??= ExiliumLanguage.Active ? $"[Elmo] Squad regrouping{roeTag}." : $"【艾莫号通讯】全小队收拢随行{roeTag}！";
             }
 
-            if (noAssaultRoute > 0) toast += $"（{noAssaultRoute} 人无可达空位，维持原命令）";
+            if (noAssaultRoute > 0) toast += ExiliumLanguage.Active
+                ? $" (No route for {noAssaultRoute}. Previous orders retained.)"
+                : $"（{noAssaultRoute} 人无可达空位，维持原命令）";
             NotificationManagerClass_Notify(toast);
+            if (fromVoicePhrase) spokenOrderSeats = appliedMask;
             if (!fromVoicePhrase)
             {
                 EInteraction gesture = order == EchelonOrder.HoldPosition
@@ -2928,7 +3011,7 @@ namespace Gfl2.Destroyer
             {
                 menu.Actions.Add(new InteractionAction
                 {
-                    Name = (ExiliumLanguage.Active ? $"Revive · {ExiliumLanguage.Display(doll.Nickname)} ({Mathf.Max(1, remainSec)}s)" : $"紧急施救 · {doll.Nickname}（剩余 {Mathf.Max(1, remainSec)}s）"),
+                    Name = (ExiliumLanguage.Active ? $"Revive · {EchelonWheelText.Member(doll)} ({Mathf.Max(1, remainSec)}s)" : $"紧急施救 · {doll.Nickname}（剩余 {Mathf.Max(1, remainSec)}s）"),
                     TargetName = doll.Nickname,
                     Disabled = false,
                     Action = () =>
@@ -2943,7 +3026,7 @@ namespace Gfl2.Destroyer
 
             menu.Actions.Add(new InteractionAction
             {
-                Name = (ExiliumLanguage.Active ? $"Open pack · {ExiliumLanguage.Display(doll.Nickname)}" : $"调取携行包 · {doll.Nickname}"),
+                Name = (ExiliumLanguage.Active ? $"Open pack · {EchelonWheelText.Member(doll)}" : $"调取携行包 · {doll.Nickname}"),
                 TargetName = doll.Nickname,
                 Disabled = false,
                 Action = () => OpenDollBackpackSafe(mainPlayer, gpo, doll)
@@ -2981,13 +3064,13 @@ namespace Gfl2.Destroyer
                 var backpack = bpSlot?.ContainedItem as CompoundItem;
                 if (backpack == null)
                 {
-                    NotificationManagerClass_Notify($"{doll.Nickname} 当前未配发战术携行包");
+                    NotificationManagerClass_Notify(EchelonWheelText.Member(doll) + ExiliumLanguage.Choice(" 当前未配发战术携行包", " has no tactical pack."));
                     return;
                 }
 
                 if (doll.Player.InventoryController == null || doll.Player.InventoryController.Locked)
                 {
-                    NotificationManagerClass_Notify($"{doll.Nickname} 正在执行换弹或使用道具，请稍后再打开携行包");
+                    NotificationManagerClass_Notify(EchelonWheelText.Member(doll) + ExiliumLanguage.Choice(" 正在执行换弹或使用道具，请稍后再打开携行包", " is reloading or using an item. Try again shortly."));
                     return;
                 }
 
@@ -3174,14 +3257,45 @@ namespace Gfl2.Destroyer
             [ThreadStatic] internal static bool Forwarding;
         }
 
-        private static void PreferDefenderPrefix(ref EnemyInfo __0)
+        private static bool KeepCombatAimPrefix416(BotAimingData __instance)
         {
+            if (EchelonRuntime.ActiveMembers.Count == 0 || __instance == null) return true;
+            try
+            {
+                var owner = __instance._owner;
+                if (owner != null && EchelonRuntime.TryGetMemberByBot(owner, out var member) &&
+                    EchelonRuntime.KeepCombatAim416(member, __instance))
+                {
+                    return false;
+                }
+            }
+            catch { }
+            return true;
+        }
+
+        private static bool PreferDefenderPrefix(BotMemory __instance, ref EnemyInfo __0)
+        {
+            if (__instance != null && !EchelonRuntime.InternalGoalWrite416 &&
+                EchelonRuntime.ActiveMembers.Count > 0)
+            {
+                try
+                {
+                    var owner = __instance._owner;
+                    if (owner != null && EchelonRuntime.TryGetMemberByBot(owner, out var member) &&
+                        EchelonRuntime.ShouldProtectGoalEnemy416(member, __instance._goalEnemy, __0))
+                    {
+                        return false;
+                    }
+                }
+                catch { }
+            }
             if (__0 != null && EchelonRuntime.IsBtrBot(__0.Owner) && EchelonRuntime.IsProtectedFriendly(__0.Person))
             {
                 __0 = null;
-                return;
+                return true;
             }
             __0 = EchelonRuntime.PreferVisibleDefender(__0);
+            return true;
         }
 
         private void InstallBtrFriendlyProtectionPatches()
@@ -3270,43 +3384,8 @@ namespace Gfl2.Destroyer
 
         private static void OnPlayerManageAggressorPostfix(Player __instance, DamageInfo damageInfo)
         {
-            try
-            {
-                if (__instance == null || EchelonRuntime.AlliedBotsGroup == null) return;
-                var gw = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
-                var main = gw?.MainPlayer;
-                if (main == null) return;
-
-                bool hitProtected = ReferenceEquals(__instance, main) || !__instance.IsAI || EchelonRuntime.IsEchelonProfile(__instance.ProfileId);
-                if (!hitProtected) return;
-
-                IPlayer attacker = damageInfo.Player?.iPlayer;
-                if (attacker == null || EchelonRuntime.IsForbiddenNeutralTarget(attacker))
-                    return;
-
-                EchelonRuntime.LastSquadHitTime = Time.time;
-                if (EchelonRuntime.TryGetMember(__instance.ProfileId, out var hitMember))
-                    hitMember.LastHostileHitAt = Time.time;
-                EchelonRescueSystem.NoteIncomingFire(attacker);
-                if (ReferenceEquals(__instance, main)) EchelonRuntime.CommanderLastHitTime = Time.time;
-                EchelonRuntime.AlliedBotsGroup.AddEnemy(attacker, EBotEnemyCause.addCauseGroup);
-                var members = EchelonRuntime.ActiveMembers;
-                for (int i = 0; i < members.Count; i++)
-                {
-                    var m = members[i];
-                    if (m?.BotOwner != null && m.IsAlive && !m.IsDowned)
-                    {
-                        try
-                        {
-                            EchelonRuntime.AlliedBotsGroup.ReportAboutEnemy(attacker, EEnemyPartVisibleType.Visible, m.BotOwner);
-                            EchelonRuntime.AlliedBotsGroup.SetEnemyPos(attacker, attacker.Position, attacker.Position + Vector3.up * 1.3f, EEnemyPartVisibleType.Visible);
-                        }
-                        catch { }
-                        break;
-                    }
-                }
-            }
-            catch { }
+            try { EchelonRuntime.NoteSquadHit416(__instance, damageInfo); }
+            catch (Exception ex) { Rendering.Plugin.Log?.LogDebug("[Escort] Hit observer: " + ex.Message); }
         }
 
         // ===================== ESCORT KILL QUEST CREDIT + NON-BOSS FAIL SHIELD =====================
@@ -3544,85 +3623,95 @@ namespace Gfl2.Destroyer
                 var commanderItemIds = new HashSet<string>(StringComparer.Ordinal);
                 try
                 {
-                    if (main?.Inventory?.Equipment != null)
+                    var equipment = main?.Inventory?.Equipment;
+                    // Do not settle against an incomplete player inventory. Leave
+                    // the other shutdown hook free to retry the same raid.
+                    if (extracted && (equipment == null || itemFactory == null))
                     {
-                        foreach (var ci in main.Inventory.Equipment.GetAllItems())
+                        WarnLootOnce(ref lastInventoryWarning, "Deferring loot settlement, player inventory or item factory unavailable.");
+                        return;
+                    }
+                    if (equipment != null)
+                    {
+                        foreach (var ci in equipment.GetAllItems())
                         {
                             if (ci != null && !string.IsNullOrEmpty(ci.Id))
                                 commanderItemIds.Add(ci.Id);
+                            else if (extracted)
+                            {
+                                WarnLootOnce(ref lastInventoryWarning, "Deferring loot settlement, incomplete player item IDs.");
+                                return;
+                            }
                         }
                     }
                 }
-                catch { }
+                catch (Exception error)
+                {
+                    if (extracted)
+                    {
+                        WarnLootOnce(ref lastInventoryWarning, "Deferring loot settlement, player inventory unavailable: " + error.Message);
+                        return;
+                    }
+                }
 
                 bool allowDowned = EchelonSettings.Current.RecoverLootFromDownedDolls;
-                var rootCarriedItems = new List<Item>();
+                var members = EchelonRuntime.ActiveMembers;
+                // A loadout item can move to another seat. Include even downed
+                // members and unavailable bags before considering the first drop.
+                var excluded = new HashSet<string>(commanderItemIds, StringComparer.Ordinal);
+                foreach (var member in members)
+                {
+                    if (member == null) continue;
+                    excluded.UnionWith(member.InitialItemIds);
+                }
+                var carriedItems = new List<JsonType.FlatItem>();
+                void AddLoot(Item item) => AppendCarriedTree(itemFactory, item, excluded, carriedItems);
                 var carrierNames = new List<string>();
 
-                var members = EchelonRuntime.ActiveMembers;
+                void CollectCarriedItems(EchelonMemberState member)
+                {
+                    if (!extracted || member.Player == null || ((!member.IsAlive || member.IsDowned) && !allowDowned)) return;
+                    var gear = member.Player.Equipment ?? throw new InvalidOperationException("No escort equipment");
+                    foreach (var slot in new[] { EquipmentSlot.Backpack, EquipmentSlot.TacticalVest, EquipmentSlot.Pockets })
+                    {
+                        bool quick = slot != EquipmentSlot.Backpack;
+                        if (quick && member.PromotedFromBackpackItemIds.Count == 0) continue;
+                        if (!(gear.GetSlot(slot)?.ContainedItem is CompoundItem bag) || bag.Grids == null) continue;
+                        foreach (var grid in bag.Grids)
+                        {
+                            if (grid?.Items == null) continue;
+                            foreach (var item in grid.Items)
+                                if (item != null && (!quick || member.PromotedFromBackpackItemIds.Contains(item.Id))) AddLoot(item);
+                        }
+                    }
+                }
                 for (int i = 0; i < members.Count; i++)
                 {
-                    var m = members[i];
-                    if (m == null) continue;
-
-                    if (m.Player != null && (m.IsAlive || allowDowned))
+                    var member = members[i];
+                    if (member == null) continue;
+                    int before = carriedItems.Count;
+                    // One immediate reread for a transient slot or enumeration error.
+                    // The raid-wide ID set already owns any earlier successful items.
+                    for (int attempt = 0; attempt < 2; attempt++)
                     {
-                        int lootCountForThisDoll = 0;
-                        var seenIds = new HashSet<string>(StringComparer.Ordinal);
-                        var bp = m.Player.Equipment?.GetSlot(EquipmentSlot.Backpack)?.ContainedItem as CompoundItem;
-                        if (bp?.Grids != null)
+                        try
                         {
-                            foreach (var grid in bp.Grids)
-                            {
-                                if (grid?.Items == null) continue;
-                                foreach (var topItem in grid.Items)
-                                {
-                                    if (topItem == null || commanderItemIds.Contains(topItem.Id) || !seenIds.Add(topItem.Id))
-                                        continue;
-                                    if (extracted && !m.InitialItemIds.Contains(topItem.Id))
-                                    {
-                                        rootCarriedItems.Add(topItem);
-                                        lootCountForThisDoll++;
-                                    }
-                                }
-                            }
+                            CollectCarriedItems(member);
+                            break;
                         }
-
-                        // Recover surviving persistent-pack or backpack-promoted meds from TacticalVest / Pockets
-                        // so PromoteBackpackMedsToQuickSlots never causes permanent item loss on extraction.
-                        if (m.PersistentPackItemIds.Count > 0 || m.PromotedFromBackpackItemIds.Count > 0)
+                        catch (Exception error)
                         {
-                            var quickSlots = new[] { EquipmentSlot.TacticalVest, EquipmentSlot.Pockets };
-                            for (int sIdx = 0; sIdx < quickSlots.Length; sIdx++)
-                            {
-                                var container = m.Player.Equipment?.GetSlot(quickSlots[sIdx])?.ContainedItem as CompoundItem;
-                                if (container?.Grids == null) continue;
-                                foreach (var grid in container.Grids)
-                                {
-                                    if (grid?.Items == null) continue;
-                                    foreach (var topItem in grid.Items)
-                                    {
-                                        if (topItem == null || commanderItemIds.Contains(topItem.Id) || !seenIds.Add(topItem.Id))
-                                            continue;
-                                        if (extracted && m.PromotedFromBackpackItemIds.Contains(topItem.Id) && !m.InitialItemIds.Contains(topItem.Id))
-                                        {
-                                            rootCarriedItems.Add(topItem);
-                                            lootCountForThisDoll++;
-                                        }
-                                    }
-                                }
-                            }
+                            if (attempt == 1)
+                                Rendering.Plugin.Log?.LogWarning($"[GFL2-Echelon] Seat {member.Seat} loot scan interrupted: {error.Message}");
                         }
-
-                        if (lootCountForThisDoll > 0)
-                            carrierNames.Add(m.Nickname);
                     }
-
+                    if (carriedItems.Count > before) carrierNames.Add(member.Nickname);
                 }
 
-                if (extracted && itemFactory != null && rootCarriedItems.Count > 0)
+
+                if (extracted && itemFactory != null && carriedItems.Count > 0)
                 {
-                    var flatItems = itemFactory.TreeToFlatItems(rootCarriedItems);
+                    var flatItems = carriedItems.ToArray();
                     if (flatItems != null && flatItems.Length > 0)
                     {
                         carriedItemsJson = SPT.Common.Utils.Json.Serialize(flatItems);
@@ -3631,26 +3720,9 @@ namespace Gfl2.Destroyer
                 }
             }
 
-            // If ExiliumProgression unified AAR handler is present, hand off carried loot for single-mail consolidation
-            var unifiedHandler = EchelonRuntime.UnifiedAfterActionHandler;
-            if (unifiedHandler != null)
-            {
-                EchelonRuntime.LootSettledForCurrentRaid = true;
-                try
-                {
-                    if (unifiedHandler(stoppingProfileId, status, carriedItemsJson, carrierNamesArr))
-                        return;
-                }
-                catch (Exception ex)
-                {
-                    Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] UnifiedAfterActionHandler error, falling back to legacy settle-loot: " + ex.Message);
-                }
-            }
-
-            if (!extracted || EchelonRuntime.ActiveMembers.Count == 0 || string.IsNullOrEmpty(carriedItemsJson))
-                return;
-
+            if (!extracted || EchelonRuntime.ActiveMembers.Count == 0 || string.IsNullOrEmpty(carriedItemsJson)) return;
             EchelonRuntime.LootSettledForCurrentRaid = true;
+            DemoRoleSkills.Tick(null);
             var settleReq = new EchelonSettlePayload
             {
                 protocol = 1,
@@ -3658,16 +3730,232 @@ namespace Gfl2.Destroyer
                 escortNames = carrierNamesArr,
                 itemsJson = carriedItemsJson
             };
+            if (ExiliumLanguage.Active)
+            {
+                settleReq.englishMail = true;
+                settleReq.escortNames = carrierNamesArr.Select(ExiliumLanguage.Display).ToArray();
+            }
 
-            // Synchronous post during game-stop ensures mail reaches SPT Server BEFORE MainMenu loads!
-            RequestHandler.PostJson("/character-appearance/v1/echelon/settle-loot", JsonConvert.SerializeObject(settleReq));
+            // Submit before teardown. The SPT client already retries transport failures.
+            string response;
+            try
+            {
+                response = RequestHandler.PostJson("/character-appearance/v1/echelon/settle-loot", JsonConvert.SerializeObject(settleReq));
+            }
+            catch (Exception)
+            {
+                // Neither the exception nor an error body is safe to log verbatim.
+                Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] settle-loot request failed. Delivery unconfirmed.");
+                return;
+            }
+            string issue = LootSettlementIssue416(response);
+            if (issue != null)
+                Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] settle-loot " + issue + ". Delivery unconfirmed.");
         }
+
+        private static string LootSettlementIssue416(string response)
+        {
+            if (string.IsNullOrWhiteSpace(response)) return "empty response";
+            JObject receipt;
+            try { receipt = JObject.Parse(response); }
+            catch (Newtonsoft.Json.JsonException) { return "invalid JSON"; }
+
+            var error = receipt["error"];
+            if (error != null && error.Type != JTokenType.Null && !string.IsNullOrWhiteSpace(error.ToString()))
+                return "server error";
+            // Earlier servers reserve a raid ID before sending mail. A duplicate
+            // alone therefore cannot prove delivery or justify a fresh submission.
+            var duplicate = receipt["duplicate"];
+            if (duplicate?.Type == JTokenType.Boolean && (bool)duplicate) return "duplicate request";
+            var protocol = receipt["protocol"];
+            var count = receipt["count"];
+            if ((duplicate != null && duplicate.Type != JTokenType.Boolean) ||
+                protocol?.Type != JTokenType.Integer || protocol.ToString() != "1" ||
+                count?.Type != JTokenType.Integer || !int.TryParse(count.ToString(), out int delivered) || delivered < 0)
+                return "unexpected response";
+            return delivered == 0 ? "zero items" : null;
+        }
+
+        private string lastInventoryWarning, lastAssemblyWarning;
+
+        private static void WarnLootOnce(ref string lastRaid, string message)
+        {
+            string raid = EchelonRuntime.CurrentRaidId ?? "";
+            if (lastRaid == raid) return;
+            lastRaid = raid;
+            Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] " + message);
+        }
+
+        // An item in a bag grid is independent. A magazine, cartridge or weapon
+        // mod in a slot is not. Consult the actual grids only for contested trees.
+        private static HashSet<(string Parent, string Child)> CarriedGridEdges(Item root,
+            Dictionary<string, (JsonType.FlatItem Node, string Parent)> tree)
+        {
+            var entries = new HashSet<(string Parent, string Child)>();
+            var pending = new Stack<Item>();
+            pending.Push(root);
+            while (pending.Count != 0)
+            {
+                var container = pending.Pop();
+                var grids = (container as CompoundItem)?.Grids;
+                if (grids == null) continue;
+                string parentId = container.Id;
+                foreach (var grid in grids)
+                {
+                    var items = grid?.Items;
+                    if (items == null) continue;
+                    foreach (var child in items)
+                    {
+                        string id = child?.Id;
+                        if (string.IsNullOrEmpty(id) || !tree.TryGetValue(id, out var entry) ||
+                            !entries.Add((parentId, id)) || entry.Parent != parentId) continue;
+                        pending.Push(child);
+                    }
+                }
+            }
+            return entries;
+        }
+
+        private void AppendCarriedTree(ItemFactory factory, Item root, HashSet<string> excluded,
+            List<JsonType.FlatItem> output)
+        {
+            try
+            {
+                string rootId = root.Id;
+                if (string.IsNullOrEmpty(rootId) || excluded.Contains(rootId)) return;
+                var nodes = factory.TreeToFlatItems(new[] { root });
+                if (nodes == null || nodes.Length == 0) return;
+                var tree = new Dictionary<string, (JsonType.FlatItem Node, string Parent)>(nodes.Length, StringComparer.Ordinal);
+                List<(string Id, string Parent)> duplicates = null;
+                bool contested = false;
+                foreach (var node in nodes)
+                {
+                    if (node == null) return;
+                    string id = node._id.ToString();
+                    if (string.IsNullOrEmpty(id)) return;
+                    string parent = node.StringParentId;
+                    if (!tree.TryAdd(id, (node, parent)))
+                    {
+                        duplicates ??= new List<(string Id, string Parent)>();
+                        duplicates.Add((id, parent));
+                        contested = true;
+                    }
+                    if (excluded.Contains(id)) contested = true;
+                }
+                // Only the loot root may refer to an external pack or rig.
+                if (!tree.TryGetValue(rootId, out var top) ||
+                    (!string.IsNullOrEmpty(top.Parent) && tree.ContainsKey(top.Parent))) return;
+                foreach (var id in tree.Keys)
+                {
+                    string at = id;
+                    int remaining = tree.Count;
+                    while (at != rootId)
+                    {
+                        if (--remaining <= 0 || !tree.TryGetValue(at, out var current) || string.IsNullOrEmpty(current.Parent))
+                            return;
+                        at = current.Parent;
+                    }
+                }
+
+                HashSet<string> removed = null;
+                if (contested)
+                {
+                    var gridEdges = CarriedGridEdges(root, tree);
+                    removed = new HashSet<string>(StringComparer.Ordinal);
+                    void RejectBranch(string id, bool assembly = false)
+                    {
+                        string branch = id;
+                        while (branch != rootId && !gridEdges.Contains((tree[branch].Parent, branch)))
+                            branch = tree[branch].Parent;
+                        if (assembly || branch != id)
+                            WarnLootOnce(ref lastAssemblyWarning, "Loot assembly conflict, skipping the affected item and its attachments.");
+                        removed.Add(branch);
+                    }
+                    foreach (var id in tree.Keys)
+                        if (excluded.Contains(id)) RejectBranch(id);
+
+                    if (duplicates != null)
+                    {
+                        // Multiple grids may list the same object. Keep the first
+                        // complete copy, but never merge parts from different guns.
+                        var repeats = new Dictionary<string, int>(StringComparer.Ordinal);
+                        foreach (var (id, parent) in duplicates)
+                        {
+                            repeats[id] = repeats.GetValueOrDefault(id) + 1;
+                            if (parent == tree[id].Parent) continue;
+                            if (!gridEdges.Contains((tree[id].Parent, id))) RejectBranch(id, true);
+                            if (!gridEdges.Contains((parent, id)))
+                            {
+                                if (string.IsNullOrEmpty(parent) || !tree.ContainsKey(parent)) return;
+                                RejectBranch(parent, true);
+                            }
+                        }
+                        foreach (var id in tree.Keys)
+                        {
+                            string parent = tree[id].Parent;
+                            if (gridEdges.Contains((parent, id))) continue;
+                            // Each slotted part must appear once per parent copy.
+                            int expected = id == rootId ? 0 : repeats.GetValueOrDefault(parent);
+                            if (repeats.GetValueOrDefault(id) != expected) RejectBranch(id, true);
+                        }
+                    }
+                    if (removed.Contains(rootId)) return;
+                }
+
+                // Preserve EFT's original slot, grid coordinates and stack indices.
+                // Do not promote the children of a removed item to independent roots.
+                foreach (var entry in tree)
+                {
+                    if (removed != null)
+                    {
+                        string at = entry.Key;
+                        while (at != rootId && !removed.Contains(at)) at = tree[at].Parent;
+                        if (at != rootId) continue;
+                    }
+                    excluded.Add(entry.Key);
+                    output.Add(entry.Value.Node);
+                }
+            }
+            catch (Exception error)
+            {
+                Rendering.Plugin.Log?.LogWarning("[GFL2-Echelon] Ignoring unreadable loot tree: " + error.Message);
+            }
+        }
+
 
         private static string ExtractSlug(string dollId)
         {
             if (string.IsNullOrEmpty(dollId)) return "";
             string[] parts = dollId.Split('.');
             return parts.Length >= 2 && string.Equals(parts[0], "gfl2", StringComparison.OrdinalIgnoreCase) ? parts[1] : parts[0];
+        }
+
+        private static void GuardEscortTrigger416(Player.FirearmController __instance, ref bool __0)
+        {
+            if (!__0 || EchelonRuntime.ActiveMembers.Count == 0) return;
+            var player = __instance._player;
+            if (player == null || !EchelonRuntime.TryGetMember(player.ProfileId, out var member) ||
+                !ReferenceEquals(member.Player, player)) return;
+            if (!ReferenceEquals(player.HandsController, __instance))
+            {
+                __0 = false;
+                return;
+            }
+            if (!EchelonRuntime.ShouldSuppressTrigger416(member)) return;
+            __0 = false;
+            // Both EFT and SAIN latch Shooting before pressing. The original method
+            // will release the trigger; don't call EndShoot recursively or reset cooldown.
+            var shoot = member.BotOwner?.ShootData;
+            if (shoot != null && ReferenceEquals(shoot.ShootController, __instance))
+                shoot.Shooting = false;
+        }
+
+        private static void ConfirmTrigger416(ShootData __instance, ref bool __result)
+        {
+            if (__result && !__instance.Shooting && EchelonRuntime.ActiveMembers.Count > 0 &&
+                EchelonRuntime.TryGetMemberByBot(__instance._owner, out var member) &&
+                ReferenceEquals(member.BotOwner.ShootData, __instance))
+                __result = false;
         }
 
         private static bool OnShootDataShootPrefix(object __instance, ref bool __result)
@@ -3678,7 +3966,7 @@ namespace Gfl2.Destroyer
                 {
                     var bot = shootDataOwnerRef != null ? shootDataOwnerRef(__instance) : shootDataOwnerField.GetValue(__instance) as BotOwner;
                     if (bot != null && EchelonRuntime.TryGetMemberByBot(bot, out var member) &&
-                        (member.IsBagOpenByCommander || EchelonRuntime.ShouldSuppressBotFire(member)))
+                        (member.IsBagOpenByCommander || EchelonRuntime.ShouldSuppressTrigger416(member)))
                     {
                         try { bot.ShootData?.EndShoot(); } catch { }
                         __result = false;
@@ -3911,7 +4199,7 @@ namespace Gfl2.Destroyer
                         var m = members[i];
                         if (m != null && (overwatchSeats & (1 << (m.Seat - 1))) == 0 && m.IsAlive && !m.IsDowned && m.Lock == EchelonLock.SniperOverwatch && !m.WaypointAnchorReached && m.TacticalWaypoint.sqrMagnitude > 0.01f)
                         {
-                            DrawSingleBeacon(m.TacticalWaypoint, (ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(m.Nickname)} · Taking position" : $"{m.Nickname} 架枪落位中"), new Color(0.68f, 0.56f, 1.0f, 0.92f), 0.92f, 0f);
+                            DrawSingleBeacon(m.TacticalWaypoint, (ExiliumLanguage.Active ? $"{EchelonWheelText.Member(m)} · Taking position" : $"{m.Nickname} 架枪落位中"), new Color(0.68f, 0.56f, 1.0f, 0.92f), 0.92f, 0f);
                         }
                     }
                 }
@@ -3923,7 +4211,7 @@ namespace Gfl2.Destroyer
                         var m = members[i];
                         if (m != null && (prioritySeats & (1 << (m.Seat - 1))) == 0 && m.IsAlive && !m.IsDowned && m.HasSniperPriorityZone && m.SniperPriorityZonePoint.sqrMagnitude > 0.01f)
                         {
-                            DrawSingleBeacon(m.SniperPriorityZonePoint, (ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(m.Nickname)} · Priority zone" : $"{m.Nickname} 优先狙杀区"), new Color(0.96f, 0.28f, 0.42f, 0.94f), 0.92f, m.SniperPriorityZoneRadius);
+                            DrawSingleBeacon(m.SniperPriorityZonePoint, (ExiliumLanguage.Active ? $"{EchelonWheelText.Member(m)} · Priority zone" : $"{m.Nickname} 优先狙杀区"), new Color(0.96f, 0.28f, 0.42f, 0.94f), 0.92f, m.SniperPriorityZoneRadius);
                         }
                     }
                 }

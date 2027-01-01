@@ -13,17 +13,8 @@ using UnityEngine.AI;
 
 namespace Gfl2.Destroyer
 {
-    /// <summary>
-    /// Self-contained Bidirectional High-Priority Mutual Rescue System (`EchelonRescueSystem`):
-    ///   1. Lethal hit interception (`DestroyBodyPart` + `TryToKillAfterDestroyPart` + `Kill` + `ApplyDamage` shield)
-    ///      for both Echelon Dolls and Commander (`MainPlayer`), preventing 0-HP recursive death loops.
-    ///   2. Ghost De-Aggro protocol across `BotsGroup`, `BotMemory`, and optional `SAIN` so hostile AI switch fire
-    ///      to standing squadmates instead of executing downed actors.
-    ///   3. Priority-99 AI Rescue Brain + Cover Guard perimeter + 4.5s NavMesh stuck-terrain safe warp fallback.
-    ///   4. Zero-softlock squad-wipe & manual `[Backspace]` give-up handling + tactical HUD progress overlay.
-    ///   5. Full integration with the 964-line `interactions-rescue.json` voice dialogue engine + Neural Affinity XP,
-    ///      plus soft reflection compatibility with external `KeepMeAlive` (`com.keepmealive.fika`).
-    /// </summary>
+    // Rescue remains opt-in. The complete health hook set, a live host, an assigned
+    // responder and valid physical contact are required before a revive can finish.
     internal sealed class EchelonRescueSystem : IDisposable
     {
         internal const float PlayerReviveChannelSeconds = 3.2f;
@@ -46,7 +37,8 @@ namespace Gfl2.Destroyer
         private readonly EchelonRaidManager manager;
         private float nextArbitrationTime;
         private float lastIncomingAt = float.NegativeInfinity;
-        private float assessedAt;
+        private bool healthHooksReady;
+        private bool hostileSight;
         private Vector3 lastIncomingFrom;
         private readonly Dictionary<string, Vector3> visibleHostiles = new Dictionary<string, Vector3>();
         private readonly Dictionary<EchelonMemberState, (float visible, float shootable)> threats =
@@ -55,7 +47,6 @@ namespace Gfl2.Destroyer
         private bool combat;
         private int standing;
         private float nextSmokeCheck;
-        private float nextDeferLog;
         private float commanderWipeDeathAt = -1f;
         private float backspaceHoldSeconds;
         private float lastSquadDownedVoiceAt = -999f;
@@ -77,6 +68,8 @@ namespace Gfl2.Destroyer
             internal float RequiredDuration;
             internal float LastValidContactAt = -99f;
             internal float BleedoutGraceUntil = -1f;
+            internal Vector3? Approach, StagingPoint;
+            internal float ReassessRouteAt;
         }
 
         private readonly Dictionary<string, RescueAssignment> activeRescueAssignments =
@@ -147,10 +140,11 @@ namespace Gfl2.Destroyer
 
         public void Dispose()
         {
+            healthHooksReady = false;
             ResetRaid();
-            if (ReferenceEquals(EchelonRuntime.ExecuteRescueLogicHook, (Action<EchelonMemberState>)ExecuteRescueLogic))
+            if (EchelonRuntime.ExecuteRescueLogicHook == ExecuteRescueLogic)
                 EchelonRuntime.ExecuteRescueLogicHook = null;
-            if (ReferenceEquals(EchelonRuntime.IsActorDownedHook, (Func<IPlayer, bool>)IsActorDowned))
+            if (EchelonRuntime.IsActorDownedHook == IsActorDowned)
                 EchelonRuntime.IsActorDownedHook = null;
             if (ReferenceEquals(activeInstance, this))
                 activeInstance = null;
@@ -162,7 +156,8 @@ namespace Gfl2.Destroyer
         internal void ResetRaid()
         {
             lastIncomingAt = float.NegativeInfinity;
-            nextSmokeCheck = nextDeferLog = 0f;
+            nextSmokeCheck = 0f;
+            combat = hostileSight = false;
             visibleHostiles.Clear();
             exposedPatients.Clear();
             threats.Clear();
@@ -190,22 +185,39 @@ namespace Gfl2.Destroyer
             EchelonRuntime.CommanderReviveProgress01 = 0f;
         }
 
+        private static bool HasHealthPrefix(MethodInfo target, string prefix)
+        {
+            var patches = Harmony.GetPatchInfo(target);
+            if (patches == null) return false;
+            foreach (var patch in patches.Prefixes)
+                if (patch.PatchMethod?.DeclaringType == typeof(EchelonRescueSystem) && patch.PatchMethod.Name == prefix)
+                    return true;
+            return false;
+        }
+
         internal void InstallPatches(Harmony harmony)
         {
+            healthHooksReady = false;
             if (harmony == null) return;
             try
             {
-                var destroyPart = AccessTools.DeclaredMethod(typeof(ActiveHealthController), nameof(ActiveHealthController.DestroyBodyPart));
-                if (destroyPart != null)
-                    harmony.Patch(destroyPart, prefix: new HarmonyMethod(typeof(EchelonRescueSystem), nameof(OnDestroyBodyPartPrefix)));
-
-                var kill = AccessTools.DeclaredMethod(typeof(ActiveHealthController), nameof(ActiveHealthController.Kill));
-                if (kill != null)
-                    harmony.Patch(kill, prefix: new HarmonyMethod(typeof(EchelonRescueSystem), nameof(OnKillPrefix)));
-
-                var applyDamage = AccessTools.DeclaredMethod(typeof(ActiveHealthController), nameof(ActiveHealthController.ApplyDamage));
-                if (applyDamage != null)
-                    harmony.Patch(applyDamage, prefix: new HarmonyMethod(typeof(EchelonRescueSystem), nameof(OnApplyDamagePrefix)));
+                var destroyPart = AccessTools.DeclaredMethod(typeof(ActiveHealthController), nameof(ActiveHealthController.DestroyBodyPart),
+                    new[] { typeof(EBodyPart), typeof(EDamageType) });
+                var kill = AccessTools.DeclaredMethod(typeof(ActiveHealthController), nameof(ActiveHealthController.Kill),
+                    new[] { typeof(EDamageType) });
+                var applyDamage = AccessTools.DeclaredMethod(typeof(ActiveHealthController), nameof(ActiveHealthController.ApplyDamage),
+                    new[] { typeof(EBodyPart), typeof(float), typeof(EFT.Ballistics.DamageInfo) });
+                if (destroyPart == null || kill == null || applyDamage == null || applyDamage.ReturnType != typeof(float))
+                    throw new MissingMethodException("SPT 4.1.6 health signatures changed; native death handling retained.");
+                harmony.Patch(destroyPart, prefix: new HarmonyMethod(typeof(EchelonRescueSystem), nameof(OnDestroyBodyPartPrefix)));
+                harmony.Patch(kill, prefix: new HarmonyMethod(typeof(EchelonRescueSystem), nameof(OnKillPrefix)));
+                harmony.Patch(applyDamage, prefix: new HarmonyMethod(typeof(EchelonRescueSystem), nameof(OnApplyDamagePrefix)));
+                // A partially installed set must remain inert, including ApplyDamage's invulnerability branch.
+                healthHooksReady = HasHealthPrefix(destroyPart, nameof(OnDestroyBodyPartPrefix)) &&
+                    HasHealthPrefix(kill, nameof(OnKillPrefix)) && HasHealthPrefix(applyDamage, nameof(OnApplyDamagePrefix));
+                if (!healthHooksReady) throw new InvalidOperationException("Incomplete health patches; native death handling retained.");
+                Rendering.Plugin.Log?.LogInfo("[GFL2-Rescue] Health hooks ready. Commander rescue: " +
+                    (hasExternalKeepMeAlive ? "KeepMeAlive." : "built-in."));
 
                 var botMemAdd = AccessTools.DeclaredMethod(typeof(BotMemory), nameof(BotMemory.AddEnemy));
                 if (botMemAdd != null)
@@ -626,7 +638,7 @@ namespace Gfl2.Destroyer
         private static bool TryGetRescueActor(Player player, out EchelonMemberState member)
         {
             member = null;
-            if (player == null || !EchelonSettings.Current.MasterEnabled || !EchelonSettings.Current.EnableMutualRescue ||
+            if (activeInstance?.healthHooksReady != true || player == null || !EchelonSettings.Current.MasterEnabled || !EchelonSettings.Current.EnableMutualRescue ||
                 EchelonRuntime.ActiveMembers.Count == 0) return false;
             if (!player.IsYourPlayer && (!EchelonRuntime.TryGetMember(player.ProfileId, out member) ||
                 !ReferenceEquals(member.Player, player) || !InCurrentSquad(member))) return false;
@@ -806,7 +818,7 @@ namespace Gfl2.Destroyer
                 nextArbitrationTime = 0f;
 
                 EchelonRaidManager.NotificationManagerClass_Notify(
-                    (ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(dollState.Nickname)} down! Press F nearby to revive ({(int)cfg.DollBleedoutSeconds}s)." : $"【小队警报】{dollState.Nickname} 重伤倒地待援！（靠近按 F 紧急施救 · 剩余 {(int)cfg.DollBleedoutSeconds}s）"));
+                    (ExiliumLanguage.Active ? $"{EchelonWheelText.Member(dollState)} down! Press F nearby to revive ({(int)cfg.DollBleedoutSeconds}s)." : $"【小队警报】{dollState.Nickname} 重伤倒地待援！（靠近按 F 紧急施救 · 剩余 {(int)cfg.DollBleedoutSeconds}s）"));
 
                 if (manager.Owner?.Audio != null)
                 {
@@ -906,10 +918,10 @@ namespace Gfl2.Destroyer
             string patientLabel = (ExiliumLanguage.Active ? "Commander" : "指挥官");
             string rescuerLabel = (ExiliumLanguage.Active ? "Commander" : "指挥官");
             if (rescuer != null && EchelonRuntime.TryGetMember(rescuer.ProfileId, out var rescuerDoll))
-                rescuerLabel = rescuerDoll.Nickname;
+                rescuerLabel = EchelonWheelText.Member(rescuerDoll);
             if (!patient.IsYourPlayer && EchelonRuntime.TryGetMember(patient.ProfileId, out var patientDoll))
             {
-                patientLabel = patientDoll.Nickname;
+                patientLabel = EchelonWheelText.Member(patientDoll);
                 patientDoll.IsDowned = false;
                 EchelonRuntime.InvalidateAliveDefendersCache();
                 patientDoll.CurrentReviverProfileId = "";
@@ -1067,7 +1079,7 @@ namespace Gfl2.Destroyer
                     d.ReviveChannelStartTime = -1f;
                 }
                 if (!silent && d.IsAlive && d.IsDowned)
-                    EchelonRaidManager.NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"Revive interrupted: {d.Nickname}" : $"【施救中断】无法继续救援 {d.Nickname}"));
+                    EchelonRaidManager.NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"Revive interrupted: {EchelonWheelText.Member(d)}" : $"【施救中断】无法继续救援 {d.Nickname}"));
                 nextArbitrationTime = 0f;
             }
         }
@@ -1075,7 +1087,7 @@ namespace Gfl2.Destroyer
         // ===================== PER-FRAME TICK & GLOBAL RESCUE ARBITRATION =====================
         internal void Tick(Player mainPlayer)
         {
-            if (mainPlayer == null) return;
+            if (!healthHooksReady || mainPlayer == null) return;
             float now = Time.time;
 
             // 1. Tick Player -> Doll [F] channel if active
@@ -1122,7 +1134,7 @@ namespace Gfl2.Destroyer
                             m.AllowGenuineDeath = true;
                             m.CurrentReviverProfileId = "";
                             m.ReviveChannelStartTime = -1f;
-                            EchelonRaidManager.NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{m.Nickname} bled out." : $"【艾莫号通讯】{m.Nickname} 重伤失能退出战斗！"));
+                            EchelonRaidManager.NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{EchelonWheelText.Member(m)} bled out." : $"【艾莫号通讯】{m.Nickname} 重伤失能退出战斗！"));
                             try { m.Player?.ActiveHealthController?.Kill(EDamageType.HeavyBleeding); } catch { }
                         }
                     }
@@ -1322,19 +1334,30 @@ namespace Gfl2.Destroyer
                 activeRescueAssignments.Clear();
 
                 EchelonMemberState best = null;
+                Vector3? approach = existingCmd?.Approach;
+                Vector3? staging = existingCmd?.StagingPoint;
+                float reviewAt = existingCmd?.ReassessRouteAt ?? 0f;
+                if (existingCmd != null && !ReferenceEquals(existingCmd.PatientPlayer, mainPlayer))
+                {
+                    CancelAiRescue(existingCmd);
+                    existingCmd = null;
+                }
                 if (existingCmd != null && SafeRank(existingCmd.Rescuer, mainPlayer, 0) >= 0 &&
-                    existingCmd.ChannelStartTime > 0f &&
-                    (now - existingCmd.LastValidContactAt) <= 0.65f)
+                    ((existingCmd.ChannelStartTime > 0f && now - existingCmd.LastValidContactAt <= 0.65f) ||
+                     (now < reviewAt && (!approach.HasValue || HasValidReviveContact(approach.Value, mainPlayer.Position)))))
                 {
                     best = existingCmd.Rescuer;
                 }
                 else
                 {
-                    best = PickRescuer(mainPlayer, null);
+                    best = PickRescuer(mainPlayer, null, out approach);
+                    staging = best != null && !approach.HasValue
+                        ? FindRescueStagingPoint(best.Player.Position, mainPlayer.Position) : null;
+                    reviewAt = now + 0.75f;
                 }
+
                 if (existingCmd != null && !ReferenceEquals(existingCmd.Rescuer, best))
                     CancelAiRescue(existingCmd);
-
                 if (best != null && !string.IsNullOrEmpty(cmdId))
                 {
                     if (existingCmd != null && ReferenceEquals(existingCmd.Rescuer, best))
@@ -1352,6 +1375,9 @@ namespace Gfl2.Destroyer
                             Rescuer = best
                         };
                     }
+                    activeRescueAssignments[cmdId].Approach = approach;
+                    activeRescueAssignments[cmdId].StagingPoint = staging;
+                    activeRescueAssignments[cmdId].ReassessRouteAt = reviewAt;
                 }
 
                 EchelonRuntime.CommanderCurrentReviverName = best != null ? best.Nickname : "";
@@ -1398,7 +1424,7 @@ namespace Gfl2.Destroyer
                         m.ReviveChannelStartTime = -1f;
                         // CoverGuard: pull within 7.5m of downed Commander, then let SAIN fight & suppress enemies!
                         float d = Vector3.Distance(m.Player.Position, mainPlayer.Position);
-                        if (d > 7.5f && !combat)
+                        if (d > 7.5f && !combat && !hostileSight)
                             m.UrgentRegroupUntil = Mathf.Max(m.UrgentRegroupUntil, now + 1.4f);
                     }
                 }
@@ -1453,7 +1479,7 @@ namespace Gfl2.Destroyer
             for (int pIdx = 0; pIdx < unassignedPatients.Count; pIdx++)
             {
                 var patientDoll = unassignedPatients[pIdx];
-                var bestRescuer = PickRescuer(patientDoll.Player, occupiedRescuers);
+                var bestRescuer = PickRescuer(patientDoll.Player, occupiedRescuers, out var route);
                 if (bestRescuer != null)
                 {
                     Rendering.Plugin.Log?.LogInfo($"[Echelon/Rescue] patient={patientDoll.Seat} rescuer={bestRescuer.Seat} role={EchelonRuntime.RoleOf(bestRescuer)} lock={bestRescuer.Lock}");
@@ -1463,7 +1489,9 @@ namespace Gfl2.Destroyer
                         PatientProfileId = patientDoll.ProfileId,
                         PatientPlayer = patientDoll.Player,
                         PatientDoll = patientDoll,
-                        Rescuer = bestRescuer
+                        Rescuer = bestRescuer,
+                        Approach = route,
+                        ReassessRouteAt = now + .75f
                     };
                 }
             }
@@ -1539,46 +1567,87 @@ namespace Gfl2.Destroyer
         private static bool UnderPressure(EchelonMemberState m) =>
             m.BotOwner.Memory?.IsUnderFire == true || Time.time - m.LastHostileHitAt < 2f;
 
+        // A lone rescuer has no covering teammate. Even a long firing lane
+        // must hold the rescue, but mere observation from cover need not.
+        private static bool NeedsCover(float visible, float shootable) =>
+            EchelonOrders.RescueThreat(visible, shootable) || shootable < float.PositiveInfinity;
+
+        // At arbitration collect the whole team's sightings. Between ticks
+        // only the last active responder needs a fresh check of this patient.
+        private bool ReadRescueContacts(EchelonMemberState m, Player patient,
+            out (float visible, float shootable) seen)
+        {
+            seen = default;
+            float visible = float.PositiveInfinity, shootable = float.PositiveInfinity;
+            bool SafeContact(EnemyInfo enemy, bool sain = false)
+            {
+                if (enemy == null || (!sain && !enemy.IsVisible) || enemy.Person?.HealthController?.IsAlive != true ||
+                    EchelonRuntime.IsForbiddenNeutralTarget(enemy.Person)) return true;
+                var pos = enemy.Person.Position;
+                var id = enemy.Person.ProfileId;
+                float distance = Vector3.Distance(m.Player.Position, pos);
+                if (string.IsNullOrEmpty(id) || !(distance < float.PositiveInfinity)) return false;
+                visible = Mathf.Min(visible, distance);
+                if (enemy.CanShoot || sain) shootable = Mathf.Min(shootable, distance);
+                if (patient != null)
+                {
+                    // A sighting between arbitration ticks also forbids a
+                    // stuck-position teleport on this same movement step.
+                    hostileSight = true;
+                    return !NeedsCover(visible, shootable) && !Exposed(patient, pos);
+                }
+                visibleHostiles[id] = pos;
+                return true;
+            }
+            try
+            {
+                var goal = m.BotOwner.Memory?.GoalEnemy;
+                if (!SafeContact(goal)) return false;
+                var infos = m.BotOwner.EnemiesController?.EnemyInfos;
+                if (infos != null)
+                    foreach (var pair in infos)
+                    {
+                        var enemy = pair.Value;
+                        if (!ReferenceEquals(enemy, goal) && !SafeContact(enemy)) return false;
+                    }
+                // Read-only SAIN query. The close-contact helper changes the target.
+                if (!SafeContact(EchelonRuntime.SainTryFindVisibleInZone?.Invoke(m, m.Player.Position, 0f, 35f), true))
+                    return false;
+                seen = (visible, shootable);
+                return true;
+            }
+            catch { return false; } // An invalid observation never authorizes a blind revive.
+        }
+
         // Run on the existing 0.2 s arbitration tick only when there is a casualty.
         private void AssessRescueArea(Player commander, bool commanderDown, float now)
         {
-            assessedAt = now;
             visibleHostiles.Clear();
             threats.Clear();
             exposedPatients.Clear();
             standing = 0;
             combat = now - EchelonRuntime.LastSquadHitTime < 3f;
+            hostileSight = false;
             var members = EchelonRuntime.ActiveMembers;
             for (int i = 0; i < members.Count; i++)
             {
                 var m = members[i];
                 if (!CanRescue(m)) continue;
-                standing++;
-                float visible = float.PositiveInfinity, shootable = float.PositiveInfinity;
-                void Observe(EnemyInfo enemy, bool sain = false)
+                if (!ReadRescueContacts(m, null, out var seen))
                 {
-                    if (enemy == null || (!sain && !enemy.IsVisible) || enemy.Person?.HealthController?.IsAlive != true ||
-                        EchelonRuntime.IsForbiddenNeutralTarget(enemy.Person)) return;
-                    Vector3 pos = enemy.Person.Position;
-                    visibleHostiles[enemy.Person.ProfileId] = pos;
-                    float distance = Vector3.Distance(m.Player.Position, pos);
-                    visible = Mathf.Min(visible, distance);
-                    if (enemy.CanShoot || sain) shootable = Mathf.Min(shootable, distance);
+                    combat = true;
+                    continue;
                 }
-                Observe(m.BotOwner.Memory?.GoalEnemy);
-                var infos = m.BotOwner.EnemiesController?.EnemyInfos;
-                if (infos != null)
-                    foreach (var pair in infos) Observe(pair.Value);
-                // Read-only SAIN query. The close-contact helper also changes the current target.
-                Observe(EchelonRuntime.SainTryFindVisibleInZone?.Invoke(m, m.Player.Position, 0f, 35f), true);
-                threats[m] = (visible, shootable);
-                combat |= UnderPressure(m) || visible < float.PositiveInfinity;
+                standing++;
+                threats[m] = seen;
+                hostileSight |= seen.visible < float.PositiveInfinity;
+                combat |= UnderPressure(m) || NeedsCover(seen.visible, seen.shootable);
             }
 
             void CheckPatient(Player patient)
             {
                 if (patient == null) return;
-                bool exposed = now - lastIncomingAt < 3f && Exposed(patient, lastIncomingFrom);
+                bool exposed = IncomingExposes(patient, now);
                 if (!exposed)
                     foreach (var position in visibleHostiles.Values)
                         if (Exposed(patient, position)) { exposed = true; break; }
@@ -1593,20 +1662,23 @@ namespace Gfl2.Destroyer
                 if (patient != null && patient.IsAlive && patient.IsDowned && !ReferenceEquals(patient, activePlayerReviveTarget))
                     CheckPatient(patient.Player);
             }
-            if (exposedPatients.Count > 0 && now >= nextDeferLog)
-            {
-                nextDeferLog = now + 3f;
-                Rendering.Plugin.Log?.LogInfo($"[Echelon/Rescue] defer exposed={exposedPatients.Count} contacts={visibleHostiles.Count} standing={standing}");
-            }
+            // Keep broad combat semantics for regroup, stuck relocation and
+            // multi-escort backup. Only the last responder's rank is relaxed.
+            if (standing != 1) combat |= hostileSight;
         }
 
         // Check the height of someone kneeling over the casualty, not the prone patient's hitbox.
         private static bool Exposed(Player patient, Vector3 from) =>
             EchelonTacticalSight.Clear(from + Vector3.up * 1.5f, patient.Position + Vector3.up);
 
+        // Cover can disappear after arbitration, even on the last channel frame.
+        private bool IncomingExposes(Player patient, float now) =>
+            now - lastIncomingAt < 3f && Exposed(patient, lastIncomingFrom);
+
         private int SafeRank(EchelonMemberState m, Player patient, int assigned)
         {
-            if (!CanRescue(m) || !threats.TryGetValue(m, out var seen) || Time.time < m.RescueRetryAt ||
+            if (patient == null || !CanRescue(m) || !threats.TryGetValue(m, out var seen) ||
+                (standing == 1 && !TryGetRescueActor(m.Player, out _)) || Time.time < m.RescueRetryAt ||
                 Time.time - m.LastRescueSmokeAt < 3f) return -1;
             return EchelonOrders.RescuePriority(EchelonRuntime.RoleOf(m), m.Lock, UnderPressure(m),
                 seen.visible, seen.shootable, exposedPatients.Contains(patient), combat, standing, assigned);
@@ -1634,12 +1706,105 @@ namespace Gfl2.Destroyer
             m.ReviveChannelStartTime = -1f;
             m.NextMoveCommandTime = 0f;
             if (!CanRescue(m)) return;
-            m.BotOwner.Sprint(false, false);
-            m.BotOwner.Mover?.Stop();
+            try { m.BotOwner.Sprint(false, false); m.BotOwner.Mover?.Stop(); } catch { }
         }
 
-        private EchelonMemberState PickRescuer(Player patient, HashSet<EchelonMemberState> occupied)
+        // Only used during casualty arbitration.
+        private NavMeshPath rescuePath;
+        private static bool CanRecoverRescuer(Vector3 from, Vector3 landing, Vector3 patient)
         {
+            if (!NavMesh.SamplePosition(landing, out var floor, 0.35f, NavMesh.AllAreas) ||
+                !HasValidReviveContact(floor.position, patient) || Mathf.Abs(from.y - landing.y) > 1.6f)
+                return false;
+            int mask = EchelonTacticalSight.SolidMask;
+            return !Physics.Linecast(from + Vector3.up * 0.45f, landing + Vector3.up * 0.45f, mask, QueryTriggerInteraction.Ignore) &&
+                   !Physics.Linecast(from + Vector3.up * 1.35f, landing + Vector3.up * 1.35f, mask, QueryTriggerInteraction.Ignore) &&
+                   !Physics.CheckCapsule(landing + Vector3.up * 0.35f, landing + Vector3.up * 1.55f,
+                       0.30f, mask, QueryTriggerInteraction.Ignore);
+        }
+
+        private float ApproachLength(Vector3 start, Vector3 end)
+        {
+            float direct = Vector3.Distance(start, end);
+            // Require a measured endpoint before taking the straight-line shortcut.
+            if (!NavMesh.Raycast(start, end, out var hit, NavMesh.AllAreas) &&
+                hit.distance > 0f && (hit.position - end).sqrMagnitude <= 0.04f) return direct;
+            rescuePath ??= new NavMeshPath();
+            if (!NavMesh.CalculatePath(start, end, NavMesh.AllAreas, rescuePath) ||
+                rescuePath.status != NavMeshPathStatus.PathComplete) return float.PositiveInfinity;
+            var corners = rescuePath.corners;
+            if (corners == null || corners.Length == 0) return float.PositiveInfinity;
+            float distance = 0f;
+            var previous = start;
+            for (int i = 0; i < corners.Length; ++i)
+            {
+                var point = corners[i];
+                distance += Vector3.Distance(previous, point);
+                previous = point;
+            }
+            return (end - previous).sqrMagnitude <= 0.25f
+                ? distance + Vector3.Distance(previous, end) : float.PositiveInfinity;
+        }
+
+        // Only for the selected runner when no safe responder has a complete route.
+        // The last reachable corner is a movement target, never a revive or warp point.
+        private Vector3? FindRescueStagingPoint(Vector3 from, Vector3 patient)
+        {
+            try
+            {
+                if (!NavMesh.SamplePosition(from, out var start, 0.85f, NavMesh.AllAreas) ||
+                    !NavMesh.SamplePosition(patient, out var end, 0.65f, NavMesh.AllAreas)) return null;
+                rescuePath ??= new NavMeshPath();
+                if (!NavMesh.CalculatePath(start.position, end.position, NavMesh.AllAreas, rescuePath) ||
+                    rescuePath.status != NavMeshPathStatus.PathPartial) return null;
+                var corners = rescuePath.corners;
+                if (corners == null || corners.Length < 2) return null;
+                var edge = corners[corners.Length - 1];
+                if (!(Mathf.Abs(edge.y - patient.y) <= 1.6f && Mathf.Abs(edge.y - from.y) <= 1.6f &&
+                      Vector3.Distance(edge, patient) + 0.85f < Vector3.Distance(from, patient)) ||
+                    !NavMesh.SamplePosition(edge, out var floor, 0.20f, NavMesh.AllAreas) ||
+                    !(ApproachLength(start.position, floor.position) < float.PositiveInfinity)) return null;
+                return floor.position;
+            }
+            catch { return null; }
+        }
+
+        private bool TryCommanderApproach(Vector3 from, Vector3 patient, out Vector3 destination, out float length)
+        {
+            destination = patient;
+            length = 0f;
+            if (HasValidReviveContact(from, patient)) return true;
+            try
+            {
+                if (!NavMesh.SamplePosition(from, out var start, 0.85f, NavMesh.AllAreas)) return false;
+                float direct = Vector3.Distance(start.position, patient);
+                var offset = start.position - patient;
+                var forward = new Vector3(offset.x, 0f, offset.z).normalized;
+                var side = new Vector3(-forward.z, 0f, forward.x);
+                length = float.PositiveInfinity;
+                // Keep the normal destination for a direct route. Only probe the near
+                // and lateral edges for blocked or winding routes. 1.3 + EFT's 0.85 m
+                // arrival tolerance fits inside the existing 2.35 m revive radius.
+                for (int i = 0; i < 4; i++)
+                {
+                    var offsetDir = i == 0 ? Vector3.zero : i == 1 ? forward : i == 2 ? side : side * -1f;
+                    if (!NavMesh.SamplePosition(patient + offsetDir * 1.30f, out var end, 0.65f, NavMesh.AllAreas) ||
+                        !HasValidReviveContact(end.position, patient) ||
+                        (i != 0 && Vector3.Distance(end.position, patient) > 1.48f)) continue;
+                    var route = ApproachLength(start.position, end.position);
+                    if (!(route < length)) continue;
+                    destination = end.position;
+                    length = route;
+                    if (length <= direct + 2f) break;
+                }
+                return length < float.PositiveInfinity;
+            }
+            catch { return false; } // Missing navigation data must not disable ordinary rescue.
+        }
+
+        private EchelonMemberState PickRescuer(Player patient, HashSet<EchelonMemberState> occupied, out Vector3? approach)
+        {
+            approach = null;
             var members = EchelonRuntime.ActiveMembers;
             if (exposedPatients.Contains(patient))
             {
@@ -1663,12 +1828,28 @@ namespace Gfl2.Destroyer
             EchelonMemberState best = null;
             int bestRank = int.MaxValue;
             float bestSq = float.MaxValue;
+            float bestRoute = float.PositiveInfinity;
             for (int i = 0; i < members.Count; i++)
             {
                 var m = members[i];
                 if (!CanRescue(m) || ReferenceEquals(m.Player, patient) || occupied?.Contains(m) == true) continue;
                 int rank = SafeRank(m, patient, occupied?.Count ?? 0);
-                if (rank < 0 || rank > bestRank) continue;
+                if (rank < 0) continue;
+                if (TryCommanderApproach(m.Player.Position, patient.Position, out var point, out var length))
+                {
+                    // Prefer a medic on comparable routes, but let a safe nearby
+                    // backup take over a long detour. Keep the current runner on ties.
+                    float score = length == 0f ? -2f : length + (rank == 0 ? 0f : 12f + rank * 3f);
+                    if (m.IsPrimaryRescuer && ReferenceEquals(m.RescueTargetPlayer, patient)) score -= 1f;
+                    if (score < bestRoute)
+                    {
+                        bestRoute = score;
+                        best = m;
+                        approach = point;
+                    }
+                    continue;
+                }
+                if (approach.HasValue || rank > bestRank) continue;
                 float sq = (m.Player.Position - patient.Position).sqrMagnitude;
                 if (rank == bestRank && sq >= bestSq) continue;
                 best = m;
@@ -1678,7 +1859,7 @@ namespace Gfl2.Destroyer
             return best;
         }
 
-        // ===================== PRIORITY-99 AI RESCUE EXECUTION (BIGBRAIN & FALLBACK) =====================
+        // Priority 175, shared by BigBrain and the raid manager fallback.
         private void ExecuteRescueLogic(EchelonMemberState rescuer)
         {
             if (rescuer == null || !rescuer.IsAlive || rescuer.IsDowned || rescuer.BotOwner == null || rescuer.Player == null)
@@ -1710,8 +1891,8 @@ namespace Gfl2.Destroyer
                 return;
             }
 
-            // Hits and new close contacts can arrive between arbitration and the last revive frame.
-            var goal = bot.Memory?.GoalEnemy;
+            // Recheck every personal contact when this is the last responder.
+            var goal = standing == 1 ? null : bot.Memory?.GoalEnemy;
             bool newContact = goal != null && goal.IsVisible && goal.Person?.HealthController?.IsAlive == true &&
                 EchelonOrders.RescueThreat(goal.Distance, goal.CanShoot ? goal.Distance : float.PositiveInfinity) &&
                 !EchelonRuntime.IsForbiddenNeutralTarget(goal.Person);
@@ -1719,7 +1900,9 @@ namespace Gfl2.Destroyer
                 !IsCurrentPatient(patient, assignment.PatientDoll) ||
                 !ReferenceEquals(rescuer.Commander, assignment.PatientDoll?.Commander ?? patient) ||
                 UnderPressure(rescuer) || newContact ||
-                (lastIncomingAt >= assessedAt && Exposed(patient, lastIncomingFrom)))
+                (standing == 1 && (now - EchelonRuntime.LastSquadHitTime < 3f || !TryGetRescueActor(rescuer.Player, out _) ||
+                    !ReadRescueContacts(rescuer, patient, out _))) ||
+                IncomingExposes(patient, now))
             {
                 activeRescueAssignments.Remove(patId);
                 CancelAiRescue(assignment);
@@ -1811,10 +1994,19 @@ namespace Gfl2.Destroyer
                 rescuer.RescueLastProgressPos = botPos;
                 rescuer.RescueStuckSince = now;
             }
-            else if (!combat && rescuer.RescueStuckSince > 0f && now - rescuer.RescueStuckSince >= 4.5f && now - rescuer.LastTeleportTime >= 4.0f)
+            else if (!combat && !hostileSight && rescuer.RescueStuckSince > 0f &&
+                     now - rescuer.RescueStuckSince >= 4.5f && now - rescuer.LastTeleportTime >= 4.0f)
             {
                 Vector3 patFwd = patient.LookDirection.sqrMagnitude > 0.01f ? patient.LookDirection : Vector3.forward;
                 Vector3 safeWarpPos = EchelonRuntime.FindReachableTacticalNavPoint(patPos, patFwd, 180f, 1.10f, 2.2f);
+                if (!CanRecoverRescuer(botPos, safeWarpPos, patPos))
+                {
+                    // Replan instead of teleporting across walls or onto a different floor.
+                    assignment.ReassessRouteAt = 0f;
+                    rescuer.RescueStuckSince = now;
+                    rescuer.NextMoveCommandTime = 0f;
+                }
+                else
                 try
                 {
                     EchelonRuntime.EnsureEchelonMovementAuthority(bot, forceResync: false, resetSainDecisions: true, dropSainAds: true);
@@ -1831,6 +2023,8 @@ namespace Gfl2.Destroyer
                 catch { }
             }
 
+
+            // Ignore all medium/long-range enemies; sprint straight to patient
             try
             {
                 bot.DoorOpener?.UpdateDoorInteractionStatus();
@@ -1838,7 +2032,30 @@ namespace Gfl2.Destroyer
                 if (now >= rescuer.NextMoveCommandTime)
                 {
                     rescuer.NextMoveCommandTime = now + 0.30f;
-                    EchelonRuntime.IssueReliableBotMove(bot, patPos, false, true, 1f, 1f);
+                    Vector3 destination = patPos;
+                    if (!savingCommander && now >= assignment.ReassessRouteAt)
+                    {
+                        assignment.ReassessRouteAt = now + .75f;
+                        assignment.Approach = TryCommanderApproach(botPos, patPos, out var end, out _) ? end : (Vector3?)null;
+                        assignment.StagingPoint = assignment.Approach.HasValue ? null : FindRescueStagingPoint(botPos, patPos);
+                    }
+                    if (assignment.Approach.HasValue &&
+                        HasValidReviveContact(assignment.Approach.Value, patPos))
+                        destination = assignment.Approach.Value;
+                    else if (assignment.StagingPoint.HasValue)
+                    {
+                        var edge = assignment.StagingPoint.Value;
+                        if (Vector3.Distance(botPos, edge) > 0.85f && Vector3.Distance(edge, patPos) < dist)
+                            destination = edge;
+                        else
+                            assignment.StagingPoint = null;
+                    }
+                    // Aim the short traversal probe across the break when close to its edge.
+                    var probeTarget = assignment.StagingPoint.HasValue &&
+                        (destination - botPos).sqrMagnitude <= 1.8f * 1.8f ? patPos : destination;
+                    if (!EchelonRuntime.IsMemberBusyWithGrenade(rescuer) &&
+                        EchelonRuntime.TryLocalTraversal(rescuer, probeTarget, now)) return;
+                    EchelonRuntime.IssueReliableBotMove(bot, destination, false, true, 1f, 1f);
                 }
             }
             catch { }
@@ -1886,6 +2103,7 @@ namespace Gfl2.Destroyer
 
         internal void DrawOnGui()
         {
+            if (!healthHooksReady) return;
             if (Event.current == null || Event.current.type != EventType.Repaint) return;
             var gw = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
             var main = gw?.MainPlayer;
@@ -1932,6 +2150,7 @@ namespace Gfl2.Destroyer
                         if (members[i]?.Nickname == revName && members[i].Player != null)
                         {
                             dist = Vector3.Distance(main.Position, members[i].Player.Position);
+                            revName = EchelonWheelText.Member(members[i]);
                             break;
                         }
                     }
@@ -1963,7 +2182,7 @@ namespace Gfl2.Destroyer
                 float req = playerReviveRequiredDuration > 0.1f ? playerReviveRequiredDuration : PlayerReviveChannelSeconds;
                 float prog = Mathf.Clamp01((Time.time - playerReviveStartTime) / req);
                 GUI.Label(new Rect(x + 12f, y + 8f, w - 24f, 26f),
-                    (ExiliumLanguage.Active ? $"Reviving <color=#7CE8FF>{activePlayerReviveTarget.Nickname}</color> ... {Mathf.RoundToInt(prog * 100f)}%" : $"<color=#FFB84D>【紧急战地施救】</color>  正在拉起 <color=#7CE8FF>{activePlayerReviveTarget.Nickname}</color> ... {Mathf.RoundToInt(prog * 100f)}%"),
+                    (ExiliumLanguage.Active ? $"Reviving <color=#7CE8FF>{EchelonWheelText.Member(activePlayerReviveTarget)}</color> ... {Mathf.RoundToInt(prog * 100f)}%" : $"<color=#FFB84D>【紧急战地施救】</color>  正在拉起 <color=#7CE8FF>{activePlayerReviveTarget.Nickname}</color> ... {Mathf.RoundToInt(prog * 100f)}%"),
                     bannerTitleStyle);
                 GUI.Label(new Rect(x + 12f, y + 33f, w - 24f, 20f),
                     (ExiliumLanguage.Active ? "Stay nearby. Sprinting or moving away interrupts the revive." : "保持近身完成战地急救（移动过远或冲刺将中断施救）"),
@@ -1973,73 +2192,14 @@ namespace Gfl2.Destroyer
         }
 
         // ===================== HARMONY PATCH CALLBACKS =====================
-        private static void StabilizeLastStandVitals(ActiveHealthController health)
-        {
-            foreach (var part in VitalParts)
-            {
-                bool destroyed = health.IsBodyPartDestroyed(part);
-                if (destroyed) health.FullRestoreBodyPart(part);
-                try { health.RemoveNegativeEffects(part); } catch { }
-                float hp = health.GetBodyPartHealth(part).Current;
-                if (destroyed || hp < 1f) health.ChangeHealth(part, 1f - hp, default);
-            }
-        }
-
-        private static bool TryDefenderLastStand(ActiveHealthController health)
-        {
-            var player = health.Player;
-            if (EchelonRuntime.RoleTier == null || EchelonRaidManager.IsRemoteFikaClient()) return false;
-            if (player.IsYourPlayer)
-            {
-                bool kmaDowned = activeInstance != null && activeInstance.hasExternalKeepMeAlive && activeInstance.IsKeepMeAlivePlayerDowned(player, forceFresh: true);
-                if (EchelonRuntime.AllowCommanderGenuineDeath || EchelonRuntime.IsCommanderDowned || kmaDowned) return false;
-                if (EchelonRuntime.CommanderLastStandUsed && Time.time < EchelonRuntime.CommanderInvulnerableUntil)
-                {
-                    StabilizeLastStandVitals(health);
-                    return true;
-                }
-                if (EchelonRuntime.CommanderLastStandUsed) return false;
-                bool protectedByDefender = false;
-                foreach (var m in EchelonRuntime.ActiveMembers)
-                    if (m.IsAlive && !m.IsDowned && EchelonRuntime.RoleOf(m) == EchelonRole.Defender && EchelonRuntime.RoleTier(m) >= 6)
-                    { protectedByDefender = true; break; }
-                if (!protectedByDefender) return false;
-                EchelonRuntime.CommanderLastStandUsed = true;
-                EchelonRuntime.CommanderInvulnerableUntil = Time.time + 1f;
-                StabilizeLastStandVitals(health);
-                EchelonRaidManager.NotificationManagerClass_Notify("【防卫 · 名刀司命】抵挡致死伤害！指挥官锁血 1 秒！");
-                EchelonRuntime.NotifyCommanderLastStand(player);
-                return true;
-            }
-            else
-            {
-                if (!EchelonRuntime.TryGetMember(player.ProfileId, out var m) || m.IsDowned || m.AllowGenuineDeath ||
-                    EchelonRuntime.RoleOf(m) != EchelonRole.Defender || EchelonRuntime.RoleTier(m) < 6) return false;
-                if (m.LastStandUses > 0 && Time.time < m.InvulnerableUntil)
-                {
-                    StabilizeLastStandVitals(health);
-                    return true;
-                }
-                if (m.LastStandUses >= 2) return false;
-                m.LastStandUses++;
-                m.InvulnerableUntil = Time.time + 2f;
-                StabilizeLastStandVitals(health);
-                EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 名刀司命触发（锁血 2 秒，本局剩余 {2 - m.LastStandUses} 次）");
-                return true;
-            }
-        }
-
-        private static readonly EBodyPart[] VitalParts = { EBodyPart.Head, EBodyPart.Chest };
-
         private static bool OnDestroyBodyPartPrefix(ActiveHealthController __instance, EBodyPart bodyPart)
         {
             try
             {
-                if (activeInstance == null || __instance?.Player == null) return true;
+                if (activeInstance?.healthHooksReady != true || __instance?.Player == null) return true;
                 if (bodyPart != EBodyPart.Head && bodyPart != EBodyPart.Chest) return true;
                 if (__instance.Player.IsYourPlayer && activeInstance.hasExternalKeepMeAlive)
                     activeInstance.kmaCacheUntil = 0f;
-                if (TryDefenderLastStand(__instance)) return false;
                 if (activeInstance.CanInterceptLethal(__instance.Player, out var doll))
                 {
                     RestoreMinimumVitalHealth(__instance);
@@ -2055,10 +2215,9 @@ namespace Gfl2.Destroyer
         {
             try
             {
-                if (activeInstance == null || __instance?.Player == null) return true;
+                if (activeInstance?.healthHooksReady != true || __instance?.Player == null) return true;
                 if (__instance.Player.IsYourPlayer && activeInstance.hasExternalKeepMeAlive)
                     activeInstance.kmaCacheUntil = 0f;
-                if (TryDefenderLastStand(__instance)) return false;
                 if (activeInstance.CanInterceptLethal(__instance.Player, out var doll))
                 {
                     RestoreMinimumVitalHealth(__instance);
@@ -2074,7 +2233,7 @@ namespace Gfl2.Destroyer
         {
             try
             {
-                if (activeInstance == null || __instance?.Player == null) return true;
+                if (activeInstance?.healthHooksReady != true || __instance?.Player == null) return true;
                 if (activeInstance.IsInvulnerableOrDowned(__instance.Player))
                 {
                     damage = 0f;

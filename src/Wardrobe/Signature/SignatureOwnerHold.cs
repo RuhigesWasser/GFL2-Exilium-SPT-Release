@@ -20,7 +20,7 @@ namespace Gfl2.Destroyer
         private void BindEscortSignatureCache()
         {
             escortSignatureCache=Config.Bind("Performance","EscortSignatureCache",false,
-                "实验性队友专武离镜缓存。低档或内存保护生效时停用。 / Experimental offscreen escort weapon cache. Inactive on Low or under memory pressure.");
+                "队友专武离镜缓存\n实验性队友专武离镜缓存。低档或内存保护生效时停用。 / Experimental offscreen escort weapon cache. Inactive on Low or under memory pressure.");
         }
 
         private bool CanSleep(WorldDoll entry, Player local, Player player, float now)

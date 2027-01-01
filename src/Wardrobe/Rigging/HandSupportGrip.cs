@@ -470,29 +470,36 @@ namespace Gfl2.Destroyer
             p[first+2]=p[first+1]+q[first+1]*shape.FingerAxis[first+1];
         }
 
-        private int handleKey, foreEndKey;
+        // Reparenting a magazine can change the scan order. Keep the grip
+        // unless a support part or its role actually changed.
+        private HashSet<(int Id,bool Handle)> supportParts=new HashSet<(int,bool)>();
+        private HashSet<(int Id,bool Handle)> nextSupportParts=new HashSet<(int,bool)>();
+        private bool hasHandle;
         private int b25Surface=-1;
         private void TrackSupportGeometry(Transform root)
         {
-            int key=0;
+            nextSupportParts.Clear();
+            hasHandle=false;
             b25Surface=-1;
             for(int i=0;i<surfaces.Count;i++)
             {
                 var part=surfaces[i];
                 if(!part || !part.enabled || !part.gameObject.activeInHierarchy || !SupportBranch(part.transform,root))continue;
-                key=unchecked(key*31+part.GetInstanceID());
+                hasHandle=true;
+                nextSupportParts.Add((part.GetInstanceID(),true));
                 if(part.name.StartsWith("foregrip_all_zenit_b25u_rk_1_LOD",StringComparison.OrdinalIgnoreCase))
                     b25Surface=i;
             }
             // A handguard can finish loading after the receiver has already
             // been sampled. Invalidate that provisional seat, including its
             // motion history, but keep it across mere renderer reordering.
-            int guard=0;
             foreach(var part in foreEnds)
                 if(part && part.enabled && part.gameObject.activeInHierarchy)
-                    guard=unchecked(guard+part.GetInstanceID());
-            if(key==handleKey && guard==foreEndKey)return;
-            handleKey=key;foreEndKey=guard;
+                    nextSupportParts.Add((part.GetInstanceID(),false));
+            if(supportParts.SetEquals(nextSupportParts))return;
+            var previous=supportParts;
+            supportParts=nextSupportParts;
+            nextSupportParts=previous;
             retainedSurface[0]=null;sections[0]=null;chosen[0]=-1;preparedGrip[0]=default;
             consecutive[0]=0;nativeLocal[0]=default;
             haveShape[0]=false;settledPose[0]=default;neutralContact[0]=default;
@@ -521,7 +528,7 @@ namespace Gfl2.Destroyer
         private bool FindSupportGeometry(Matrix4x4 rig,Vector3 hand,out int found,out Vector3 center,out Vector3 extent)
         {
             found=-1;center=extent=default;
-            if(handleKey==0)return false;
+            if(!hasHandle)return false;
             Vector3 knuckles=rig.MultiplyVector(driver[11].position-driver[20].position);
             if(knuckles.z<.019f || knuckles.z<Mathf.Abs(knuckles.y)*.67f)return false;
             var middle=rig.MultiplyPoint3x4(driver[14].position);

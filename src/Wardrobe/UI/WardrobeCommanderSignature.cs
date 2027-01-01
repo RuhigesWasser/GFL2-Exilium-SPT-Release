@@ -31,36 +31,9 @@ namespace Gfl2.Destroyer
 
         private void OpenCommanderSignature()
         {
-            var book = plugin.Signatures;
-            if (book == null)
-            {
-                EnqueueSystemToast("指挥官幻化", "请先安装专武外观资源", "", "muted");
-                return;
-            }
-            try
-            {
-                commanderStore = plugin.CommanderPlans;
-                commanderTypes = commanderStore.Types;
-                commanderSaved = commanderStore.Load();
-                commanderPlan = commanderSaved.Copy();
-            }
-            catch (Exception e)
-            {
-                ClearCommanderSession();
-                Rendering.Plugin.Log?.LogWarning("Commander appearance: " + e);
-                EnqueueSystemToast("指挥官幻化", "无法读取幻化方案", "请检查专武目录和本地配置", "muted");
-                return;
-            }
-            StopVoiceAudition();
-            activeSlotKey = SelfKey;
-            signatureDoll = null;
-            signatureSaved = null;
-            commanderPreviewErrors.Clear();
-            screenState = RefitScreen.L2_Signature;
-            PlayUiSfx(ElmoSfx.PickerTick,.72f);
-            PreviewCommanderOwner();
-            SetCommanderCategory(commanderPlan.lastType, false);
-            RenderCurrentScreen(false,true,18f,0f);
+            PlayUiSfx(ElmoSfx.PickerTick, .55f);
+            EnqueueSystemToast("指挥官专武幻化", "暂未实装", "Demo 版暂未开放指挥官专武幻化", "muted");
+            return;
         }
 
         private void PreviewCommanderOwner()

@@ -62,7 +62,6 @@ public static partial class ExiliumLanguage
             UnityEngine.Object.DontDestroyOnLoad(source);
             UnityEngine.Object.DontDestroyOnLoad(candidate);
             face=candidate;
-            Debug.Log("[ExiliumLanguage] Menu font loaded: "+file);
         } catch (Exception ex) {
             failed=true;
             if(candidate) UnityEngine.Object.Destroy(candidate);

@@ -6,7 +6,6 @@ using UnityEngine;
 
 namespace Gfl2.Destroyer
 {
-    // Exilium owns raid charges and command windows. Only per-actor effects live here.
     // The optional adapter supplies these delegates so the wardrobe has no SAIN reference.
     public static class EchelonSkillEffects
     {
@@ -17,65 +16,19 @@ namespace Gfl2.Destroyer
         private sealed class Actor
         {
             internal EchelonMemberState Member;
-            internal bool Vanguard, Hidden, FirstShot, HeadPriority, MeleeBurst;
-            internal BurstSettings Burst;
-            internal Action RestoreSuppression;
+            internal bool Vanguard, Hidden, FirstShot;
             internal float LastTick;
-        }
-
-        // EFT shares preset categories across bots, even after BotSettingsComponents.Copy().
-        // Save the actual per-bot references, swap only private copies and put them back on exit.
-        private sealed class BurstSettings
-        {
-            internal readonly BotSettingsComponents File;
-            private readonly BotCoreSettings core;
-            private readonly BotGlobalLookData look;
-            private readonly BotGlobalAimingSettings aiming;
-            private readonly BotGlobalShootData shoot;
-
-            internal BurstSettings(BotSettingsComponents file)
-            {
-                File = file;
-                core = file.Core;
-                look = file.Look;
-                aiming = file.Aiming;
-                shoot = file.Shoot;
-                var c = EchelonRuntime.CopyCategory(core);
-                var l = EchelonRuntime.CopyCategory(look);
-                var a = EchelonRuntime.CopyCategory(aiming);
-                var s = EchelonRuntime.CopyCategory(shoot);
-                c.AccuratySpeed = 0.02f;
-                c.ScatteringPerMeter = c.ScatteringClosePerMeter = 0.007f;
-                l.BASE_RUNTIME_EFFECT_K = 0.015f;
-                a.BOTTOM_COEF = a.FIRST_CONTACT_ADD_SEC = 0f;
-                s.RECOIL_PER_METER *= 0.2f;
-                s.MAX_RECOIL_PER_METER *= 0.2f;
-                s.WAIT_NEXT_SINGLE_SHOT /= 1.9f;
-                s.BASE_AUTOMATIC_TIME *= 1.9f;
-                file.Core = c;
-                file.Look = l;
-                file.Aiming = a;
-                file.Shoot = s;
-            }
-
-            internal void Restore()
-            {
-                File.Core = core;
-                File.Look = look;
-                File.Aiming = aiming;
-                File.Shoot = shoot;
-            }
         }
 
         private sealed class Pressure
         {
-            internal float LightUntil, HeavyUntil, FearUntil;
+            internal float LightUntil, HeavyUntil;
             internal int Level;
             internal bool Native;
             internal Action Restore;
 
             internal int LevelAt(float now) =>
-                FearUntil > now ? 3 : HeavyUntil > now ? 2 : LightUntil > now ? 1 : 0;
+                HeavyUntil > now ? 2 : LightUntil > now ? 1 : 0;
 
             internal void SetLevel(BotOwner bot, int level)
             {
@@ -96,20 +49,20 @@ namespace Gfl2.Destroyer
                     {
                         // Respect SAIN Boss/Doll suppression immunity: if SainForceSuppression declines
                         // (returns null), do NOT fall back to native EFT modifiers on a SAIN bot.
-                        Restore = SainForceSuppression.Invoke(bot, level == 3 ? 30f : 16f);
+                        Restore = SainForceSuppression.Invoke(bot, 16f);
                         return;
                     }
                 }
 
                 var settings = bot.Settings?.Current;
                 if (settings == null) return;
-                float scatter = level == 3 ? 3f : level == 2 ? 2f : 1.35f;
+                float scatter = level == 2 ? 2f : 1.35f;
                 var mod = new BotSettingsInGameModif
                 {
                     ScatteringCoef = scatter,
                     PriorityScatteringCoef = scatter,
                     AccuratySpeedCoef = scatter,
-                    VisibleDistCoef = level == 3 ? 0.33f : 1f,
+                    VisibleDistCoef = 1f,
                     WaitInCoverCoef = level > 1 ? 2f : 1.25f
                 };
                 settings.Apply(mod, -1f);
@@ -121,18 +74,17 @@ namespace Gfl2.Destroyer
         private static readonly Dictionary<BotOwner, Actor> Actors = new Dictionary<BotOwner, Actor>();
         private static readonly Dictionary<BotOwner, Pressure> Targets = new Dictionary<BotOwner, Pressure>();
         private static readonly List<BotOwner> Expired = new List<BotOwner>();
-        private static int activeBurstCount;
         private static bool reportingHit;
 
-        public static void Tick(EchelonMemberState member, int roleTier, bool vanguardBurst, bool sniperHidden, bool meleeBurst)
+        internal static void Tick(EchelonMemberState member, bool sniperHidden)
         {
             var bot = member?.BotOwner;
             if (bot == null) return;
             var role = EchelonRuntime.RoleOf(member);
-            if (roleTier < 1 || !member.IsAlive || member.IsDowned ||
-                (role != EchelonRole.Vanguard && role != EchelonRole.Sniper && role != EchelonRole.Melee))
+            if (!member.IsAlive || member.IsDowned ||
+                (role != EchelonRole.Vanguard && role != EchelonRole.Sniper))
             {
-                RemoveActor(bot);
+                Actors.Remove(bot);
                 return;
             }
             if (!Actors.TryGetValue(bot, out var state))
@@ -140,48 +92,16 @@ namespace Gfl2.Destroyer
             state.LastTick = Time.time;
             state.Vanguard = role == EchelonRole.Vanguard;
             bool deployed = role == EchelonRole.Sniper && EchelonRuntime.IsOverwatchActive(member);
-            state.HeadPriority = deployed && roleTier >= 6;
             bool hidden = deployed && sniperHidden;
             if (hidden != state.Hidden) state.FirstShot = hidden;
             state.Hidden = hidden;
 
-            bool burst = state.Vanguard && roleTier >= 6 && vanguardBurst;
-            bool melee = role == EchelonRole.Melee && roleTier >= 6 && meleeBurst;
-            if (burst == (state.Burst != null) && melee == state.MeleeBurst) return;
-            if (state.Burst != null)
-            {
-                state.Burst.Restore();
-                state.Burst = null;
-                activeBurstCount = Math.Max(0, activeBurstCount - 1);
-            }
-            state.MeleeBurst = melee;
-            state.RestoreSuppression?.Invoke();
-            state.RestoreSuppression = null;
-            member.LastHeadRollAt = -99f;
-            if (burst)
-            {
-                var file = EchelonRuntime.EnsurePrivateBotFileSettings(bot);
-                if (file?.Core != null && file.Look != null && file.Aiming != null && file.Shoot != null)
-                {
-                    state.Burst = new BurstSettings(file);
-                    activeBurstCount++;
-                }
-            }
-            if (state.Burst != null || melee)
-                state.RestoreSuppression = SainForceSuppression?.Invoke(bot, 0f);
         }
 
-        private static void RemoveActor(BotOwner bot)
+        internal static void Forget(EchelonMemberState member)
         {
-            if (!Actors.TryGetValue(bot, out var actor)) return;
-            Actors.Remove(bot);
-            if (actor.Burst != null)
-            {
-                actor.Burst.Restore();
-                actor.Burst = null;
-                activeBurstCount = Math.Max(0, activeBurstCount - 1);
-            }
-            actor.RestoreSuppression?.Invoke();
+            var bot = member?.BotOwner;
+            if (!ReferenceEquals(bot, null)) Actors.Remove(bot);
         }
 
         public static void Advance()
@@ -192,7 +112,7 @@ namespace Gfl2.Destroyer
                 if (pair.Key == null || now - pair.Value.LastTick > 0.5f ||
                     pair.Value.Member.IsDowned || !pair.Value.Member.IsAlive)
                     Expired.Add(pair.Key);
-            foreach (var bot in Expired) RemoveActor(bot);
+            foreach (var bot in Expired) Actors.Remove(bot);
             Expired.Clear();
             foreach (var pair in Targets)
             {
@@ -207,57 +127,31 @@ namespace Gfl2.Destroyer
 
         public static void Reset()
         {
-            foreach (var actor in Actors.Values)
-            {
-                actor.Burst?.Restore();
-                actor.RestoreSuppression?.Invoke();
-            }
             foreach (var effect in Targets.Values) effect.Restore?.Invoke();
             Actors.Clear();
             Targets.Clear();
             Expired.Clear();
-            activeBurstCount = 0;
         }
-
-        public static bool IsVanguardBurst(BotOwner bot) =>
-            activeBurstCount > 0 && bot != null && Actors.TryGetValue(bot, out var actor) && actor.Burst != null;
-
-        public static bool IsBurstFile(BotSettingsComponents file)
-        {
-            if (activeBurstCount <= 0 || file == null) return false;
-            foreach (var actor in Actors.Values)
-                if (actor.Burst != null && ReferenceEquals(actor.Burst.File, file)) return true;
-            return false;
-        }
-
-        public static bool IsImmune(BotOwner bot) =>
-            bot != null && Actors.TryGetValue(bot, out var actor) && (actor.Burst != null || actor.MeleeBurst);
 
         public static bool IsVanguard(BotOwner bot) =>
             bot != null && Actors.TryGetValue(bot, out var actor) && actor.Vanguard;
 
-        public static bool PrioritizeHead(BotOwner bot) =>
-            bot != null && Actors.TryGetValue(bot, out var actor) && actor.HeadPriority;
-
-        public static bool IsFeared(BotOwner bot) =>
-            bot != null && Targets.TryGetValue(bot, out var p) && p.FearUntil > Time.time;
-
         public static bool IsSuppressed(Player target)
         {
             var bot = target?.AIData?.BotOwner;
-            if (bot == null || IsImmune(bot)) return false;
+            if (bot == null) return false;
             if (Targets.TryGetValue(bot, out var p) && p.LevelAt(Time.time) > 0) return true;
             return SainSuppressed?.Invoke(bot) ?? (bot.Memory?.IsUnderFire == true);
         }
 
-        public static void Suppress(Player target, Player attacker, float seconds, bool fear)
+        public static void Suppress(Player target, Player attacker, float seconds)
         {
             var bot = target?.AIData?.BotOwner;
             if (bot == null || attacker == null || !(seconds > 0f) || target.HealthController?.IsAlive != true ||
                 EchelonRuntime.IsForbiddenNeutralTarget(target)) return;
             var source = attacker.AIData?.BotOwner;
-            bool light = !fear && (IsVanguard(source) || (EchelonRuntime.TryGetMemberByBot(source, out var member) &&
-                EchelonRuntime.RoleOf(member) == EchelonRole.Vanguard));
+            bool light = IsVanguard(source) || (EchelonRuntime.TryGetMemberByBot(source, out var member) &&
+                EchelonRuntime.RoleOf(member) == EchelonRole.Vanguard);
             if (light && SainSuppressed?.Invoke(bot) != null)
             {
                 SainAddSuppression?.Invoke(bot, attacker);
@@ -268,15 +162,14 @@ namespace Gfl2.Destroyer
                 if (level != lp.Level) lp.SetLevel(bot, level);
                 return;
             }
-            ApplyPressure(bot, attacker, seconds, fear, light, false);
+            ApplyPressure(bot, attacker, seconds, light, false);
         }
 
-        private static void ApplyPressure(BotOwner bot, Player attacker, float seconds, bool fear, bool light, bool nearMiss)
+        private static void ApplyPressure(BotOwner bot, Player attacker, float seconds, bool light, bool nearMiss)
         {
             float now = Time.time;
             if (!Targets.TryGetValue(bot, out var p)) Targets[bot] = p = new Pressure();
-            if (fear) p.FearUntil = Mathf.Max(p.FearUntil, now + seconds);
-            else if (light) p.LightUntil = Mathf.Max(p.LightUntil, now + seconds);
+            if (light) p.LightUntil = Mathf.Max(p.LightUntil, now + seconds);
             else p.HeavyUntil = Mathf.Max(p.HeavyUntil, now + seconds);
             int level = p.LevelAt(now);
             if (level == p.Level) return;
@@ -291,15 +184,9 @@ namespace Gfl2.Destroyer
                 finally { reportingHit = false; }
             }
             bot.ShootData?.EndShoot();
-            bot.ShootData?.BlockFor(light ? 0.15f : fear ? 1.2f : 0.6f);
+            bot.ShootData?.BlockFor(light ? 0.15f : 0.6f);
             if (light) return;
             bot.DangerPointsData?.AddPointOfDanger(new PlaceForCheck(attacker.Position, PlaceForCheckType.danger), true);
-            if (!fear || bot.Covers == null) return;
-            var away = bot.Position - attacker.Position;
-            away.y = 0f;
-            var cover = bot.Covers.GetFreeClosePoint(bot.Position + away.normalized * 10f, 25f, false);
-            if (cover != null && (cover.Position - attacker.Position).sqrMagnitude > away.sqrMagnitude)
-                bot.GoToPoint(cover);
         }
 
         private static void NearMiss(BotOwner ____owner, IPlayer __0)
@@ -309,7 +196,7 @@ namespace Gfl2.Destroyer
                 EchelonRuntime.IsForbiddenNeutralTarget(____owner.GetPlayer) ||
                 attacker.AIData.BotOwner.BotsGroup?.IsEnemy(____owner.GetPlayer) != true ||
                 SainSuppressed?.Invoke(____owner) != null) return;
-            ApplyPressure(____owner, attacker, 1.5f, false, true, true);
+            ApplyPressure(____owner, attacker, 1.5f, true, true);
         }
 
         // Both vanilla and SAIN ultimately check VisibleDist + GetAdditionalSensorDistance.
@@ -332,32 +219,17 @@ namespace Gfl2.Destroyer
             if (IsHidden(__instance)) __result *= 0.75f;
         }
 
-        private static void AimTime(BotOwner ____owner, ref float __result)
+        private static void AimTime(BotAimingData __instance, BotOwner ____owner, ref float __result)
         {
             if (____owner != null && Actors.TryGetValue(____owner, out var actor) && actor.FirstShot)
                 __result *= 0.8f;
+            __result = EchelonRuntime.OpeningAimDuration416(__instance, __result);
         }
 
         private static void Shot(BotOwner ____owner)
         {
             if (____owner == null) return;
             if (Actors.TryGetValue(____owner, out var actor)) actor.FirstShot = false;
-            if (Targets.TryGetValue(____owner, out var p) && p.Native && p.FearUntil > Time.time)
-                ____owner.ShootData?.BlockFor(Mathf.Min(0.65f, p.FearUntil - Time.time));
-        }
-
-        private static void AimSettings(BotOwner ____owner, ref BotGlobalAimingSettings __result)
-        {
-            // BotAimingData caches the template when the bot is created.
-            if (IsVanguardBurst(____owner)) __result = ____owner.Settings.FileSettings.Aiming;
-        }
-
-        private static bool AllowAimPunch(BotOwner ____owner) => !IsImmune(____owner);
-
-        private static void VisibleHead(EnemyInfo __instance, ref Vector3 __result)
-        {
-            if (PrioritizeHead(__instance.Owner) && EchelonRuntime.TryVisibleHead(__instance, out var point))
-                __result = point;
         }
 
         private static void BeforeScatter(float ____curScatering, out float __state) => __state = ____curScatering;
@@ -391,11 +263,7 @@ namespace Gfl2.Destroyer
             }
             Hook(typeof(EnemyInfo), "GetAdditionalSensorDistance", nameof(SensorDistance), priority: Priority.Last);
             Hook(typeof(EnemyInfo), "GetVisibilityChangeSpeedK", nameof(VisionSpeed));
-            Hook(typeof(EnemyInfo), "GetVisiblePartToShoot", nameof(VisibleHead));
-            Hook(typeof(EnemyInfo), "GetPartToShoot", nameof(VisibleHead));
             Hook(typeof(BotAimingData), "CalcTimeShoot", nameof(AimTime));
-            Hook(typeof(BotAimingData), "get_AimingSettings", nameof(AimSettings));
-            Hook(typeof(BotAimingData), "GetHit", prefix: nameof(AllowAimPunch));
             Hook(typeof(ShootData), "ShootDoneWeapon", nameof(Shot));
             Hook(typeof(BotScatteringData), "ShootDone", nameof(AfterScatter), nameof(BeforeScatter));
             Hook(typeof(BotMemory), "SetUnderFire", nameof(NearMiss));

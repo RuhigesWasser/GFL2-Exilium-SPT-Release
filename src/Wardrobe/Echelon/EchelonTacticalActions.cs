@@ -37,25 +37,43 @@ namespace Gfl2.Destroyer
         public static void ClearTacticalAndCombatOrders(EchelonMemberState m)
         {
             if (m == null) return;
-            m.TacticalAction = EchelonTacticalActionType.None;
-            m.TacticalActionUntil = 0f;
-            m.TacticalGrenadeThrown = false;
-            m.TacticalThrowAttempts = 0;
-            m.TacticalDoor = null;
-            m.BreachRole = EchelonBreachRole.None;
-            m.BreachPartner = null;
-            m.BreachDoorOpenedAt = -1f;
-            m.NextBreachInteractAt = 0f;
-            m.PendingSupplyItem = null;
-            m.PendingSupplyCategory = EchelonSupplyCategory.Auto;
-            m.PendingSupplyDropCount = 0;
-            m.SupplyDropInFlight = false;
-            m.SupplyDropSeq++;
+            ClearTacticalActionOnly(m);
+            ClearCombatOrder416(m);
+        }
+
+        internal static void ClearCombatOrder416(EchelonMemberState m)
+        {
+            if (m.CombatOrder != EchelonCombatOrderType.None)
+            {
+                try { m.BotOwner?.ShootData?.EndShoot(); } catch { }
+            }
             m.CombatOrder = EchelonCombatOrderType.None;
             m.CombatOrderUntil = 0f;
+            m.CombatOrderPoint = default;
             m.FocusTargetPlayer = null;
             m.LastFocusSyncAt = -99f;
             m.SuppressInitDone = false;
+        }
+
+        internal static void SetCombatOrder416(EchelonMemberState m, Player focus, Vector3 point, float now)
+        {
+            bool renew = focus != null && m.CombatOrder == EchelonCombatOrderType.FocusFire &&
+                now < m.CombatOrderUntil && ReferenceEquals(m.FocusTargetPlayer, focus);
+            if (!renew)
+            {
+                CancelIntent416(m);
+                ClearCombatOrder416(m);
+                m.CommandIssuedTime = now;
+            }
+            else if ((m.CombatOrderPoint - point).sqrMagnitude >= 1f) m.LastFocusSyncAt = -99f;
+
+            // The previous 7.5 s regroup would consume an entire 6.5 s suppression.
+            // Actual leash, emergency recall and rescue are still evaluated separately.
+            if (m.Order == EchelonOrder.Follow && !IsCommanderDowned) m.UrgentRegroupUntil = 0f;
+            m.CombatOrder = focus != null ? EchelonCombatOrderType.FocusFire : EchelonCombatOrderType.SuppressPoint;
+            m.FocusTargetPlayer = focus;
+            m.CombatOrderPoint = point;
+            m.CombatOrderUntil = now + (focus != null ? 12f : 6.5f);
         }
 
         public static bool HasActiveTacticalAction(EchelonMemberState m)
@@ -81,25 +99,20 @@ namespace Gfl2.Destroyer
 
         public static bool HasActiveCombatOrder(EchelonMemberState m)
         {
-            if (m == null || !m.IsAlive || m.IsDowned || m.HasUrgentRescueTask || m.IsBagOpenByCommander || ShouldEnforceHoldFireLayer(m))
-                return false;
-            if (m.CombatOrder == EchelonCombatOrderType.None) return false;
+            if (m == null || m.CombatOrder == EchelonCombatOrderType.None) return false;
             if (Time.time >= m.CombatOrderUntil)
             {
-                try { m.BotOwner?.ShootData?.EndShoot(); } catch { }
-                m.CombatOrder = EchelonCombatOrderType.None;
-                m.FocusTargetPlayer = null;
-                m.SuppressInitDone = false;
+                ClearCombatOrder416(m);
                 return false;
             }
+            if (!m.IsAlive || m.IsDowned || m.HasUrgentRescueTask || m.IsBagOpenByCommander || ShouldEnforceHoldFireLayer(m))
+                return false;
             if (m.CombatOrder == EchelonCombatOrderType.FocusFire)
             {
                 var t = m.FocusTargetPlayer;
-                if (t == null || t.HealthController == null || !t.HealthController.IsAlive)
+                if (t == null || !Hostile416(m, t))
                 {
-                    try { m.BotOwner?.ShootData?.EndShoot(); } catch { }
-                    m.CombatOrder = EchelonCombatOrderType.None;
-                    m.FocusTargetPlayer = null;
+                    ClearCombatOrder416(m);
                     return false;
                 }
             }
@@ -109,23 +122,31 @@ namespace Gfl2.Destroyer
         private static void SyncFocusFireTarget(EchelonMemberState m, Player targetPlayer)
         {
             if (m?.BotOwner == null || targetPlayer == null) return;
-            float now = Time.time;
-            if (now - m.LastFocusSyncAt < 0.35f) return;
-            m.LastFocusSyncAt = now;
+            // Share each new bearing once. Repeating a sense report at 0.35 s
+            // intervals competes with native sightings, including another seat's.
+            if (m.LastFocusSyncAt >= 0f || AlliedBotsGroup == null) return;
             try
             {
-                if (AlliedBotsGroup != null)
+                if (AlliedBotsGroup.IsAlly(targetPlayer) || !AlliedBotsGroup.IsEnemy(targetPlayer) ||
+                    IsForbiddenNeutralTarget(targetPlayer) || IsPlayerDowned(targetPlayer)) return;
+                m.LastFocusSyncAt = Time.time;
+                var contacts = m.BotOwner.EnemiesController?.EnemyInfos;
+                if (contacts != null && contacts.TryGetValue(targetPlayer, out var live) && live != null &&
+                    ReferenceEquals(live.Person, targetPlayer) && live.IsVisible) return;
+                foreach (var other in activeList)
                 {
-                    AlliedBotsGroup.AddEnemy(targetPlayer, EBotEnemyCause.addCauseGroup);
-                    AlliedBotsGroup.ReportAboutEnemy(targetPlayer, EEnemyPartVisibleType.Visible, m.BotOwner);
-                    AlliedBotsGroup.SetEnemyPos(targetPlayer, targetPlayer.Position, targetPlayer.Position + Vector3.up * 1.25f, EEnemyPartVisibleType.Visible);
+                    if (other == null || other == m || !other.IsAlive || other.IsDowned) continue;
+                    var seen = other.BotOwner?.EnemiesController?.EnemyInfos;
+                    if (seen != null && seen.TryGetValue(targetPlayer, out var sight) && sight != null &&
+                        ReferenceEquals(sight.Person, targetPlayer) && sight.IsVisible) return;
+                    if (other.CombatOrder == EchelonCombatOrderType.FocusFire &&
+                        ReferenceEquals(other.FocusTargetPlayer, targetPlayer) && other.LastFocusSyncAt >= 0f &&
+                        Time.time - other.LastFocusSyncAt < 0.35f &&
+                        (m.CombatOrderPoint - other.CombatOrderPoint).sqrMagnitude < 1f) return;
                 }
-                if (m.BotOwner.EnemiesController?.EnemyInfos != null &&
-                    m.BotOwner.EnemiesController.EnemyInfos.TryGetValue(targetPlayer, out var ei) && ei != null &&
-                    m.BotOwner.Memory != null)
-                {
-                    m.BotOwner.Memory.GoalEnemy = ei;
-                }
+                AlliedBotsGroup.ReportAboutEnemy(targetPlayer, EEnemyPartVisibleType.Sence, m.BotOwner);
+                AlliedBotsGroup.SetEnemyPos(targetPlayer, m.CombatOrderPoint, m.CombatOrderPoint + Vector3.up * 1.25f, EEnemyPartVisibleType.Sence);
+                // Only the combat controller may change the goal after checking sight.
             }
             catch { }
         }
@@ -133,10 +154,7 @@ namespace Gfl2.Destroyer
         /// <summary>
         /// Decides whether Priority 125 (`EchelonCombatOrderLayer`) should take direct aim/fire control:
         ///   - SuppressPoint: always owns firing until duration expires.
-        ///   - FocusFire: always syncs `GoalEnemy` onto Commander's marked hostile (throttled 0.35s), and takes
-        ///     direct Priority-125 firing lock ONLY when the target is visible &amp; shootable (or while anchored in
-        ///     HoldPosition/MoveToPoint). When a mobile Doll loses LOS, Layer 125 yields to SAIN (40..99) with
-        ///     `GoalEnemy` locked so SAIN peeks/flanks/takes cover instead of freezing staring at a wall!
+        ///   - FocusFire: observe the marked bearing and wait for a personal line of fire.
         /// </summary>
         public static bool ShouldRunCombatOrderLayer(EchelonMemberState m)
         {
@@ -147,8 +165,7 @@ namespace Gfl2.Destroyer
                 var role = RoleOf(m);
                 if (role == EchelonRole.Sniper || role == EchelonRole.Melee)
                 {
-                    m.CombatOrder = EchelonCombatOrderType.None;
-                    m.SuppressInitDone = false;
+                    ClearCombatOrder416(m);
                     return false;
                 }
                 return true;
@@ -159,29 +176,19 @@ namespace Gfl2.Destroyer
                 var targetPlayer = m.FocusTargetPlayer;
                 if (targetPlayer == null) return false;
 
-                // Never tunnel-vision a distant FocusFire mark while an unengaged flanker rushes within <=10m
-                if (HasCloseCqbContact(m, 10f, 5f, out var cqbThreat) &&
-                    cqbThreat?.Person != null && !ReferenceEquals(cqbThreat.Person, targetPlayer))
-                {
-                    return false;
-                }
-
                 SyncFocusFireTarget(m, targetPlayer);
-
                 var bot = m.BotOwner;
                 if (bot == null) return false;
-                bool sniperRangeBlocked = RoleOf(m) == EchelonRole.Sniper &&
-                                          !IsOverwatchActive(m) &&
-                                          (targetPlayer.Position - m.Player.Position).sqrMagnitude > 100f * 100f;
-                if (sniperRangeBlocked) return false;
-
-                if (bot.EnemiesController?.EnemyInfos != null &&
-                    bot.EnemiesController.EnemyInfos.TryGetValue(targetPlayer, out var ei) && ei != null)
+                bool visible = false;
+                if (bot.EnemiesController?.EnemyInfos?.TryGetValue(targetPlayer, out var seen) == true &&
+                    ReferenceEquals(seen?.Person, targetPlayer) && PersonalContact416(m, seen))
                 {
-                    if (ei.IsVisible && ei.CanShoot)
-                        return true;
+                    visible = true;
+                    m.CombatOrderPoint = seen.CurrPosition;
                 }
-
+                if (RoleOf(m) == EchelonRole.Sniper && !IsOverwatchActive(m) &&
+                    (m.CombatOrderPoint - m.Player.Position).sqrMagnitude > 100f * 100f) return false;
+                if (visible || m.Order == EchelonOrder.Follow) return true;
                 // Anchored Dolls (HoldPosition / MoveToPoint / SniperOverwatch) stay focused on the marked angle;
                 // mobile Dolls yield to SAIN so they can flank, peek, or take cover when LOS breaks!
                 return m.Order == EchelonOrder.HoldPosition || m.Order == EchelonOrder.MoveToPoint;
@@ -346,7 +353,7 @@ namespace Gfl2.Destroyer
             if (TryThrowTypedGrenade(rescuer, ThrowWeapType.smoke_grenade, smokeTarget, requireHumanSafe10m: false))
             {
                 rescuer.LastRescueSmokeAt = now;
-                EchelonRaidManager.NotificationManagerClass_Notify(rescuer.Nickname + " · 已向伤员方向投掷掩护烟雾！");
+                EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(rescuer) + ExiliumLanguage.Choice(" · 已向伤员方向投掷掩护烟雾！", " · Smoke deployed near the casualty."));
                 return true;
             }
             return false;
@@ -360,7 +367,8 @@ namespace Gfl2.Destroyer
         /// </summary>
         public static void TickTacticalAction(EchelonMemberState m)
         {
-            if (!HasActiveTacticalAction(m)) return;
+            if (!HasActiveTacticalAction(m) || !ClaimAction416(m)) return;
+            if (m.Intent.Contact != null || m.Intent.Search || m.CombatStep.Active) CancelIntent416(m);
             var bot = m.BotOwner;
             if (bot == null) return;
             float now = Time.time;
@@ -426,7 +434,7 @@ namespace Gfl2.Destroyer
                     if (m.TacticalThrowAttempts >= 3 || now >= m.TacticalActionUntil - 1.0f)
                     {
                         ClearTacticalActionOnly(m);
-                        EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 投雷弹道受阻或友军过近，已取消投掷");
+                        EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + ExiliumLanguage.Choice(" · 投雷弹道受阻或友军过近，已取消投掷", " · Grenade cancelled. Throw blocked or ally too close."));
                     }
                 }
                 return;
@@ -443,7 +451,7 @@ namespace Gfl2.Destroyer
                 if (door.DoorState == EDoorState.Locked || door.DoorState == EDoorState.None)
                 {
                     ClearTacticalActionOnly(m);
-                    EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 房门已上锁，无法打开");
+                    EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + ExiliumLanguage.Choice(" · 房门已上锁，无法打开", " · Door locked. Unable to open."));
                     return;
                 }
                 Vector3 standPos = ResolveDoorApproachPoint(door, m.Player.Position);
@@ -473,7 +481,7 @@ namespace Gfl2.Destroyer
                     bool isBreacher = m.BreachRole == EchelonBreachRole.Breacher;
                     ClearTacticalActionOnly(m);
                     if (locked && isBreacher)
-                        EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 目标房门已上锁，破门中止！");
+                        EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + ExiliumLanguage.Choice(" · 目标房门已上锁，破门中止！", " · Door locked. Breach cancelled."));
                     return;
                 }
 
@@ -692,6 +700,36 @@ namespace Gfl2.Destroyer
             }
         }
 
+        private static void RepositionForMark416(EchelonMemberState m, float now)
+        {
+            var role = RoleOf(m);
+            var bot = m.BotOwner;
+            if (m.Order != EchelonOrder.Follow || m.Lock != EchelonLock.None || m.LeashRecallActive ||
+                m.ReturnFire || m.HoldFire || m.HasUrgentRescueTask || bot.Medecine?.Using == true ||
+                role == EchelonRole.Medic || role == EchelonRole.Melee || IsMemberBusyWithGrenade(m))
+            {
+                bot.Mover?.Stop();
+                return;
+            }
+            if (now < m.Intent.NextRepair) return;
+            m.Intent.NextRepair = now + 1f;
+            var here = m.Player.Position;
+            var leader = m.Commander.Position;
+            var point = m.CombatOrderPoint + Vector3.up * 1.25f;
+            var side = Vector3.Cross(Vector3.up, point - here).normalized * (m.Seat % 2 == 0 ? 2.6f : -2.6f);
+            float radius = Mathf.Min(CombatPursuitRadius(role), m.Commander.Physical?.Sprinting == true ? 13f : 19f);
+            for (int i = 0; i < 2; ++i)
+            {
+                if (!IsCandidateSafeAndReachable(here, here + (i == 0 ? side : -side), .75f, 1.5f, out var post) ||
+                    (post - leader).sqrMagnitude > radius * radius || IsOccupiedFollowSlot(m, post, leader, now) ||
+                    ObstructsStep(here, post, point, leader) ||
+                    !EchelonTacticalSight.Clear(post + Vector3.up * 1.35f, point)) continue;
+                IssueReliableBotMove(bot, post, true);
+                return;
+            }
+            bot.Mover?.Stop();
+        }
+
         /// <summary>
         /// Priority 125 (`EchelonCombatOrderLayer`) execution pump:
         ///   - FocusFire: locks GoalEnemy onto Commander's marked hostile and engages immediately.
@@ -699,7 +737,7 @@ namespace Gfl2.Destroyer
         /// </summary>
         public static void TickCombatOrder(EchelonMemberState m)
         {
-            if (!HasActiveCombatOrder(m)) return;
+            if (!HasActiveCombatOrder(m) || !ClaimAction416(m)) return;
             var bot = m.BotOwner;
             if (bot == null) return;
             float now = Time.time;
@@ -709,36 +747,74 @@ namespace Gfl2.Destroyer
                 var targetPlayer = m.FocusTargetPlayer;
                 if (targetPlayer == null || targetPlayer.HealthController == null || !targetPlayer.HealthController.IsAlive)
                 {
-                    m.CombatOrder = EchelonCombatOrderType.None;
-                    m.FocusTargetPlayer = null;
+                    m.Intent.Target = null;
+                    m.Intent.WatchFrame = -1;
+                    m.Intent.ClearVerifiedAim();
+                    ClearCombatOrder416(m);
                     return;
                 }
 
                 try
                 {
                     SyncFocusFireTarget(m, targetPlayer);
-                    if (bot.EnemiesController?.EnemyInfos != null &&
-                        bot.EnemiesController.EnemyInfos.TryGetValue(targetPlayer, out var ei) && ei != null)
+                    var contacts = bot.EnemiesController?.EnemyInfos;
+                    EnemyInfo selected = null;
+                    if (contacts != null)
                     {
-                        if (bot.Memory != null) bot.Memory.GoalEnemy = ei;
-                        if (ei.IsVisible && ei.CanShoot)
+                        if (contacts.TryGetValue(targetPlayer, out var marked) &&
+                            ReferenceEquals(marked?.Person, targetPlayer) && PersonalContact416(m, marked))
                         {
-                            EnsureEchelonMovementAuthority(bot);
-                            if (bot.BotLay != null && bot.BotLay.IsLay) bot.BotLay.IsLay = false;
-                            bot.Sprint(false, false);
-                            bot.Mover?.Stop();
-                            Vector3 aimPos = ResolveAimPointWithHeadPriority(m, ei);
-                            AimAndFire(m, bot, aimPos, ei);
-                            return;
+                            m.CombatOrderPoint = marked.CurrPosition;
+                            selected = marked;
+                        }
+                        foreach (var pair in contacts)
+                        {
+                            var near = pair.Value;
+                            if (near == null || near.Distance > 10f || !near.CanShoot ||
+                                selected != null && selected.CanShoot && selected.Distance <= near.Distance ||
+                                !PersonalContact416(m, near)) continue;
+                            selected = near;
                         }
                     }
-                    bot.ShootData?.EndShoot();
-                    if (m.Order == EchelonOrder.HoldPosition || m.Order == EchelonOrder.MoveToPoint)
+                    EnsureEchelonMovementAuthority(bot);
+                    bot.Sprint(false, false);
+                    if (m.Player?.Physical?.Sprinting == true) m.Player.EnableSprint(false);
+                    if (selected != null)
                     {
-                        bot.Sprint(false, false);
-                        bot.Mover?.Stop();
+                        m.Intent.Target = selected;
+                        SetGoalEnemyScoped416(bot.Memory, selected);
+                        if (bot.BotLay != null && bot.BotLay.IsLay) bot.BotLay.IsLay = false;
+                        string targetPid = selected.Person?.ProfileId ?? "";
+                        if (!string.Equals(m.CqbSightEnemyId, targetPid, StringComparison.Ordinal))
+                        {
+                            m.CqbSightEnemyId = targetPid;
+                            m.CqbSightStartTime = now;
+                        }
+                        if (!TrySelectVerifiedAimPoint416(m, selected, out Vector3 aim, out string blockReason))
+                        {
+                            bot.ShootData?.EndShoot();
+                            m.FriendlyBlocked = true;
+                            m.Intent.WatchFrame = Time.frameCount;
+                            bot.Steering?.LookToPoint(ResolveTrackingPoint416(selected), CombatTurnSpeed416(m));
+                            WaitingForFire(m, selected, blockReason);
+                            if (ReferenceEquals(selected.Person, targetPlayer))
+                                RepositionForMark416(m, now);
+                            else bot.Mover?.Stop();
+                            return;
+                        }
+                        m.FriendlyBlocked = false;
+                        AimAndFire(m, bot, aim, selected, allowPointFire: true);
+                        if (m.FriendlyBlocked && ReferenceEquals(selected.Person, targetPlayer))
+                            RepositionForMark416(m, now);
+                        else bot.Mover?.Stop();
+                        return;
                     }
-                    bot.Steering?.LookToPoint(targetPlayer.Position + Vector3.up * 1.25f);
+                    m.Intent.Target = null;
+                    m.FriendlyBlocked = false;
+                    bot.ShootData?.EndShoot();
+                    RepositionForMark416(m, now);
+                    m.Intent.WatchFrame = Time.frameCount;
+                    bot.Steering?.LookToPoint(m.CombatOrderPoint + Vector3.up * 1.25f, CombatTurnSpeed416(m));
                 }
                 catch { }
                 return;
@@ -749,14 +825,17 @@ namespace Gfl2.Destroyer
                 var role = RoleOf(m);
                 if (role == EchelonRole.Sniper || role == EchelonRole.Melee)
                 {
-                    try { bot.ShootData?.EndShoot(); } catch { }
-                    m.CombatOrder = EchelonCombatOrderType.None;
-                    m.SuppressInitDone = false;
+                    m.Intent.Target = null;
+                    m.Intent.WatchFrame = -1;
+                    m.Intent.ClearVerifiedAim();
+                    ClearCombatOrder416(m);
                     return;
                 }
                 EnsureEchelonMovementAuthority(bot);
+                m.Intent.Target = null;
                 if (bot.BotLay != null && bot.BotLay.IsLay) bot.BotLay.IsLay = false;
                 bot.Sprint(false, false);
+                if (m.Player?.Physical?.Sprinting == true) m.Player.EnableSprint(false);
                 bot.Mover?.Stop();
                 bot.SetPose(0.55f);
 
@@ -787,8 +866,13 @@ namespace Gfl2.Destroyer
 
     internal sealed partial class EchelonRaidManager
     {
-        private static Player FindCrosshairHostile(Player mainPlayer, Ray ray, float maxDist, out Vector3 lockPoint)
+        private static Player FindCrosshairHostile(Player mainPlayer, Ray ray, float maxDist, out Vector3 lockPoint) =>
+            FindCrosshairTarget(mainPlayer, ray, maxDist, out lockPoint, out _);
+
+        private static Player FindCrosshairTarget(Player mainPlayer, Ray ray, float maxDist,
+            out Vector3 lockPoint, out bool protectedPoint)
         {
+            protectedPoint = false;
             lockPoint = default;
             var world = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
             var players = world?.AllAlivePlayersList;
@@ -798,14 +882,25 @@ namespace Gfl2.Destroyer
             for (int i = 0; i < players.Count; i++)
             {
                 var p = players[i];
-                if (p == null || ReferenceEquals(p, mainPlayer) || !p.IsAI ||
-                    p.HealthController?.IsAlive != true || EchelonRuntime.IsEchelonProfile(p.ProfileId) ||
-                    EchelonRuntime.IsForbiddenNeutralTarget(p)) continue;
+                if (p == null || ReferenceEquals(p, mainPlayer) || p.HealthController?.IsAlive != true) continue;
                 if ((p.Position - mainPlayer.Position).sqrMagnitude > maxDist * maxDist) continue;
                 EchelonTacticalSight.BodyPoints(p, out var chest, out var head);
                 bool torso = EchelonTacticalSight.TryAimPart(ray, chest, ref bestAngle);
                 bool face = head != chest && EchelonTacticalSight.TryAimPart(ray, head, ref bestAngle);
                 if (!torso && !face) continue;
+                // Evaluate the nearest angular hit before allowing automatic point
+                // suppression. A protected actor under the crosshair is not empty ground.
+                var enemyGroup = p.AIData?.BotOwner?.BotsGroup;
+                protectedPoint = !p.IsAI || EchelonRuntime.IsEchelonProfile(p.ProfileId) ||
+                    EchelonRuntime.IsPlayerDowned(p) || EchelonRuntime.IsForbiddenNeutralTarget(p) ||
+                    EchelonRuntime.AlliedBotsGroup?.IsAlly(p) == true || enemyGroup == null ||
+                    enemyGroup.IsAlly(mainPlayer) || !IsWildHostileToCommander(p, enemyGroup, mainPlayer);
+                if (protectedPoint)
+                {
+                    best = null;
+                    lockPoint = default;
+                    continue;
+                }
                 lockPoint = face ? head : chest;
                 best = p;
             }
@@ -826,8 +921,14 @@ namespace Gfl2.Destroyer
             int mask = EchelonRuntime.SelectSeats(target);
             if (overrideSeatMask != 0) mask &= overrideSeatMask;
 
-            Player focusEnemy = !forceSuppress ? FindCrosshairHostile(mainPlayer,
-                EchelonTacticalSight.AimRay(mainPlayer), EchelonTacticalSight.FocusRange, out _) : null;
+            var picked = FindCrosshairTarget(mainPlayer, EchelonTacticalSight.AimRay(mainPlayer),
+                EchelonTacticalSight.FocusRange, out _, out var protectedPoint);
+            if (protectedPoint)
+            {
+                NotificationManagerClass_Notify(ExiliumLanguage.Active ? "Non-hostile target. Order cancelled." : "准星处为非敌对目标，已取消指令");
+                return;
+            }
+            Player focusEnemy = forceSuppress ? null : picked;
             if (forceFocus && focusEnemy == null)
             {
                 NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"No visible target within {EchelonTacticalSight.FocusRange:F0} m." : $"准星 {EchelonTacticalSight.FocusRange:F0} 米内未发现可见的敌方目标"));
@@ -846,11 +947,8 @@ namespace Gfl2.Destroyer
                     int bit = 1 << (m.Seat - 1);
                     if ((mask & bit) == 0 || !m.IsAlive || m.IsDowned || EchelonRuntime.ShouldEnforceHoldFireLayer(m)) continue;
                     if (EchelonRuntime.RoleOf(m) == EchelonRole.Melee) continue;
-                    m.CombatOrder = EchelonCombatOrderType.FocusFire;
-                    m.FocusTargetPlayer = focusEnemy;
-                    m.LastFocusSyncAt = -99f;
-                    m.CombatOrderUntil = now + 12.0f;
-                    m.CommandIssuedTime = now;
+                    if (m.HasUrgentRescueTask || m.IsBagOpenByCommander || !EchelonRuntime.Hostile416(m, focusEnemy)) continue;
+                    EchelonRuntime.SetCombatOrder416(m, focusEnemy, focusEnemy.Position, now);
                     applied++;
                     appliedMask |= bit;
                     if (firstResponder == null) firstResponder = m;
@@ -861,6 +959,7 @@ namespace Gfl2.Destroyer
                 if (applied > 0)
                 {
                     EchelonRuntime.SetOrderBeacon(appliedMask, "Combat", focusEnemy.Position, (ExiliumLanguage.Active ? "Focus target" : "🎯 集火目标"), new Color(1.0f, 0.28f, 0.22f, 0.96f), 5.0f);
+                    if (fromVoicePhrase) spokenOrderSeats = appliedMask;
                     if (!fromVoicePhrase)
                     {
                         EmitCommanderOrderFeedback(mainPlayer, EInteraction.ThereGesture, "Order_PushAssault",
@@ -879,11 +978,8 @@ namespace Gfl2.Destroyer
                 if ((mask & bit) == 0 || !m.IsAlive || m.IsDowned || EchelonRuntime.ShouldEnforceHoldFireLayer(m)) continue;
                 var role = EchelonRuntime.RoleOf(m);
                 if (role == EchelonRole.Melee || role == EchelonRole.Sniper) continue;
-                m.CombatOrder = EchelonCombatOrderType.SuppressPoint;
-                m.CombatOrderPoint = suppressPt;
-                m.CombatOrderUntil = now + 6.5f;
-                m.SuppressInitDone = false;
-                m.CommandIssuedTime = now;
+                if (m.HasUrgentRescueTask || m.IsBagOpenByCommander) continue;
+                EchelonRuntime.SetCombatOrder416(m, null, suppressPt, now);
                 applied++;
                 appliedMask |= bit;
                 if (firstResponder == null) firstResponder = m;
@@ -894,6 +990,7 @@ namespace Gfl2.Destroyer
             if (applied > 0)
             {
                 EchelonRuntime.SetOrderBeacon(appliedMask, "Combat", suppressPt, (ExiliumLanguage.Active ? "Suppress here" : "🔥 定点压制"), new Color(1.0f, 0.62f, 0.16f, 0.96f), 6.0f);
+                if (fromVoicePhrase) spokenOrderSeats = appliedMask;
                 if (!fromVoicePhrase)
                 {
                     EmitCommanderOrderFeedback(mainPlayer, EInteraction.ThereGesture, "Order_PushAssault",
@@ -1001,6 +1098,7 @@ namespace Gfl2.Destroyer
             NotificationManagerClass_Notify(
                 (ExiliumLanguage.Active ? $"Snipers assigned: {applied} ({aimDist:F0}m · R{priorityZoneRadius:F0}m) until new orders." : $"【狙击优先攻击】{applied} 名狙击队员已锁定目标区域（{aimDist:F0}m · R{priorityZoneRadius:F0}m · 持续至下达新指令）！"));
 
+            if (fromVoicePhrase) spokenOrderSeats = appliedMask;
             if (!fromVoicePhrase)
             {
                 EmitCommanderOrderFeedback(mainPlayer, EInteraction.ThereGesture, "Order_MoveToPoint",
@@ -1053,7 +1151,8 @@ namespace Gfl2.Destroyer
                 medicThrower.TacticalActionUntil = now + ThrowOrderDuration(medicThrower.Player.Position, smokePt);
                 medicThrower.TacticalGrenadeThrown = false;
                 EchelonRuntime.SetTacticalBeacon("Smoke", smokePt, (ExiliumLanguage.Active ? "Smoke here" : "☁ 烟雾掩护点"), new Color(0.66f, 0.86f, 0.98f, 0.95f), 6.5f);
-                NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(medicThrower.Nickname)} · Smoke out ({dSmoke:F0}m)" : $"{medicThrower.Nickname} · 正在向目标点拉烟掩护（{dSmoke:F0}m）！"));
+                NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{EchelonWheelText.Member(medicThrower)} · Smoke out ({dSmoke:F0}m)" : $"{medicThrower.Nickname} · 正在向目标点拉烟掩护（{dSmoke:F0}m）！"));
+                if (fromVoicePhrase) spokenOrderSeats = 1 << (medicThrower.Seat - 1);
                 if (!fromVoicePhrase)
                 {
                     EmitCommanderOrderFeedback(mainPlayer, EInteraction.ThereGesture, "Cmd_CoverMe",
@@ -1120,7 +1219,8 @@ namespace Gfl2.Destroyer
                 chosenType == ThrowWeapType.frag_grenade ? (ExiliumLanguage.Active ? "Frag here" : "💣 破片雷落点") : (ExiliumLanguage.Active ? "Flash here" : "⚡ 闪光雷落点"),
                 new Color(1.0f, 0.42f, 0.18f, 0.96f),
                 5.0f);
-            NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(thrower.Nickname)} · Grenade out ({dNade:F0}m)" : $"{thrower.Nickname} · 正在向目标投掷战术手雷（{dNade:F0}m）！"));
+            NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{EchelonWheelText.Member(thrower)} · Grenade out ({dNade:F0}m)" : $"{thrower.Nickname} · 正在向目标投掷战术手雷（{dNade:F0}m）！"));
+            if (fromVoicePhrase) spokenOrderSeats = 1 << (thrower.Seat - 1);
             if (!fromVoicePhrase)
             {
                 EmitCommanderOrderFeedback(mainPlayer, EInteraction.ThereGesture, "Order_PushAssault",
@@ -1205,10 +1305,11 @@ namespace Gfl2.Destroyer
                 6.0f);
 
             string msg = flasher != null
-                ? (ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(breacher.Nickname)} breaching · {ExiliumLanguage.Display(flasher.Nickname)} flashing" : $"【联合破门抛闪】{breacher.Nickname} 破门顶前 + {flasher.Nickname} 抛闪协同清房！")
-                : (ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(breacher.Nickname)} breaching!" : $"【破门突击】{breacher.Nickname} 正在破门突入！");
+                ? (ExiliumLanguage.Active ? $"{EchelonWheelText.Member(breacher)} breaching · {EchelonWheelText.Member(flasher)} flashing" : $"【联合破门抛闪】{breacher.Nickname} 破门顶前 + {flasher.Nickname} 抛闪协同清房！")
+                : (ExiliumLanguage.Active ? $"{EchelonWheelText.Member(breacher)} breaching!" : $"【破门突击】{breacher.Nickname} 正在破门突入！");
             NotificationManagerClass_Notify(msg);
 
+            if (fromVoicePhrase) spokenOrderSeats = appliedMask;
             if (!fromVoicePhrase)
             {
                 EmitCommanderOrderFeedback(mainPlayer, EInteraction.ThereGesture, "Order_PushAssault",
@@ -1245,8 +1346,9 @@ namespace Gfl2.Destroyer
             nearest.TacticalAction = EchelonTacticalActionType.OpenDoor;
             nearest.TacticalDoor = door;
             nearest.TacticalActionUntil = Time.time + 10.0f;
-            EchelonRuntime.SetOrderBeacon(1 << (nearest.Seat - 1), "Door", door.transform.position, "🚪 前往开门", new Color(0.98f, 0.84f, 0.36f, 0.95f), 5.5f);
-            NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(nearest.Nickname)} · Opening door" : $"{nearest.Nickname} · 前往开门"));
+            EchelonRuntime.SetOrderBeacon(1 << (nearest.Seat - 1), "Door", door.transform.position, ExiliumLanguage.Choice("🚪 前往开门", "Opening door"), new Color(0.98f, 0.84f, 0.36f, 0.95f), 5.5f);
+            NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{EchelonWheelText.Member(nearest)} · Opening door" : $"{nearest.Nickname} · 前往开门"));
+            if (fromVoicePhrase) spokenOrderSeats = 1 << (nearest.Seat - 1);
             if (!fromVoicePhrase)
             {
                 EmitCommanderOrderFeedback(mainPlayer, EInteraction.ThereGesture, "Cmd_DoorAction",
@@ -1290,8 +1392,11 @@ namespace Gfl2.Destroyer
             }
             if (applied > 0)
             {
-                EchelonRuntime.SetOrderBeacon(appliedMask, "Flank", flankPoint, left ? "↰ 左侧包抄" : "↱ 右侧包抄", new Color(0.38f, 0.86f, 0.98f, 0.95f), 5.0f);
-                NotificationManagerClass_Notify($"【翼侧包抄】{applied} 名队员向{(left ? "左翼" : "右翼")}机动包抄！");
+                EchelonRuntime.SetOrderBeacon(appliedMask, "Flank", flankPoint, left ? ExiliumLanguage.Choice("↰ 左侧包抄", "Flank left") : ExiliumLanguage.Choice("↱ 右侧包抄", "Flank right"), new Color(0.38f, 0.86f, 0.98f, 0.95f), 5.0f);
+                NotificationManagerClass_Notify(ExiliumLanguage.Active
+                    ? $"Flanking {(left ? "left" : "right")} · Units: {applied}"
+                    : $"【翼侧包抄】{applied} 名队员向{(left ? "左翼" : "右翼")}机动包抄！");
+                if (fromVoicePhrase) spokenOrderSeats = appliedMask;
                 if (!fromVoicePhrase)
                 {
                     EmitCommanderOrderFeedback(mainPlayer, EInteraction.ThereGesture, "Order_MoveToPoint",

@@ -44,6 +44,10 @@ public sealed class Plugin : BaseUnityPlugin
 
 	internal static ConfigEntry<bool> CfgCameraBreathing;
 
+	internal static ConfigEntry<bool> CfgBridgeAntiAliasing;
+
+	internal static ConfigEntry<bool> CfgBridgeHighTierSupersampling;
+
 	internal static ConfigEntry<float> CfgProjectionX;
 
 	internal static ConfigEntry<float> CfgProjectionY;
@@ -63,6 +67,8 @@ public sealed class Plugin : BaseUnityPlugin
 	private MenuScreen _activeMenuScreen;
 
 	private bool _lastBridgeActiveState;
+	private bool _menuCallbackObserved;
+	private bool _bridgeActivationObserved;
 
 	private bool _releasedForCurrentRaid;
 
@@ -106,10 +112,14 @@ public sealed class Plugin : BaseUnityPlugin
 		CfgEnableOverhaul = base.Config.Bind("01. 主界面总控 (General)", "EnableBridgeOverhaul", defaultValue: true, "启用《逃离塔科夫：追放》艾莫号 3D 舰桥指挥台主界面与全息沙盘出击流程（关闭则即时恢复原版主菜单）");
 		CfgAdjutantChoiceId = base.Config.Bind("02. 舰桥看板与演出 (Bridge Stage)", "AdjutantCharacterId", "gfl2.groza.cn29186", "舰桥值班人形 ID。衣装使用休息室已保存的造型。填 $follow_pmc 则跟随当前主战人形。");
 		CfgCameraBreathing = base.Config.Bind("02. 舰桥看板与演出 (Bridge Stage)", "EnableCameraBreathing", defaultValue: true, "启用二层舰桥主视角微幅呼吸运镜感");
+		CfgBridgeAntiAliasing = base.Config.Bind("02. 舰桥看板与演出 (Bridge Stage)", "EnableBridgeAntiAliasing", defaultValue: true, "启用主菜单 3D 舰桥后处理抗锯齿（FXAA 3.11 Quality，消除发丝、描边、蕾丝与背景栏杆锯齿；进局自动释放临时渲染缓冲）");
+		CfgBridgeHighTierSupersampling = base.Config.Bind("02. 舰桥看板与演出 (Bridge Stage)", "EnableHighTierSupersampling", defaultValue: true, "Ultra（4K）/ High（2K）档位启用 1.25x 适度舰桥超采样（Balanced/Low/Custom 档位不受影响，F12 即时切换）");
 		CfgProjectionScale = base.Config.Bind("02. 舰桥看板与演出 (Bridge Stage)", "ProjectionScale", 1.19f, new ConfigDescription("兵蚁光幕尺寸。光束、文字、背景和点击区一起缩放。", new AcceptableValueRange<float>(1f, 1.25f)));
 		CfgProjectionX = base.Config.Bind("02. 舰桥看板与演出 (Bridge Stage)", "ProjectionOffsetX", -10f, new ConfigDescription("左侧光幕水平偏移，正值向右。按 1080p 等比缩放。", new AcceptableValueRange<float>(-40f, 55f)));
 		CfgProjectionY = base.Config.Bind("02. 舰桥看板与演出 (Bridge Stage)", "ProjectionOffsetY", 16f, new ConfigDescription("左侧光幕垂直偏移，正值向上。按 1080p 等比缩放。", new AcceptableValueRange<float>(-36f, 24f)));
 		CfgEnableOverhaul.SettingChanged += OnEnableChanged;
+		CfgBridgeAntiAliasing.SettingChanged += OnBridgeAaChanged;
+		CfgBridgeHighTierSupersampling.SettingChanged += OnBridgeAaChanged;
 		_compat = new CommunityModCompatManager(base.Logger);
 		Application.quitting += OnConfirmedQuit;
 		_harmony = new Harmony("com.gfl2.mainmenuoverhaul");
@@ -200,6 +210,11 @@ public sealed class Plugin : BaseUnityPlugin
 					priority = 200
 				};
 				_harmony.Patch(methodInfo, null, postfix);
+				base.Logger.LogInfo("[ElmoMainMenu] MenuScreen.Show hook installed. EnableBridgeOverhaul=" + CfgEnableOverhaul.Value);
+			}
+			else
+			{
+				base.Logger.LogError("[ElmoMainMenu] No compatible 4.1.6 MenuScreen.Show entry point. Keeping the native menu.");
 			}
 		}
 		catch (Exception ex)
@@ -272,6 +287,18 @@ public sealed class Plugin : BaseUnityPlugin
 		}
 	}
 
+	private void OnBridgeAaChanged(object sender, EventArgs args)
+	{
+		try
+		{
+			_stage?.RefreshAntiAliasingSettings();
+		}
+		catch (Exception ex)
+		{
+			base.Logger.LogWarning("[Bridge] Refreshing anti-aliasing failed: " + ex.Message);
+		}
+	}
+
 	private static void OnMenuScreenShowPostfix(MenuScreen __instance)
 	{
 		if (!(_instance == null) && !((UnityEngine.Object)(object)__instance == null))
@@ -304,7 +331,13 @@ public sealed class Plugin : BaseUnityPlugin
 				CachedChineseFont = tMP_Text.font;
 			}
 		}
-		if (IsInRaidMenu(menuScreen) || !CfgEnableOverhaul.Value)
+		bool inRaidMenu = IsInRaidMenu(menuScreen);
+		if (!_menuCallbackObserved)
+		{
+			_menuCallbackObserved = true;
+			base.Logger.LogInfo("[ElmoMainMenu] First menu callback. InRaid=" + inRaidMenu + ", enabled=" + CfgEnableOverhaul.Value);
+		}
+		if (inRaidMenu || !CfgEnableOverhaul.Value)
 		{
 			RefreshScreenState();
 			return;
@@ -401,6 +434,16 @@ public sealed class Plugin : BaseUnityPlugin
 		if (created || flag != _lastBridgeActiveState)
 		{
 			ApplyActiveTransition(flag);
+			if (flag && !_bridgeActivationObserved)
+			{
+				_bridgeActivationObserved = true;
+				base.Logger.LogInfo("[ElmoMainMenu] Command Bridge and HUD active on the main menu.");
+			}
+			else if (created && !flag)
+			{
+				base.Logger.LogInfo("[ElmoMainMenu] HUD created, activation pending. Loaded=" + _stage.IsLoaded +
+					", owner=" + BridgeNavigation.OwnsMenu(_activeMenuScreen) + ", inRaid=" + IsInRaidMenu(_activeMenuScreen));
+			}
 		}
 		if (!Singleton<GameWorld>.Instantiated || Singleton<GameWorld>.Instance is HideoutGameWorld || !Singleton<AbstractGame>.Instantiated || !Singleton<AbstractGame>.Instance.InRaid)
 		{
@@ -445,6 +488,14 @@ public sealed class Plugin : BaseUnityPlugin
 				_screens.OnScreenChanged -= OnScreenChanged;
 			}
 			CfgEnableOverhaul.SettingChanged -= OnEnableChanged;
+			if (CfgBridgeAntiAliasing != null)
+			{
+				CfgBridgeAntiAliasing.SettingChanged -= OnBridgeAaChanged;
+			}
+			if (CfgBridgeHighTierSupersampling != null)
+			{
+				CfgBridgeHighTierSupersampling.SettingChanged -= OnBridgeAaChanged;
+			}
 			BridgeNavigation.Cancel();
 			MatchmakerFlowBridge.Cancel();
 			if (_lastBridgeActiveState)

@@ -3,6 +3,20 @@ namespace Gfl2.Destroyer;
 // Translate only when drawing or announcing an order. Preserve the original labels and action IDs.
 internal static class EchelonWheelText
 {
+    // Display names are presentation-only. The raw nickname is still used for
+    // orders, voice routing, revival matching and persistence.
+    internal static string Member(EchelonMemberState member, string name = null)
+    {
+        string raw = string.IsNullOrWhiteSpace(name) ? member.Nickname : name;
+        if (string.IsNullOrWhiteSpace(raw) || raw.StartsWith("gfl2.", System.StringComparison.OrdinalIgnoreCase))
+            raw = ExiliumLanguage.Choice("战术人形 #", "Doll #") + member.Seat;
+        if (!ExiliumLanguage.Active) return raw;
+        string label = ExiliumLanguage.Display(raw);
+        if (label != raw) return label;
+        if (raw.StartsWith("战术人形 #", System.StringComparison.Ordinal)) raw = "Doll #" + member.Seat;
+        return string.IsNullOrEmpty(member.DollId) ? raw : ExiliumLanguage.Term("doll/" + member.DollId, raw);
+    }
+
     internal static string Label(string source)
     {
         if (!ExiliumLanguage.Active) return source;

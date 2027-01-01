@@ -68,7 +68,7 @@ namespace Gfl2.Destroyer.BigBrainBridge
                 //   175 = UrgentRescue (guaranteed high-priority revive rush + Medic smoke cover)
                 //   170 = EchelonTacticalAction (Breach & Clear, tactical frag/flash/smoke grenades, OpenDoor)
                 //   165 = EchelonUrgent (bag open, medic request, urgent regroup, tactical waypoint/hold/overwatch/assault transit)
-                //   155 = EchelonHoldFire (strict Hold-Fire stealth ROE above SAIN, unlocking ONLY on <=4.5m point-blank CQB rush!)
+                //   155 = EchelonHoldFire (explicit cease fire always wins. Return-fire exceptions are evaluated independently.)
                 //   125 = EchelonCombatOrder (crosshair Focus-Fire & sustained Point Suppression)
                 // 40743: stale GoalEnemy alone can activate PMC layers 50/60. CanWalkSweep
                 // yields on live contact. Requests (70), malfunctions (78) and danger (80) still win.
@@ -368,11 +368,7 @@ namespace Gfl2.Destroyer.BigBrainBridge
             EchelonBigBrainPlugin.MarkHeartbeatAndPruneHijackers(BotOwner, member);
             bool urgent = Time.time < member.UrgentRegroupUntil ||
                           member.LeashRecallActive ||
-                          member.AssaultPerimeterRecallActive ||
-                          (member.Order == EchelonOrder.Follow &&
-                           member.Player != null &&
-                           member.Commander != null &&
-                           Vector3.Distance(member.Player.Position, member.Commander.Position) > 20f);
+                          member.AssaultPerimeterRecallActive;
             EchelonRuntime.TickCompanionMovement(member, urgent);
         }
 

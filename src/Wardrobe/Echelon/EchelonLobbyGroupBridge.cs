@@ -409,7 +409,7 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 	{
 		currentLobbyScreen = screen;
 		currentSession = session;
-		if ((UnityEngine.Object)(object)screen == null || raidSettings == null || raidSettings.IsScav || EchelonRaidManager.IsRemoteFikaClient())
+		if ((UnityEngine.Object)(object)screen == null || raidSettings == null || raidSettings.IsScav || raidSettings.isInTransition || EchelonRaidManager.IsRemoteFikaClient())
 		{
 			suppressLobbyGroupInjection = true;
 			CancelLobbyPrep();
@@ -704,20 +704,19 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 		{
 			mm.GroupPlayers.Remove(list[num]);
 		}
-		if (!mm.GroupPlayers.Any((RaidPlayer p) => p != null && !TryParseEchelonAid(p.AccountId, out _) && (currentPlayer == null || p.AccountId != currentPlayer.AccountId)))
-		{
-			if (currentPlayer != null)
-			{
-				currentPlayer.IsLeader = false;
-				currentPlayer.IsReady = true;
-				if (mm.GroupPlayers.Count == 0)
-				{
-					mm.GroupPlayers.Add(currentPlayer);
-				}
-			}
-			return true;
-		}
-		return false;
+		// Removing synthetic previews must not promote or ready any real participant.
+		return !IsGuestOrUnknown(mm, currentPlayer) &&
+			!mm.GroupPlayers.Any(p => p == null || p.AccountId != currentPlayer.AccountId);
+	}
+
+	private static bool IsGuestOrUnknown(MatchmakerPlayersController mm, RaidPlayer self)
+	{
+		if (mm == null || mm.Disposed || mm.GroupPlayers == null || self == null ||
+			string.IsNullOrEmpty(self.AccountId) || EchelonRaidManager.IsRemoteFikaClient()) return true;
+		if (mm.CurrentProfileMatchingStatus == EMatchingType.GroupPlayer ||
+			mm.MatchingStatus == EMatchingStatus.GroupPlayer) return true;
+		return mm.GroupPlayers.Any(p => p == null || string.IsNullOrEmpty(p.AccountId) ||
+			(p.IsLeader && p.AccountId != self.AccountId && !TryParseEchelonAid(p.AccountId, out _)));
 	}
 
 	private void ApplyCachedSquadToLobbyUi(MatchMakerAcceptScreen screen)
@@ -728,16 +727,21 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 		}
 		try
 		{
-			if (ScreenRaidSettingsField?.GetValue(screen) is RaidSettings { IsScav: not false } || !(ScreenMatchmakerField?.GetValue(screen) is MatchmakerPlayersController { Disposed: false, GroupPlayers: not null } matchmakerPlayersController))
+			if (!(ScreenMatchmakerField?.GetValue(screen) is MatchmakerPlayersController { Disposed: false, GroupPlayers: not null } matchmakerPlayersController))
 			{
 				return;
 			}
 			RaidPlayer currentPlayer = ControllerCurrentPlayerField?.GetValue(matchmakerPlayersController) as RaidPlayer;
-			if (currentPlayer != null)
+			if (ScreenRaidSettingsField?.GetValue(screen) is not RaidSettings { IsScav: false, isInTransition: false } ||
+				IsGuestOrUnknown(matchmakerPlayersController, currentPlayer))
 			{
-				cachedCommanderRaidPlayer = currentPlayer;
+				StripSyntheticEchelonFromController(matchmakerPlayersController);
+				return;
 			}
-			List<PreparedMemberEntry> activeEntries = GetActiveDeployedEntries();
+			cachedCommanderRaidPlayer = currentPlayer;
+			int others = matchmakerPlayersController.GroupPlayers.Count(p =>
+				p.AccountId != currentPlayer.AccountId && !TryParseEchelonAid(p.AccountId, out _));
+			List<PreparedMemberEntry> activeEntries = GetActiveDeployedEntries().Take(Math.Max(0, 4 - others)).ToList();
 			bool flag = IsNativeAcceptButtonActive(screen);
 			int s;
 			List<RaidPlayer> list = matchmakerPlayersController.GroupPlayers.Where((RaidPlayer p) => p != null && TryParseEchelonAid(p.AccountId, out s) && activeEntries.All((PreparedMemberEntry a) => a.Seat != s)).ToList();
@@ -823,16 +827,20 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 		{
 			return serverPlayers;
 		}
-		if (ScreenRaidSettingsField?.GetValue(matchMakerAcceptScreen) is RaidSettings { IsScav: not false })
+		var mm = ScreenMatchmakerField?.GetValue(matchMakerAcceptScreen) as MatchmakerPlayersController;
+		var raidPlayer = mm == null ? null : ControllerCurrentPlayerField?.GetValue(mm) as RaidPlayer;
+		if (ScreenRaidSettingsField?.GetValue(matchMakerAcceptScreen) is not RaidSettings { IsScav: false, isInTransition: false } ||
+			IsGuestOrUnknown(mm, raidPlayer) ||
+			(serverPlayers != null && serverPlayers.Any(p => p == null || string.IsNullOrEmpty(p.AccountId) ||
+				(p.IsLeader && p.AccountId != raidPlayer.AccountId && !TryParseEchelonAid(p.AccountId, out _)))))
 		{
-			return serverPlayers;
+			return serverPlayers?.Where(p => p != null && !TryParseEchelonAid(p.AccountId, out _)).ToArray();
 		}
 		List<PreparedMemberEntry> activeDeployedEntries = GetActiveDeployedEntries();
 		if (activeDeployedEntries.Count == 0)
 		{
 			return serverPlayers;
 		}
-		RaidPlayer raidPlayer = ((ScreenMatchmakerField?.GetValue(matchMakerAcceptScreen) is MatchmakerPlayersController obj) ? (ControllerCurrentPlayerField?.GetValue(obj) as RaidPlayer) : null) ?? cachedCommanderRaidPlayer;
 		List<GroupPlayer> list = new List<GroupPlayer>(5);
 		if (serverPlayers != null)
 		{
@@ -857,10 +865,9 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 				PlayerVisualRepresentation = raidPlayer.PlayerVisualRepresentation
 			});
 		}
-		else if (list.Count > 0 && !list.Any((GroupPlayer p) => p.IsLeader))
+		else if (!list.Any(p => p.AccountId == raidPlayer.AccountId && (p.IsLeader || list.Count == 1)))
 		{
-			list[0].IsLeader = true;
-			list[0].IsReady = true;
+			return list.ToArray();
 		}
 		for (int num2 = 0; num2 < activeDeployedEntries.Count; num2++)
 		{
@@ -1099,7 +1106,7 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 
 	private static void OnMatchingAvailabilityChangedPrefix(MatchMakerAcceptScreen __instance, ref EMatchingStatus matchingStatus)
 	{
-		if (matchingStatus == EMatchingStatus.Ready || activeBridge == null || (UnityEngine.Object)(object)__instance == null || !IsNativeAcceptButtonActive(__instance))
+		if (matchingStatus == EMatchingStatus.Ready || matchingStatus == EMatchingStatus.GroupPlayer || activeBridge == null || (UnityEngine.Object)(object)__instance == null || !IsNativeAcceptButtonActive(__instance))
 		{
 			return;
 		}
@@ -1109,7 +1116,9 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 			if (matchmakerPlayersController?.GroupPlayers != null && matchmakerPlayersController.GroupPlayers.Count > 1 && matchmakerPlayersController.GroupPlayers.Any((RaidPlayer p) => p != null && TryParseEchelonAid(p.AccountId, out var _)))
 			{
 				RaidPlayer cur = ControllerCurrentPlayerField?.GetValue(matchmakerPlayersController) as RaidPlayer;
-				if (!matchmakerPlayersController.GroupPlayers.Any((RaidPlayer p) => p != null && !TryParseEchelonAid(p.AccountId, out _) && (cur == null || p.AccountId != cur.AccountId) && !p.IsReady))
+				if (!IsGuestOrUnknown(matchmakerPlayersController, cur) &&
+					ScreenRaidSettingsField?.GetValue(__instance) is RaidSettings { IsScav: false, isInTransition: false } &&
+					!matchmakerPlayersController.GroupPlayers.Any(p => !TryParseEchelonAid(p.AccountId, out _) && p.AccountId != cur.AccountId && !p.IsReady))
 				{
 					matchingStatus = EMatchingStatus.Ready;
 				}
@@ -1233,12 +1242,15 @@ internal sealed class EchelonLobbyGroupBridge : IDisposable
 				echelonLobbyGroupBridge.CancelLobbyPrep();
 			}
 			MainMenuShowOperation mainMenuShowOperation = TarkovAppMenuOperationField?.GetValue(__instance) as MainMenuShowOperation;
-			bool flag = StripSyntheticEchelonFromController((mainMenuShowOperation != null) ? (MenuOperationMatchmakerField?.GetValue(mainMenuShowOperation) as MatchmakerPlayersController) : null);
-			if (TarkovAppRaidSettingsField?.GetValue(__instance) is RaidSettings { Local: false, NeedToGoOnlineInPve: false } raidSettings)
+			var mm = mainMenuShowOperation != null ? MenuOperationMatchmakerField?.GetValue(mainMenuShowOperation) as MatchmakerPlayersController : null;
+			bool solo = StripSyntheticEchelonFromController(mm);
+			if (!solo || mm == null || mm.Disposed || mainMenuShowOperation == null ||
+				mainMenuShowOperation.MatchingType == EMatchingType.GroupPlayer) return;
+			if (TarkovAppRaidSettingsField?.GetValue(__instance) is RaidSettings { Local: false, NeedToGoOnlineInPve: false } raidSettings && !raidSettings.isInTransition)
 			{
 				raidSettings.RaidMode = ERaidMode.Local;
 				raidSettings.IsPveOffline = true;
-				if (mainMenuShowOperation != null && flag)
+				if (solo)
 				{
 					EftReflectionBindings.MenuOperationGroupIdSetter?.Invoke(mainMenuShowOperation, new object[1]);
 					EftReflectionBindings.MenuOperationMatchingTypeSetter?.Invoke(mainMenuShowOperation, new object[1] { EMatchingType.Single });

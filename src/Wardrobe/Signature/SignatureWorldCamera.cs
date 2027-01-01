@@ -53,6 +53,7 @@ namespace Gfl2.Destroyer
         private void ClearWorldAppearances()
         {
             CloseWorldAppearanceFrame();
+            ReleaseHeldShadow();
             appearanceCamera?.Dispose();
             opticAppearanceCamera?.Dispose();
             appearanceCamera=opticAppearanceCamera=null;

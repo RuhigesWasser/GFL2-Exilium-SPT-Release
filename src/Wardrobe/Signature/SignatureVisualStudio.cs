@@ -56,7 +56,7 @@ namespace Gfl2.Destroyer
                         for (int k=0; k<sh.Length; ++k) sh[k] = f.ReadSingle();
                         studioAmbient = new Vector4(sh[0],sh[9],sh[18],QualitySettings.activeColorSpace == ColorSpace.Gamma ? 1f : 0f);
                     }
-                    Debug.Log("[SignatureVisual] " + studio.Count + " refit shaders, reflection " + reflection.name +
+                    Rendering.Plugin.Log?.LogDebug("[SignatureVisual] " + studio.Count + " refit shaders, reflection " + reflection.name +
                         ", mip count " + reflection.mipmapCount + ", " + QualitySettings.activeColorSpace);
                 }
                 catch (Exception e) { Warn("Cannot initialize refit studio: " + e); }

@@ -733,8 +733,7 @@ namespace Gfl2.Destroyer
                 {
                     var t = proxy[b.ProxyIndex];
                     t.SetLocalPositionAndRotation(link.Local, link.Rotation);
-                    b.RawPoseLocation = holder.InverseTransformPoint(t.position);
-                    b.PoseRotation = (inv * t.rotation).normalized;
+                    CaptureWorldPose(ref b, t, holder, inv);
                 }
                 else
                 {

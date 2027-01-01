@@ -13,7 +13,7 @@ public record ModMetadata : IModMetadata
 
 	public string Name { get; init; } = "Exilium";
 
-	public string Author { get; init; } = "pxfield";
+	public string Author { get; init; } = "GFL2 Exilium SPT contributors";
 #else
 	internal const string ModuleVersion = "1.0.0";
 
@@ -21,7 +21,7 @@ public record ModMetadata : IModMetadata
 
 	public string Name { get; init; } = "Exilium Demo Appearance and Escort";
 
-	public string Author { get; init; } = "GFL2 Exilium";
+	public string Author { get; init; } = "GFL2 Exilium SPT contributors";
 #endif
 
 	public List<string>? Contributors { get; init; }

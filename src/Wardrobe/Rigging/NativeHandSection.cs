@@ -468,7 +468,7 @@ namespace Gfl2.Destroyer
                 {
                     source=mesh.GetVertexBuffer(stream);
                     order=mesh.GetIndexBuffer();
-                    if(source==null || order==null || order.count>480000 || source.count<count)
+                    if(source==null || order==null || !source.IsValid() || !order.IsValid() || order.count>480000 || source.count<count)
                     {DisposeBuffer(ref source);DisposeBuffer(ref order);End(false);return;}
                     AsyncGPUReadback.Request(source,Positions);
                     try{AsyncGPUReadback.Request(order,Triangles);}

@@ -420,9 +420,10 @@ namespace Gfl2.Destroyer
             {
                 int mid = l.GripFingers[i], first = l.GripFirst[i], last = l.GripLast[i];
                 if (driver[first] == null || driver[mid] == null || driver[last] == null) continue;
-                bend += Vector3.Angle(driver[mid].position - driver[first].position, driver[last].position - driver[mid].position);
+                Vector3 midPosition = driver[mid].position;
+                bend += Vector3.Angle(midPosition - driver[first].position, driver[last].position - midPosition);
                 from += hand.InverseTransformPoint(proxy[mid].position);
-                to += target.InverseTransformPoint(driver[mid].position);
+                to += target.InverseTransformPoint(midPosition);
                 count++;
             }
             if (count < 2) return 0f;

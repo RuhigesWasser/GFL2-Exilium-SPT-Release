@@ -35,16 +35,24 @@ namespace Gfl2.Destroyer
 
         private void UpdateHeldShadow()
         {
-            var world = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
-            var player = world != null ? world.MainPlayer : null;
-            if (!player || !player.IsYourPlayer || !CanShowCommanderView(player) ||
-                !(player.HandsController is Player.FirearmController) || QualitySettings.shadows == ShadowQuality.Disable)
-            {
-                heldShadow?.Reset();
-                return;
-            }
+            Player player;
             try
             {
+                var world = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
+                // LateUpdate clears the pass while the wardrobe is open or the
+                // world is changing. Do not recreate its palette in pre-skinning.
+                if (!world || !ReferenceEquals(world, appearanceWorld) || !isActiveAndEnabled || wardrobe?.IsOpen == true)
+                {
+                    ReleaseHeldShadow();
+                    return;
+                }
+                player = world.MainPlayer;
+                if (!player || !player.IsYourPlayer || !CanShowCommanderView(player) ||
+                    !(player.HandsController is Player.FirearmController) || QualitySettings.shadows == ShadowQuality.Disable)
+                {
+                    heldShadow?.Reset();
+                    return;
+                }
                 var body = player.PlayerBody;
                 if (heldShadow != null && !heldShadow.Matches(body)) ReleaseHeldShadow();
                 if (heldShadow == null)

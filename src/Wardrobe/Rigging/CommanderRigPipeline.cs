@@ -1275,7 +1275,8 @@ namespace Gfl2.Destroyer
 
             Vector3 delta = goal - origin;
             float requested = delta.magnitude;
-            float u = Vector3.Distance(origin, b.position), v = Vector3.Distance(b.position, end.position);
+            Vector3 initialMid = b.position;
+            float u = Vector3.Distance(origin, initialMid), v = Vector3.Distance(initialMid, end.position);
             if (Mathf.Min(requested, Mathf.Min(u, v)) < .00001f) return;
 
             // Smooth C1-continuous collar protraction on non-worn-gear rigs:
@@ -1314,42 +1315,21 @@ namespace Gfl2.Destroyer
                 dist = softKneeStart + band * (float)Math.Tanh((requested - softKneeStart) / band);
             }
 
-            // 2. C1-continuous pole vector blending across [2mm, 18mm] collinearity zone (eliminates 15.43 deg pole pops!)
-            Vector3 outwardPole = liveTorsoRight * l.SideSign;
-            Vector3 anatRaw = l.IsFoot
-                ? (liveTorsoForward + outwardPole * 0.08f)
-                : (outwardPole * 0.45f - liveTorsoForward * 0.82f - liveTorsoUp * 0.25f);
-            Vector3 fallbackSide = Vector3.ProjectOnPlane(anatRaw, dir);
-            if (fallbackSide.sqrMagnitude < 1e-6f)
-                fallbackSide = Vector3.ProjectOnPlane(b.position - origin, dir);
-            if (fallbackSide.sqrMagnitude > 1e-6f)
-                fallbackSide.Normalize();
-
-            if (l.HasPrevPole && !dead)
-            {
-                Vector3 prevWorld = holder.transform.TransformDirection(l.PrevPoleLocal);
-                Vector3 prevProj = Vector3.ProjectOnPlane(prevWorld, dir);
-                if (prevProj.sqrMagnitude > 1e-5f)
-                {
-                    prevProj.Normalize();
-                    if (fallbackSide.sqrMagnitude > 1e-5f && Vector3.Dot(prevProj, fallbackSide) > -0.25f)
-                        fallbackSide = Vector3.Slerp(prevProj, fallbackSide, 0.18f).normalized;
-                    else if (fallbackSide.sqrMagnitude <= 1e-5f)
-                        fallbackSide = prevProj;
-                }
-            }
-
+            // Compute the anatomical fallback only when the original pole
+            // selection uses it. Never cache across joints or frame boundaries.
             Vector3 nativeProjSide = Vector3.zero;
             float wPole = 0f;
             var nativeStart = driver[l.A];
             if (nativeStart != null)
             {
-                Vector3 nativeDelta = target.position - nativeStart.position;
+                Vector3 nativeEndPosition = target.position;
+                Vector3 nativeStartPosition = nativeStart.position;
+                Vector3 nativeDelta = nativeEndPosition - nativeStartPosition;
                 float nativeLen = nativeDelta.magnitude;
                 if (nativeLen > 0.001f)
                 {
                     Vector3 nativeDir = nativeDelta / nativeLen;
-                    Vector3 nativePole = Vector3.ProjectOnPlane(mid.position - nativeStart.position, nativeDir);
+                    Vector3 nativePole = Vector3.ProjectOnPlane(mid.position - nativeStartPosition, nativeDir);
                     float poleMag = nativePole.magnitude;
                     if (poleMag > 1e-5f)
                     {
@@ -1366,13 +1346,40 @@ namespace Gfl2.Destroyer
             Vector3 side;
             if (wPole >= 0.9999f && nativeProjSide.sqrMagnitude > 1e-5f)
                 side = nativeProjSide;
-            else if (wPole <= 0.0001f || nativeProjSide.sqrMagnitude <= 1e-5f)
-                side = fallbackSide;
             else
             {
-                Vector3 slerped = Vector3.Slerp(fallbackSide, nativeProjSide, wPole);
-                slerped = Vector3.ProjectOnPlane(slerped, dir);
-                side = slerped.sqrMagnitude > 1e-5f ? slerped.normalized : nativeProjSide;
+                Vector3 outwardPole = liveTorsoRight * l.SideSign;
+                Vector3 anatRaw = l.IsFoot
+                    ? (liveTorsoForward + outwardPole * 0.08f)
+                    : (outwardPole * 0.45f - liveTorsoForward * 0.82f - liveTorsoUp * 0.25f);
+                Vector3 fallbackSide = Vector3.ProjectOnPlane(anatRaw, dir);
+                if (fallbackSide.sqrMagnitude < 1e-6f)
+                    fallbackSide = Vector3.ProjectOnPlane(b.position - origin, dir);
+                if (fallbackSide.sqrMagnitude > 1e-6f)
+                    fallbackSide.Normalize();
+
+                if (l.HasPrevPole && !dead)
+                {
+                    Vector3 prevWorld = holder.transform.TransformDirection(l.PrevPoleLocal);
+                    Vector3 prevProj = Vector3.ProjectOnPlane(prevWorld, dir);
+                    if (prevProj.sqrMagnitude > 1e-5f)
+                    {
+                        prevProj.Normalize();
+                        if (fallbackSide.sqrMagnitude > 1e-5f && Vector3.Dot(prevProj, fallbackSide) > -0.25f)
+                            fallbackSide = Vector3.Slerp(prevProj, fallbackSide, 0.18f).normalized;
+                        else if (fallbackSide.sqrMagnitude <= 1e-5f)
+                            fallbackSide = prevProj;
+                    }
+                }
+
+                if (wPole <= 0.0001f || nativeProjSide.sqrMagnitude <= 1e-5f)
+                    side = fallbackSide;
+                else
+                {
+                    Vector3 slerped = Vector3.Slerp(fallbackSide, nativeProjSide, wPole);
+                    slerped = Vector3.ProjectOnPlane(slerped, dir);
+                    side = slerped.sqrMagnitude > 1e-5f ? slerped.normalized : nativeProjSide;
+                }
             }
             if (side.sqrMagnitude < .000001f) return;
             side.Normalize();
@@ -1509,7 +1516,10 @@ namespace Gfl2.Destroyer
 
             a.rotation = Quaternion.FromToRotation(b.position - origin, wanted - origin) * a.rotation;
             Vector3 reachable = origin + dir * dist;
-            b.rotation = Quaternion.FromToRotation(end.position - b.position, reachable - b.position) * b.rotation;
+            // The parent was rotated above. Read this joint again after that write.
+            Vector3 liveEnd = end.position;
+            b.GetPositionAndRotation(out var liveMid, out var liveRotation);
+            b.rotation = Quaternion.FromToRotation(liveEnd - liveMid, reachable - liveMid) * liveRotation;
             end.rotation = target.rotation * source[l.End].Correction;
         }
     }

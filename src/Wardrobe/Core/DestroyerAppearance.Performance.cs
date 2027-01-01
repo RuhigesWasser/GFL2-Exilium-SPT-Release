@@ -48,7 +48,7 @@ namespace Gfl2.Destroyer
 
             // Read-only live status row at top of Performance section; CustomDrawer never writes to .cfg.
             Config.Bind("Performance", "EffectiveStatus", "", new ConfigDescription(
-                "当前实际生效的性能档位、硬件判定依据与内存护栏状态（只读，不写入配置文件）。",
+                "当前性能配置\n当前实际生效的性能档位、硬件判定依据与内存护栏状态（只读，不写入配置文件）。",
                 null,
                 new ConfigurationManagerAttributes
                 {
@@ -61,12 +61,12 @@ namespace Gfl2.Destroyer
 
             BindEscortSignatureCache();
             performanceTierConfig = Config.Bind("Performance", "PerformanceTier", PerformanceTier.Auto, new ConfigDescription(
-                "[局间/重进战局生效] 统一性能档位：Auto（按实际 D3D11 显存/内存/分辨率自动选择，绝不按 FPS 降画质）、Low（6GB / 1080p 全低）、Balanced（8-10GB / 1080p-2K 均衡）、High（12GB+ / 2K 高帧，自机 2048 + 护航 1024）、Ultra（16GB+ / 4K 全高，全员 2048）、Custom（完全独立使用下方自定义项）。局内切换会在退出战局后统一应用。",
+                "性能档位\n[局间/重进战局生效] 统一性能档位：Auto（按实际 D3D11 显存/内存/分辨率自动选择，绝不按 FPS 降画质）、Low（6GB / 1080p 全低）、Balanced（8-10GB / 1080p-2K 均衡）、High（12GB+ / 2K 高帧，自机 2048 + 护航 1024）、Ultra（16GB+ / 4K 全高，全员 2048）、Custom（完全独立使用下方自定义项）。局内切换会在退出战局后统一应用。",
                 null,
                 new ConfigurationManagerAttributes { Order = 98 }));
 
             adaptiveGuardModeConfig = Config.Bind("Performance", "AdaptiveMemoryGuard", EAdaptiveGuardMode.Auto, new ConfigDescription(
-                "[即时生效] VRAM/RAM 单向棘轮内存护栏（每 5 秒采样，绝不修改任何画质/贴图/FPS）：Auto 仅在连续 15 秒低余量或 RT 分配失败时暂停可选预取并主动清理空闲缓存（局内单向不回弹，离局持续 60 秒恢复）；LogOnly 仅记录日志；Disabled 关闭。",
+                "自适应内存保护\n[即时生效] VRAM/RAM 单向棘轮内存护栏（每 5 秒采样，绝不修改任何画质/贴图/FPS）：Auto 仅在连续 15 秒低余量或 RT 分配失败时暂停可选预取并主动清理空闲缓存（局内单向不回弹，离局持续 60 秒恢复）；LogOnly 仅记录日志；Disabled 关闭。",
                 null,
                 new ConfigurationManagerAttributes { Order = 96 }));
             AdaptiveMemoryGovernor.Mode = adaptiveGuardModeConfig.Value;
@@ -78,96 +78,96 @@ namespace Gfl2.Destroyer
 
             // Internal schema/migration versions (hidden from standard F12 list)
             customSchemaVersionConfig = Config.Bind("Performance", "CustomSchemaVersion", 0, new ConfigDescription(
-                "内部 Custom 显式快照版本号（请勿手动修改）。",
+                "自定义配置版本\n内部 Custom 显式快照版本号（请勿手动修改）。",
                 null,
                 new ConfigurationManagerAttributes { Browsable = false, IsAdvanced = true, HideDefaultButton = true }));
             legacyMigrationVersionConfig = Config.Bind("Performance", "LegacyMigrationVersion", 0, new ConfigDescription(
-                "内部旧配置迁移版本号（请勿手动修改）。",
+                "旧配置迁移版本\n内部旧配置迁移版本号（请勿手动修改）。",
                 null,
                 new ConfigurationManagerAttributes { Browsable = false, IsAdvanced = true, HideDefaultButton = true }));
 
             // Existing v1 Custom entries (keys preserved for seamless upgrade)
             selfTexEdgeConfig = Config.Bind("Performance", "SelfTextureMaxEdge", 2048, new ConfigDescription(
-                "[仅 Custom 生效][重进战局/换装生效] 自机（指挥官）色图线性解码上限分辨率（512/1024/2048）。",
+                "本人贴图最大边长\n[仅 Custom 生效][重进战局/换装生效] 自机（指挥官）色图线性解码上限分辨率（512/1024/2048）。",
                 new AcceptableValueRange<int>(512, 2048), MakeCustomAttr(70)));
             escortTexEdgeConfig = Config.Bind("Performance", "EscortTextureMaxEdge", 1024, new ConfigDescription(
-                "[仅 Custom 生效][重进战局/换装生效] 己方护航人形色图线性解码上限分辨率（1024 相比 2048 可省约 792 MiB 显存）。",
+                "队友贴图最大边长\n[仅 Custom 生效][重进战局/换装生效] 己方护航人形色图线性解码上限分辨率（1024 相比 2048 可省约 792 MiB 显存）。",
                 new AcceptableValueRange<int>(512, 2048), MakeCustomAttr(69)));
             enemyTexEdgeConfig = Config.Bind("Performance", "EnemyTextureMaxEdge", 1024, new ConfigDescription(
-                "[仅 Custom 生效][重进战局生效] 敌方杂兵贴图线性解码上限分辨率（建议 1024）。",
+                "敌方贴图最大边长\n[仅 Custom 生效][重进战局生效] 敌方杂兵贴图线性解码上限分辨率（建议 1024）。",
                 new AcceptableValueRange<int>(512, 2048), MakeCustomAttr(68)));
             enableEnemyAppearancesConfig = Config.Bind("Performance", "EnableEnemyAppearances", true, new ConfigDescription(
-                "[仅 Custom 生效][重进战局生效] 是否启用敌方角色换肤（关闭可避免加载敌方外观包）。",
+                "敌方人形外观\n[仅 Custom 生效][重进战局生效] 是否启用敌方角色换肤（关闭可避免加载敌方外观包）。",
                 null, MakeCustomAttr(67)));
             skipTherapistLegacySceneConfig = Config.Bind("Performance", "SkipTherapistLegacyScene", true, new ConfigDescription(
-                "[仅 Custom 生效][重启/重载商人生效] 访问芙洛伦（医生）3D 商人时跳过原版 205 MiB 旧诊所场景包。",
+                "跳过医生旧场景\n[仅 Custom 生效][重启/重载商人生效] 访问芙洛伦（医生）3D 商人时跳过原版 205 MiB 旧诊所场景包。",
                 null, MakeCustomAttr(66)));
 
             // Explicit v2 Custom entries so Custom has zero hidden DetectAutoTier base
             customStageMaxPixelsConfig = Config.Bind("Performance", "CustomStageMaxPixels", 3686400, new ConfigDescription(
-                "[仅 Custom 生效][局间/切屏生效] 主菜单舰桥与 3D 商人舞台最大像素预算（1080p=2073600，2K=3686400，4K=8294400）。",
+                "舞台最大像素数\n[仅 Custom 生效][局间/切屏生效] 主菜单舰桥与 3D 商人舞台最大像素预算（1080p=2073600，2K=3686400，4K=8294400）。",
                 new AcceptableValueRange<int>(921600, 8294400), MakeCustomAttr(60, true)));
             customStageMinScaleConfig = Config.Bind("Performance", "CustomStageMinScale", 0.75f, new ConfigDescription(
-                "[仅 Custom 生效][局间/切屏生效] 舞台渲染最小缩放倍率。",
+                "舞台最小渲染比例\n[仅 Custom 生效][局间/切屏生效] 舞台渲染最小缩放倍率。",
                 new AcceptableValueRange<float>(0.5f, 1.5f), MakeCustomAttr(59, true)));
             customStageMaxScaleConfig = Config.Bind("Performance", "CustomStageMaxScale", 1.0f, new ConfigDescription(
-                "[仅 Custom 生效][局间/切屏生效] 舞台渲染最大缩放倍率。",
+                "舞台最大渲染比例\n[仅 Custom 生效][局间/切屏生效] 舞台渲染最大缩放倍率。",
                 new AcceptableValueRange<float>(0.5f, 2.0f), MakeCustomAttr(58, true)));
             customShadowDirMaxConfig = Config.Bind("Performance", "CustomShadowDirMax", 2048, new ConfigDescription(
-                "[仅 Custom 生效][重启生效] 角色方向光阴影图集尺寸（512/1024/2048/4096）。",
+                "方向光阴影分辨率上限\n[仅 Custom 生效][重启生效] 角色方向光阴影图集尺寸（512/1024/2048/4096）。",
                 new AcceptableValueRange<int>(512, 4096), MakeCustomAttr(57, true)));
             customShadowSpotSizeConfig = Config.Bind("Performance", "CustomShadowSpotSize", 1024, new ConfigDescription(
-                "[仅 Custom 生效][重启生效] 角色聚光灯阴影图集尺寸（256/512/1024/2048）。",
+                "聚光灯阴影分辨率\n[仅 Custom 生效][重启生效] 角色聚光灯阴影图集尺寸（256/512/1024/2048）。",
                 new AcceptableValueRange<int>(256, 2048), MakeCustomAttr(56, true)));
             customShadowAllowNear2xConfig = Config.Bind("Performance", "CustomShadowAllowNear2x", false, new ConfigDescription(
-                "[仅 Custom 生效][重启生效] 允许近景阴影 2 倍超采样。",
+                "近景阴影双倍超采样\n[仅 Custom 生效][重启生效] 允许近景阴影 2 倍超采样。",
                 null, MakeCustomAttr(55, true)));
             customForceSingleFrameSunConfig = Config.Bind("Performance", "CustomForceSingleFrameSun", false, new ConfigDescription(
-                "[仅 Custom 生效][重进战局生效] 强制单帧日光缓冲（释放 2 张历史 RT，1440p 约省 56 MiB）。",
+                "单帧日光缓冲\n[仅 Custom 生效][重进战局生效] 强制单帧日光缓冲（释放 2 张历史 RT，1440p 约省 56 MiB）。",
                 null, MakeCustomAttr(54, true)));
             customEscortPhysFullDistConfig = Config.Bind("Performance", "CustomEscortPhysFullDist", 14f, new ConfigDescription(
-                "[仅 Custom 生效][即时生效] 护航次级物理全帧率距离（米，0 关闭）。",
+                "队友物理全帧率距离\n[仅 Custom 生效][即时生效] 护航次级物理全帧率距离（米，0 关闭）。",
                 new AcceptableValueRange<float>(0f, 64f), MakeCustomAttr(53, true)));
             customEscortPhysHalfDistConfig = Config.Bind("Performance", "CustomEscortPhysHalfDist", 24f, new ConfigDescription(
-                "[仅 Custom 生效][即时生效] 护航次级物理半帧率距离（米，0 关闭）。",
+                "队友物理半帧率距离\n[仅 Custom 生效][即时生效] 护航次级物理半帧率距离（米，0 关闭）。",
                 new AcceptableValueRange<float>(0f, 96f), MakeCustomAttr(52, true)));
             customEnemyPhysBudgetConfig = Config.Bind("Performance", "CustomEnemyPhysBudget", 4, new ConfigDescription(
-                "[仅 Custom 生效][即时生效] 同屏敌方次级物理最大预算人数。",
+                "敌方物理人数上限\n[仅 Custom 生效][即时生效] 同屏敌方次级物理最大预算人数。",
                 new AcceptableValueRange<int>(0, 12), MakeCustomAttr(51, true)));
             customBridgePhysicsModeConfig = Config.Bind("Performance", "CustomBridgePhysicsMode", 1, new ConfigDescription(
-                "[仅 Custom 生效][即时生效] 舰桥人形物理模式（0=全 60Hz，1=副官 60Hz/护航 30Hz，2=待机静止后跳过）。",
+                "舰桥人形物理模式\n[仅 Custom 生效][即时生效] 舰桥人形物理模式（0=全 60Hz，1=副官 60Hz/护航 30Hz，2=待机静止后跳过）。",
                 new AcceptableValueRange<int>(0, 2), MakeCustomAttr(50, true)));
             customSkinMeshPackMaxMiBConfig = Config.Bind("Performance", "CustomSkinMeshPackMaxMiB", 128, new ConfigDescription(
-                "[仅 Custom 生效][即时生效] SkinMeshPack 内存 LRU 缓存上限（MiB，调低会立即主动淘汰）。",
+                "皮肤网格缓存上限\n[仅 Custom 生效][即时生效] SkinMeshPack 内存 LRU 缓存上限（MiB，调低会立即主动淘汰）。",
                 new AcceptableValueRange<int>(16, 512), MakeCustomAttr(49, true)));
             customAudioCacheMaxMiBConfig = Config.Bind("Performance", "CustomAudioCacheMaxMiB", 96, new ConfigDescription(
-                "[仅 Custom 生效][即时生效] 语音 PCM 内存缓存上限（MiB）。",
+                "语音缓存上限\n[仅 Custom 生效][即时生效] 语音 PCM 内存缓存上限（MiB）。",
                 new AcceptableValueRange<int>(16, 256), MakeCustomAttr(48, true)));
             customLoungeRespectMipConfig = Config.Bind("Performance", "CustomLoungeRespectMip", false, new ConfigDescription(
-                "[仅 Custom 生效][重启/重进藏身处生效] 大宿舍 .rawtex 遵循 EFT 贴图质量 Mipmap 上限。",
+                "宿舍贴图跟随游戏质量\n[仅 Custom 生效][重启/重进藏身处生效] 大宿舍 .rawtex 遵循 EFT 贴图质量 Mipmap 上限。",
                 null, MakeCustomAttr(47, true)));
             customLoungeMaxAnisoConfig = Config.Bind("Performance", "CustomLoungeMaxAniso", 16, new ConfigDescription(
-                "[仅 Custom 生效][重启/重进藏身处生效] 大宿舍贴图最大各向异性过滤等级（1-16）。",
+                "宿舍各向异性过滤上限\n[仅 Custom 生效][重启/重进藏身处生效] 大宿舍贴图最大各向异性过滤等级（1-16）。",
                 new AcceptableValueRange<int>(1, 16), MakeCustomAttr(46, true)));
             customMirrorMaxPixelsConfig = Config.Bind("Performance", "CustomMirrorMaxPixels", 4147200, new ConfigDescription(
-                "[仅 Custom 生效][重进藏身处生效] 大宿舍镜面反射 RT 最大像素预算。",
+                "镜面反射最大像素数\n[仅 Custom 生效][重进藏身处生效] 大宿舍镜面反射 RT 最大像素预算。",
                 new AcceptableValueRange<int>(518400, 8294400), MakeCustomAttr(45, true)));
             customMirrorMsaaConfig = Config.Bind("Performance", "CustomMirrorMsaa", 2, new ConfigDescription(
-                "[仅 Custom 生效][重进藏身处生效] 大宿舍镜面反射 MSAA 倍数（1 或 2）。",
+                "镜面多重采样抗锯齿\n[仅 Custom 生效][重进藏身处生效] 大宿舍镜面反射 MSAA 倍数（1 或 2）。",
                 new AcceptableValueRange<int>(1, 2), MakeCustomAttr(44, true)));
             customFullResidentPreloadConfig = Config.Bind("Performance", "CustomFullResidentPreload", true, new ConfigDescription(
-                "[仅 Custom 生效][重启/重进藏身处生效] 大宿舍居民是否启用全量预加载（ResidentLoading=Auto 时生效）。",
+                "宿舍居民完整预加载\n[仅 Custom 生效][重启/重进藏身处生效] 大宿舍居民是否启用全量预加载（ResidentLoading=Auto 时生效）。",
                 null, MakeCustomAttr(43, true)));
             customOutlineMaxDistConfig = Config.Bind("Performance", "CustomOutlineMaxDist", 22f, new ConfigDescription(
-                "[仅 Custom 生效][即时生效] 局内非本机角色描边（GFOutline）最大光学等效距离（米，0=关闭）。",
+                "角色描边最大距离\n[仅 Custom 生效][即时生效] 局内非本机角色描边（GFOutline）最大光学等效距离（米，0=关闭）。",
                 new AcceptableValueRange<float>(0f, 64f), MakeCustomAttr(42, true)));
             customBone2MaxDistEnemyConfig = Config.Bind("Performance", "CustomBone2MaxDistEnemy", 0f, new ConfigDescription(
-                "[仅 Custom 生效][即时生效] 远距敌人降级为 Bone1 蒙皮的光学等效距离（米，0=不降级）。",
+                "敌方双骨骼蒙皮最大距离\n[仅 Custom 生效][即时生效] 远距敌人降级为 Bone1 蒙皮的光学等效距离（米，0=不降级）。",
                 new AcceptableValueRange<float>(0f, 100f), MakeCustomAttr(41, true)));
 
             // Legacy entry retained to avoid BepInEx orphaned-entry warning; never overrides runtime tiers after migration.
             teammateTex1024Config = Config.Bind("Performance", "TeammateTexture1024", false, new ConfigDescription(
-                "[已弃用/仅用于一次性迁移] 旧版 8GB 省显存上限。升级时若原为 Auto+开启，已一次性迁移为 Custom（自机/护航 1024）；此后切回 Auto/High/Ultra 不再被此项暗中封顶。",
+                "队友贴图旧版设置\n[已弃用/仅用于一次性迁移] 旧版 8GB 省显存上限。升级时若原为 Auto+开启，已一次性迁移为 Custom（自机/护航 1024）；此后切回 Auto/High/Ultra 不再被此项暗中封顶。",
                 null,
                 new ConfigurationManagerAttributes { Order = 10, ReadOnly = true, IsAdvanced = true, HideDefaultButton = true }));
 

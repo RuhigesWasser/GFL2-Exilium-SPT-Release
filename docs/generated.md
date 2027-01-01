@@ -27,7 +27,7 @@
 - [BridgeWatchProfile.cs](../build/contracts/Menu/BridgeWatchProfile.cs) 定义头像与按钮在舰桥界面上的二维轮廓，两组控制点与界面图像配套。
 - [ServerEscortTables.cs](../build/contracts/Gameplay/ServerEscortTables.cs) 为 [EchelonServerService](../src/Server/EchelonServerService.cs) 提供携具、角色、武器候选、敌方预览和装备槽位映射。
 - [ServerVoiceTables.cs](../build/contracts/Gameplay/ServerVoiceTables.cs) 提供三组有效的原版 AI 语音标识，供[语音兼容处理](../src/Server/EnemyBotVoiceSanitizer.cs)使用。
-- [ServerSignatureTables.cs](../build/contracts/Gameplay/ServerSignatureTables.cs) 定义武器骨架、组别和角色职业映射。每组保留六阶数据，Demo 取第三阶。键、记录类型和组别解析见[专武数据库](../src/Server/ExiliumSignatureWeaponDatabase.cs)。
+- [ServerSignatureTables.cs](../build/contracts/Gameplay/ServerSignatureTables.cs) 定义武器骨架、组别和角色职业映射。每组保留六阶数据，Demo 支持全队等级在 Lv.3（默认）与 Lv.5 之间切换。键、记录类型和组别解析见[专武数据库](../src/Server/ExiliumSignatureWeaponDatabase.cs)。
 
 ## English
 
@@ -35,4 +35,4 @@ Supply 28 trusted, reviewed C# implementations **directly in `Generated/`**. Eac
 
 The table above links each of the 24 wardrobe inputs to its consumer. Names in that table omit the final `.cs`. Facial and eye channels must follow the mesh order. Keep the RF04 face tables, LV01 speech timelines, voice paths and per-model responses synchronized. Cadence returns raw DEFLATE bytes and local cues use Base64. Keep hand calibration, glove indices, poses and contact rows aligned. Clothing and weapon records must identify the exact mesh and valid ranges within it.
 
-The remaining four inputs cover the bridge and server. `BridgeWatchProfile.cs` supplies portrait and button contours. `ServerEscortTables.cs` supplies equipment, roster, preview and slot mappings. `ServerVoiceTables.cs` supplies three pools of compatible native voices. `ServerSignatureTables.cs` maps characters to tactical and weapon classes and supplies skeletons and six tiers per group. The Demo uses tier three. Follow the linked declarations and readers for field order, units, keys and valid ranges.
+The remaining four inputs cover the bridge and server. `BridgeWatchProfile.cs` supplies portrait and button contours. `ServerEscortTables.cs` supplies equipment, roster, preview and slot mappings. `ServerVoiceTables.cs` supplies three pools of compatible native voices. `ServerSignatureTables.cs` maps characters to tactical and weapon classes and supplies skeletons and six tiers per group. The Demo supports a shared squad tier of Lv.3 (default) or Lv.5. Follow the linked declarations and readers for field order, units, keys and valid ranges.

@@ -239,12 +239,12 @@ internal sealed class EchelonTacticalVisualizer : IDisposable
 
 	internal EchelonTacticalVisualizer(ConfigFile config)
 	{
-		enabledConfig = config.Bind("HUD", "EnableCommandVisualizer", defaultValue: true, "开启准星全息战术指示镭射与命令区域 3D 信标/范围环可视化（纯 HUD 视觉辅助，不影响 AI 感知与潜行）。");
-		laserOnWheelConfig = config.Bind("HUD", "ShowLaserOnCommandWheel", defaultValue: true, "长按 Y 打开战术轮盘时自动投射准星全息指示镭射，并按悬停指令实时预览落点、目标与作用范围环。");
-		preAimKeyConfig = config.Bind("HUD", "PreAimLaserKey", new KeyboardShortcut(KeyCode.U), "局内战术预瞄指示镭射快捷键（默认 U 键）：下令前可随时开启镭射精准确认腰射落点、门框或敌方目标，再长按 Y 下令。");
-		preAimHoldModeConfig = config.Bind("HUD", "PreAimLaserHoldMode", defaultValue: false, "预瞄镭射快捷键模式：关闭 = 单按开关（推荐，按一下开/再按一下关）；开启 = 按住期间生效。");
-		throughWallsConfig = config.Bind("HUD", "ShowBeaconThroughWalls", defaultValue: true, "允许 3D 命令中心信标与范围环在墙体后以低透明度穿透显示（亮实线 = 墙前直视，淡虚影 = 墙后/跨楼层）。");
-		opacityConfig = config.Bind("HUD", "CommandVisualOpacity", 0.85f, new ConfigDescription("战术指示镭射与 3D 命令区域信标的整体透明度（夜视仪环境下可按需调低）。", new AcceptableValueRange<float>(0.25f, 1f)));
+		enabledConfig = config.Bind("HUD", "EnableCommandVisualizer", defaultValue: true, "战术指令可视化\n开启准星全息战术指示镭射与命令区域 3D 信标/范围环可视化（纯 HUD 视觉辅助，不影响 AI 感知与潜行）。");
+		laserOnWheelConfig = config.Bind("HUD", "ShowLaserOnCommandWheel", defaultValue: true, "轮盘指示激光\n长按 Y 打开战术轮盘时自动投射准星全息指示镭射，并按悬停指令实时预览落点、目标与作用范围环。");
+		preAimKeyConfig = config.Bind("HUD", "PreAimLaserKey", new KeyboardShortcut(KeyCode.U), "预瞄激光按键\n局内战术预瞄指示镭射快捷键（默认 U 键）：下令前可随时开启镭射精准确认腰射落点、门框或敌方目标，再长按 Y 下令。");
+		preAimHoldModeConfig = config.Bind("HUD", "PreAimLaserHoldMode", defaultValue: false, "按住启用预瞄激光\n预瞄镭射快捷键模式：关闭 = 单按开关（推荐，按一下开/再按一下关）；开启 = 按住期间生效。");
+		throughWallsConfig = config.Bind("HUD", "ShowBeaconThroughWalls", defaultValue: true, "隔墙显示信标\n允许 3D 命令中心信标与范围环在墙体后以低透明度穿透显示（亮实线 = 墙前直视，淡虚影 = 墙后/跨楼层）。");
+		opacityConfig = config.Bind("HUD", "CommandVisualOpacity", 0.85f, new ConfigDescription("指令标记不透明度\n战术指示镭射与 3D 命令区域信标的整体透明度（夜视仪环境下可按需调低）。", new AcceptableValueRange<float>(0.25f, 1f)));
 		enabledConfig.SettingChanged += delegate
 		{
 			if (!enabledConfig.Value)
@@ -1068,14 +1068,14 @@ internal sealed class EchelonTacticalVisualizer : IDisposable
 		}
 		float num5 = Screen.width;
 		float num6 = Screen.height;
-		float num7 = 316f;
+		float num7 = ExiliumLanguage.Active ? Mathf.Min(390f, Screen.width - 8f) : 316f;
 		float height = 26f;
 		float x;
 		float num8;
 		if (wheelSnap.WheelOpen)
 		{
 			x = num5 * 0.5f - num7 * 0.5f;
-			num8 = num6 * 0.53f - 232f;
+			num8 = num6 * 0.53f - 248f;
 			if (num8 < 36f)
 			{
 				num8 = 36f;

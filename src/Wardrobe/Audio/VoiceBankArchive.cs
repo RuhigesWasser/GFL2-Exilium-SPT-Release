@@ -271,10 +271,18 @@ internal sealed class VoiceBankArchive : IDisposable
 				return null;
 			}
 			string[] array = new string[num];
+			// Keep the shared index numbering intact, even if an old CN bank is still on disk.
+			bool[] blocked = new bool[num];
+			int mounted = num;
 			for (int i = 0; i < num; i++)
 			{
 				int count = binaryReader.ReadUInt16();
 				array[i] = Encoding.UTF8.GetString(binaryReader.ReadBytes(count));
+				if (BlockedVoicePath(NormalizeKey(array[i])))
+				{
+					blocked[i] = true;
+					mounted--;
+				}
 			}
 			int num2 = binaryReader.ReadInt32();
 			if (num2 <= 0 || num2 > 200000)
@@ -286,7 +294,7 @@ internal sealed class VoiceBankArchive : IDisposable
 			{
 				int count2 = binaryReader.ReadUInt16();
 				string key = NormalizeKey(Encoding.UTF8.GetString(binaryReader.ReadBytes(count2)));
-				dictionary[key] = new Entry
+				var entry = new Entry
 				{
 					BankId = binaryReader.ReadUInt16(),
 					Offset = binaryReader.ReadInt64(),
@@ -296,8 +304,10 @@ internal sealed class VoiceBankArchive : IDisposable
 					Channels = binaryReader.ReadByte(),
 					Codec = (byte)(flag ? binaryReader.ReadByte() : 0)
 				};
+				if (entry.BankId < num && !blocked[entry.BankId] && !BlockedVoicePath(key))
+					dictionary[key] = entry;
 			}
-			Plugin.Log?.LogInfo($"[GFL2-Audio] Mounted {num} indexed .vbank containers ({num2} voice/foley clips, format={text2}).");
+			Plugin.Log?.LogInfo($"[GFL2-Audio] Mounted {mounted} indexed .vbank containers ({dictionary.Count} voice/foley clips, format={text2}).");
 			return new VoiceBankArchive(text, array, dictionary);
 		}
 		catch (Exception ex)
@@ -306,6 +316,12 @@ internal sealed class VoiceBankArchive : IDisposable
 			return null;
 		}
 	}
+
+	// Input is slash-normalized. Block both the shared index and loose-file fallback.
+	internal static bool BlockedVoicePath(string path) =>
+		path.StartsWith("CN/", StringComparison.OrdinalIgnoreCase) ||
+		path.IndexOf("/CN/", StringComparison.OrdinalIgnoreCase) >= 0 ||
+		path.EndsWith("_CN.vbank", StringComparison.OrdinalIgnoreCase);
 
 	internal static string NormalizeKey(string rel)
 	{

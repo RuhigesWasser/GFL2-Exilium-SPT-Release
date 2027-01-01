@@ -106,16 +106,6 @@ internal sealed partial class CharacterAudio : IDisposable
 	{
 		internal SoundBank Bank;
 		internal AudioClip PersonalClip;
-
-		internal string BucketKey;
-
-		internal string Footwear;
-
-		internal string Surface;
-
-		internal string Gait;
-
-		internal string[] Files;
 	}
 
 	private struct EnemySpatialVoiceEvent
@@ -484,12 +474,7 @@ internal sealed partial class CharacterAudio : IDisposable
 	internal static bool SnowFooting(string surface, ESeasonStatus season, EnvironmentType environment, bool underRoof)
 	{
 		if (season != ESeasonStatus.Winter || environment != EnvironmentType.Outdoor || underRoof) return false;
-		switch (surface)
-		{
-			case "Asphalt": case "Concrete": case "Gravel": case "Soil": case "Grass":
-				return true;
-			default: return false;
-		}
+		return IsWinterSnowTakeoverSurface(surface);
 	}
 
 	private static void EnsureStepFieldRefs()
@@ -1039,7 +1024,7 @@ internal sealed partial class CharacterAudio : IDisposable
 				localSpeechAudioSource.outputAudioMixerGroup = null;
 				localSpeechAudioSource.priority = 32;
 			}
-			float num = GetOverallVolumeScale() * 0.85f;
+			float num = GetOverallVolumeScale() * 0.85f * RaidVoiceVolume(true, true);
 			localSpeechAudioSource.Stop();
 			if (num <= 0.001f)
 			{
@@ -1164,7 +1149,7 @@ internal sealed partial class CharacterAudio : IDisposable
 		}
 		try
 		{
-			float overallVolumeScale = GetOverallVolumeScale();
+			float overallVolumeScale = GetOverallVolumeScale() * RaidVoiceVolume(false, true);
 			if (overallVolumeScale <= 0.001f)
 			{
 				return;
@@ -1729,6 +1714,7 @@ internal sealed partial class CharacterAudio : IDisposable
 			return false;
 		}
 		string text = relative.Replace('\\', '/').TrimStart('/');
+		if (VoiceBankArchive.BlockedVoicePath(text)) return false;
 		if (clips.ContainsKey(text))
 		{
 			return true;
@@ -2167,6 +2153,7 @@ internal sealed partial class CharacterAudio : IDisposable
 			return null;
 		}
 		relative = relative.Replace('\\', '/').TrimStart('/');
+		if (VoiceBankArchive.BlockedVoicePath(relative)) return null;
 		AudioClip audioClip = CachedClip(relative);
 		if (audioClip != null)
 		{
@@ -2488,30 +2475,6 @@ internal sealed partial class CharacterAudio : IDisposable
 		return null;
 	}
 
-	internal IEnumerable<Phrase> GetChineseArchivePhrases(string character)
-	{
-		if (manifest?.voices == null || string.IsNullOrEmpty(character))
-		{
-			yield break;
-		}
-		VoiceSet[] voices = manifest.voices;
-		foreach (VoiceSet voiceSet in voices)
-		{
-			if (voiceSet?.character != character || voiceSet.phrases == null || !string.Equals(voiceSet.language, "CN", StringComparison.OrdinalIgnoreCase))
-			{
-				continue;
-			}
-			Phrase[] phrases = voiceSet.phrases;
-			foreach (Phrase phrase in phrases)
-			{
-				if (phrase?.files != null)
-				{
-					yield return phrase;
-				}
-			}
-		}
-	}
-
 	internal AudioClip LoadPreviewClip(string relativeWavPath)
 	{
 		if (string.IsNullOrEmpty(relativeWavPath))
@@ -2830,73 +2793,6 @@ internal sealed partial class CharacterAudio : IDisposable
 		return value;
 	}
 
-	private StepSet ResolveStepBucketWithFallback(string footwear, string s1, string s2, string s3, string gait, string gaitFallback, bool isLanding)
-	{
-		StepSet stepSet = FindStepBucket(footwear, s1, gait);
-		if (stepSet != null)
-		{
-			return stepSet;
-		}
-		if (!string.IsNullOrEmpty(s2))
-		{
-			stepSet = FindStepBucket(footwear, s2, gait);
-			if (stepSet != null)
-			{
-				return stepSet;
-			}
-		}
-		if (!string.IsNullOrEmpty(s3))
-		{
-			stepSet = FindStepBucket(footwear, s3, gait);
-			if (stepSet != null)
-			{
-				return stepSet;
-			}
-		}
-		if (!string.IsNullOrEmpty(gaitFallback))
-		{
-			stepSet = FindStepBucket(footwear, s1, gaitFallback);
-			if (stepSet != null)
-			{
-				return stepSet;
-			}
-			if (!string.IsNullOrEmpty(s2))
-			{
-				stepSet = FindStepBucket(footwear, s2, gaitFallback);
-				if (stepSet != null)
-				{
-					return stepSet;
-				}
-			}
-			if (!string.IsNullOrEmpty(s3))
-			{
-				stepSet = FindStepBucket(footwear, s3, gaitFallback);
-				if (stepSet != null)
-				{
-					return stepSet;
-				}
-			}
-		}
-		if (isLanding)
-		{
-			stepSet = FindStepBucket("$landing", s1, "land") ?? ((!string.IsNullOrEmpty(s2)) ? FindStepBucket("$landing", s2, "land") : null) ?? ((!string.IsNullOrEmpty(s3)) ? FindStepBucket("$landing", s3, "land") : null);
-			if (stepSet != null)
-			{
-				return stepSet;
-			}
-		}
-		StepSet stepSet2 = FindStepBucket(footwear, "Tiles", gait);
-		if (stepSet2 == null)
-		{
-			if (string.IsNullOrEmpty(gaitFallback))
-			{
-				return null;
-			}
-			stepSet2 = FindStepBucket(footwear, "Tiles", gaitFallback);
-		}
-		return stepSet2;
-	}
-
 	private static bool MatchesClimbFootImpact(SurfaceSet ss, SoundBank bank)
 	{
 		List<VaultingSoundSet.VaultingSoundElement> list = ss?.ClimbSoundSet?.VaultingBanks;
@@ -2926,9 +2822,10 @@ internal sealed partial class CharacterAudio : IDisposable
 		}
 		RaidPerfProfiler.AddSoundBankCall();
 		EnsureStepFieldRefs();
+		float volumeScale = 1f;
 		try
 		{
-			bool personal = false;
+			bool personal = false, sprinting;
 			object obj = ((!(observedSteps != null)) ? null : ((refObsStepSource != null) ? refObsStepSource(observedSteps) : ObservedStepSource?.GetValue(observedSteps)));
 			WardrobeChoice wardrobeChoice;
 			SurfaceSet surfaceSet;
@@ -2945,6 +2842,9 @@ internal sealed partial class CharacterAudio : IDisposable
 				{
 					return;
 				}
+				volumeScale = DemoFootstepVolume(observedPlayerView);
+				sprinting = observedPlayerView.ObservedPlayerController?.MovementController
+					?.ObservedPlayerStateContext?.CurrentStateName == EPlayerState.Sprint;
 				PlayerBody playerBody = observedPlayerView.PlayerBody;
 				string equipment = ((playerBody == null || playerBody.Equipment == null) ? null : playerBody.Equipment.Id.ToString());
 				wardrobeChoice = characterAudio.owner.AudioChoice(observedPlayerView.ProfileId, equipment, own: false, observedPlayerView.Side);
@@ -2990,6 +2890,8 @@ internal sealed partial class CharacterAudio : IDisposable
 				{
 					knownStepSources.Clear();
 				}
+				volumeScale = DemoFootstepVolume(player);
+				sprinting = player.IsSprintEnabled;
 				personal = IsFirstPersonStep(player);
 				knownStepSources[source] = player;
 				wardrobeChoice = characterAudio.owner.AudioChoice(player);
@@ -2998,183 +2900,73 @@ internal sealed partial class CharacterAudio : IDisposable
 				layer = localSeasonLayer?.Invoke(player);
 				environment = player.Environment;
 			}
-			string text2 = wardrobeChoice?.Skin?.footwear;
-			if (string.IsNullOrEmpty(text2) || surfaceSet == null || string.IsNullOrEmpty(text))
+			string footwear = wardrobeChoice?.Skin?.footwear;
+			if (string.IsNullOrEmpty(footwear) || surfaceSet == null || string.IsNullOrEmpty(text)) return;
+
+			// Keep the existing 416 metal climb cue. Some metal banks are shared
+			// with locomotion, so a real step or jump must win on those banks.
+			bool movement = __instance == surfaceSet.RunSoundBank || __instance == surfaceSet.SprintSoundBank ||
+				__instance == surfaceSet.JumpSoundBank || __instance == surfaceSet.LandingSoundBank;
+			if (!movement && (text == "Metal" || text == "MetalThin" || text == "GarbageMetal") &&
+				MatchesClimbFootImpact(surfaceSet, __instance))
 			{
+				var climb = characterAudio.ResolveStepBucketSingle(footwear, "MetalLadder", null, null, "climb", null)
+					?? characterAudio.ResolveStepBucketWithFallback(footwear, "Metal", "MetalSolid", null, "walk", null);
+				characterAudio.PrepareStep(__instance, climb, footwear, 0f, ref __3);
 				return;
 			}
-			if (text2 == "Heels" && layer is Audio.AmbientSubsystem.PlayerStepLayerAudioController seasonal &&
-				seasonal._isSourceInit && Singleton<GameWorld>.Instantiated &&
-				Singleton<GameWorld>.Instance?.SeasonsController is ISeasonsController seasons &&
-				SnowFooting(text, seasons.Status, environment, seasonal._isUnderRoof))
+			bool sprint = __instance == surfaceSet.SprintSoundBank && (__instance != surfaceSet.RunSoundBank || sprinting);
+			string gait, fallback = null;
+			if (sprint) gait = "run";
+			else if (__instance == surfaceSet.RunSoundBank || __instance == surfaceSet.DuckSoundBank) gait = "walk";
+			else if (__instance == surfaceSet.StopSoundBank || __instance == surfaceSet.TurnSoundBank)
 			{
-				text = "Snow";
+				gait = "slide";
+				fallback = "walk";
 			}
-			// Metal shares banks across running, jumping and climbing.
-			bool normalAction = personal && localSteps != null &&
-				(__instance == surfaceSet.RunSoundBank || __instance == surfaceSet.JumpSoundBank);
-			if (!normalAction && (text == "Metal" || text == "MetalThin" || text == "GarbageMetal") && MatchesClimbFootImpact(surfaceSet, __instance))
+			else if (__instance == surfaceSet.LandingSoundBank) gait = "land";
+			else return;
+
+			var world = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
+			bool outdoors = world != null && world is not HideoutGameWorld && environment == EnvironmentType.Outdoor &&
+				layer is Audio.AmbientSubsystem.PlayerStepLayerAudioController seasonal &&
+				seasonal._isSourceInit && !seasonal._isUnderRoof;
+			var seasons = world?.SeasonsController;
+			bool winter = outdoors && (seasons?.Status == ESeasonStatus.Winter || seasons?.Season == ESeason.Winter);
+			bool snow = winter && SnowFooting(text, ESeasonStatus.Winter, environment, false);
+			string ground = snow ? "Snow" : text;
+			float cut = ComputeStepCut(ground, footwear, surfaceSet, __instance, __4, sprint, personal, out bool brisk);
+			if (cut < 0f) return;
+			if (snow && text != "Snow")
 			{
-				StepSet stepSet = characterAudio.FindStepBucket(text2, "MetalLadder", "climb") ?? characterAudio.FindStepBucket(text2, "Metal", "walk");
-				if (stepSet != null)
-				{
-					step = new StepContext
-					{
-						Bank = __instance,
-						BucketKey = GetBucketKey(stepSet),
-						Footwear = stepSet.footwear,
-						Surface = stepSet.surface,
-						Gait = stepSet.gait,
-						Files = stepSet.files
-					};
-					RaidPerfProfiler.AddAudioFootwearApplied();
-					return;
-				}
+				if (gait == "land") cut += 250f;
+				else if (__instance == surfaceSet.DuckSoundBank) cut = Mathf.Max(0f, cut - 250f);
+				else cut += 109f;
 			}
-			string text3 = null;
-			string gaitFallback = null;
-			bool isLanding = false;
-			if (__instance == surfaceSet.RunSoundBank || __instance == surfaceSet.DuckSoundBank)
+
+			StepSet matched;
+			if (gait == "land")
 			{
-				text3 = "walk";
+				matched = characterAudio.FindStepBucket("$landing", LandingMaterial(ground), "land");
 			}
-			else if (__instance == surfaceSet.SprintSoundBank)
+			else
 			{
-				text3 = "run";
+				bool wet = outdoors && !winter && RainController.Intensity >= .15f;
+				ResolveStepSurface(ground, winter, wet, out string first, out string second, out string third);
+				matched = characterAudio.ResolveStepBucketWithFallback(footwear, first, second, third,
+					brisk ? "run" : gait, fallback);
 			}
-			else if (__instance == surfaceSet.StopSoundBank)
-			{
-				text3 = "slide";
-				gaitFallback = "walk";
-			}
-			else if (__instance == surfaceSet.TurnSoundBank)
-			{
-				text3 = "slide";
-				gaitFallback = "walk";
-			}
-			else if (__instance == surfaceSet.JumpSoundBank)
-			{
-				if (personal) return;
-				text3 = "run";
-				gaitFallback = "walk";
-			}
-			else if (__instance == surfaceSet.LandingSoundBank)
-			{
-				text3 = "run";
-				gaitFallback = "walk";
-				isLanding = true;
-			}
-			if (text3 != null)
-			{
-				string s = null;
-				string s2 = null;
-				string s3;
-				switch (text)
-				{
-				case "Concrete":
-				case "Tile":
-					s3 = "Tiles";
-					break;
-				case "Asphalt":
-					s3 = "WetConcrete";
-					s = "Tiles";
-					break;
-				case "Slate":
-					s3 = "Tiles";
-					s = "StoneSmall";
-					break;
-				case "Plastic":
-					s3 = "Tiles";
-					s = "Wood";
-					break;
-				case "Metal":
-					s3 = "MetalSolid";
-					s = "Metal";
-					break;
-				case "MetalThin":
-					s3 = "Metal";
-					s = "MetalSolid";
-					break;
-				case "GarbageMetal":
-					s3 = "MetalRust";
-					s = "Metal";
-					break;
-				case "WoodThin":
-				case "Wood":
-				case "WoodThick":
-					s3 = "Wood";
-					s = "Tiles";
-					break;
-				case "Soil":
-					s3 = "Dirt";
-					break;
-				case "Grass":
-					s3 = "Grass";
-					s = "Dirt";
-					break;
-				case "Garbage":
-				case "Gravel":
-					s3 = "StoneSmall";
-					s = "Dirt";
-					break;
-				case "Glass":
-				case "WholeGlass":
-					s3 = "Glass";
-					s = "Tiles";
-					break;
-				case "Snow":
-					s3 = "Snow";
-					s = "Dirt";
-					break;
-				case "Puddle":
-					s3 = "Water";
-					s = "WetConcrete";
-					s2 = "Tiles";
-					break;
-				case "Swamp":
-					s3 = "Water";
-					s = "WetConcrete";
-					s2 = "Dirt";
-					break;
-				default:
-					s3 = "Tiles";
-					break;
-				}
-				bool brisk = false;
-				float cut = personal ? PersonalStepCut(text, text2, surfaceSet, __instance, __4, out brisk) : 0f;
-				if (cut < 0f) return;
-				if (brisk) text3 = "run";
-				StepSet stepSet2 = personal && isLanding
-					? characterAudio.FindStepBucket("$landing", LandingMaterial(text), "land")
-					: characterAudio.ResolveStepBucketWithFallback(text2, s3, s, s2, text3, gaitFallback, isLanding);
-				if (stepSet2?.files != null && stepSet2.files.Length != 0)
-				{
-					// Load before adjusting gain so an unavailable take leaves EFT's native cue intact.
-					AudioClip personalClip = null;
-					if (personal)
-					{
-						int idx = characterAudio.NextTakeIndex(GetBucketKey(stepSet2), stepSet2.files.Length);
-						personalClip = characterAudio.LoadCalibratedStepClip(stepSet2.files[idx], stepSet2.footwear, stepSet2.surface, stepSet2.gait);
-						if (personalClip == null || personalClip.samples <= 0 || personalClip.length <= .005f) return;
-					}
-					step = new StepContext
-					{
-						Bank = __instance,
-						PersonalClip = personalClip,
-						BucketKey = GetBucketKey(stepSet2),
-						Footwear = stepSet2.footwear,
-						Surface = stepSet2.surface,
-						Gait = stepSet2.gait,
-						Files = stepSet2.files
-					};
-					if (cut > 0f) __3 = Mathf.Clamp01(__3) * Mathf.Pow(10f, -cut / 2000f);
-					RaidPerfProfiler.AddAudioFootwearApplied();
-				}
-			}
+			characterAudio.PrepareStep(__instance, matched, footwear, cut, ref __3);
 		}
 		catch (Exception e)
 		{
 			characterAudio.Failure("footsteps", e);
+		}
+		finally
+		{
+			// The volume control also applies to an unmatched native movement cue.
+			if (volumeScale != 1f && !float.IsNaN(volumeScale) && !float.IsInfinity(volumeScale))
+				__3 = Mathf.Clamp01(__3 * volumeScale);
 		}
 	}
 
@@ -3183,241 +2975,114 @@ internal sealed partial class CharacterAudio : IDisposable
 		step = __state;
 	}
 
+	private void PrepareStep(SoundBank bank, StepSet matched, string footwear, float cut, ref float gain)
+	{
+		if (matched?.files == null || matched.files.Length == 0) return;
+		int index = NextTakeIndex(GetBucketKey(matched), matched.files.Length);
+		// A child shoe may borrow its parent's take, but keeps its own dB offset.
+		string profile = matched.footwear == "$landing" ? matched.footwear : footwear;
+		var clip = LoadCalibratedStepClip(matched.files[index], profile, matched.surface, matched.gait);
+		if (clip == null || clip.samples <= 0 || clip.length <= .005f) return;
+		step = new StepContext { Bank = bank, PersonalClip = clip };
+		if (cut > 0f) gain = Mathf.Clamp01(gain) * Mathf.Pow(10f, -cut / 2000f);
+		RaidPerfProfiler.AddAudioFootwearApplied();
+	}
+
 	private static void StepSamples(SoundBank __instance, ref AudioClip clip1, ref AudioClip clip2, ref float __2)
 	{
-		CharacterAudio characterAudio = active;
-		if (characterAudio == null || step.Bank == null || step.Bank != __instance || step.Files == null || step.Files.Length == 0 || (clip1 == null && clip2 == null))
+		if (step.Bank == null || step.Bank != __instance || step.PersonalClip == null) return;
+		if (clip1 != null && clip2 != null)
 		{
-			return;
+			clip2 = null;
+			__2 = 1f;
 		}
-		try
-		{
-			if (step.PersonalClip != null)
-			{
-				if (clip1 != null && clip2 != null)
-				{
-					clip2 = null;
-					__2 = 1f;
-				}
-				if (clip1 != null) clip1 = step.PersonalClip;
-				else clip2 = step.PersonalClip;
-				return;
-			}
-			int num = characterAudio.NextTakeIndex(step.BucketKey ?? "step:default", step.Files.Length);
-			AudioClip audioClip = characterAudio.LoadCalibratedStepClip(step.Files[num], step.Footwear, step.Surface, step.Gait);
-			if (!(audioClip == null) && audioClip.samples > 0 && !(audioClip.length <= 0.005f))
-			{
-				if (clip1 != null)
-				{
-					clip1 = audioClip;
-				}
-				if (clip2 != null)
-				{
-					clip2 = audioClip;
-				}
-			}
-		}
-		catch (Exception e)
-		{
-			characterAudio.Failure("footstep sample", e);
-		}
+		if (clip1 != null) clip1 = step.PersonalClip;
+		else if (clip2 != null) clip2 = step.PersonalClip;
 	}
 
 	private static float ResolveTargetStepCompositeDb(string footwear, string surface, string gait)
 	{
-		string text = surface ?? "Tiles";
-		float num;
-		switch (gait ?? "walk")
+		float baseTarget;
+		string s = surface ?? "Tiles";
+		string g = gait ?? "walk";
+
+		if (g == "land")
 		{
-		case "land":
-			switch (text)
+			switch (s)
 			{
-			case "Metal":
-			case "MetalSolid":
-				num = -15.2f;
-				break;
-			case "MetalRust":
-				num = -15.5f;
-				break;
-			case "Tiles":
-				num = -16f;
-				break;
-			case "Water":
-				num = -16.8f;
-				break;
-			case "Wood":
-				num = -17f;
-				break;
-			case "StoneSmall":
-				num = -17.2f;
-				break;
-			case "Snow":
-				num = -18.5f;
-				break;
-			case "Dirt":
-				num = -20f;
-				break;
-			case "Grass":
-				num = -21.5f;
-				break;
-			default:
-				num = -16.2f;
-				break;
+				case "Metal": case "MetalSolid": baseTarget = -15.2f; break;
+				case "MetalRust": baseTarget = -15.5f; break;
+				case "Tiles": baseTarget = -16.0f; break;
+				case "Water": baseTarget = -16.8f; break;
+				case "Wood": baseTarget = -17.0f; break;
+				case "StoneSmall": baseTarget = -17.2f; break;
+				case "Snow": baseTarget = -18.5f; break;
+				case "Dirt": baseTarget = -20.0f; break;
+				case "Grass": baseTarget = -21.5f; break;
+				default: baseTarget = -16.2f; break;
 			}
-			break;
-		case "climb":
-			num = -17.5f;
-			break;
-		case "run":
-			switch (text)
-			{
-			case "MetalSolid":
-				num = -11.3f;
-				break;
-			case "Metal":
-				num = -11.5f;
-				break;
-			case "MetalRust":
-			case "WetMetal":
-				num = -11.7f;
-				break;
-			case "Tiles":
-			case "Wood":
-				num = -12.7f;
-				break;
-			case "WetConcrete":
-				num = -13.7f;
-				break;
-			case "StoneSmall":
-				num = -14f;
-				break;
-			case "Water":
-				num = -14.1f;
-				break;
-			case "Glass":
-				num = -14.7f;
-				break;
-			case "Snow":
-				num = -15.3f;
-				break;
-			case "Dirt":
-				num = -19f;
-				break;
-			case "Grass":
-				num = -21f;
-				break;
-			default:
-				num = -13f;
-				break;
-			}
-			break;
-		case "walk":
-			switch (text)
-			{
-			case "MetalSolid":
-				num = -19.8f;
-				break;
-			case "Metal":
-				num = -20f;
-				break;
-			case "MetalRust":
-			case "WetMetal":
-				num = -20.2f;
-				break;
-			case "Tiles":
-				num = -21.2f;
-				break;
-			case "Wood":
-				num = -21.5f;
-				break;
-			case "WetConcrete":
-				num = -22.2f;
-				break;
-			case "Water":
-				num = -22.6f;
-				break;
-			case "StoneSmall":
-				num = -22.8f;
-				break;
-			case "Glass":
-				num = -23.2f;
-				break;
-			case "Snow":
-				num = -23.8f;
-				break;
-			case "Dirt":
-				num = -27.5f;
-				break;
-			case "Grass":
-				num = -29.5f;
-				break;
-			default:
-				num = -21.5f;
-				break;
-			}
-			break;
-		default:
-			switch (text)
-			{
-			case "MetalSolid":
-			case "Metal":
-				num = -23.5f;
-				break;
-			case "MetalRust":
-			case "WetMetal":
-				num = -23.8f;
-				break;
-			case "Tiles":
-				num = -24f;
-				break;
-			case "Wood":
-				num = -24.6f;
-				break;
-			case "WetConcrete":
-				num = -24.8f;
-				break;
-			case "StoneSmall":
-			case "Water":
-				num = -25f;
-				break;
-			case "Glass":
-				num = -25.2f;
-				break;
-			case "Snow":
-				num = -26f;
-				break;
-			case "Dirt":
-				num = -30.5f;
-				break;
-			case "Grass":
-				num = -32f;
-				break;
-			default:
-				num = -25f;
-				break;
-			}
-			break;
 		}
-		float num2 = 0f;
-		switch (footwear)
+		else if (g == "climb")
 		{
-		case "Boots_Heavy":
-			num2 = 2.2f;
-			break;
-		case "Boots":
-			num2 = 0f;
-			break;
-		case "Heels":
-			num2 = -0.6f;
-			break;
-		case "Ceramics":
-			num2 = -0.8f;
-			break;
-		case "Bare":
-			num2 = -2.2f;
-			break;
+			baseTarget = -17.5f;
 		}
-		return num + num2;
+		else if (g == "run") // EFT SprintSoundBank (boosted +3.5 dB to compensate EFT's indoor _isUnderRoof layer skip & 0.5x unweighted AI sprint multiplier)
+		{
+			switch (s)
+			{
+				case "MetalSolid": baseTarget = -11.3f; break;
+				case "Metal": baseTarget = -11.5f; break;
+				case "MetalRust": case "WetMetal": baseTarget = -11.7f; break;
+				case "Tiles": case "Wood": baseTarget = -12.7f; break;
+				case "WetConcrete": baseTarget = -13.7f; break;
+				case "StoneSmall": baseTarget = -14.0f; break;
+				case "Water": baseTarget = -14.1f; break;
+				case "Glass": baseTarget = -14.7f; break;
+				case "Snow": baseTarget = -15.3f; break;
+				case "Dirt": baseTarget = -19.0f; break;
+				case "Grass": baseTarget = -21.0f; break;
+				default: baseTarget = -13.0f; break;
+			}
+		}
+		else if (g == "walk") // EFT RunSoundBank / DuckSoundBank
+		{
+			switch (s)
+			{
+				case "MetalSolid": baseTarget = -19.8f; break;
+				case "Metal": baseTarget = -20.0f; break;
+				case "MetalRust": case "WetMetal": baseTarget = -20.2f; break;
+				case "Tiles": baseTarget = -21.2f; break;
+				case "Wood": baseTarget = -21.5f; break;
+				case "WetConcrete": baseTarget = -22.2f; break;
+				case "Water": baseTarget = -22.6f; break;
+				case "StoneSmall": baseTarget = -22.8f; break;
+				case "Glass": baseTarget = -23.2f; break;
+				case "Snow": baseTarget = -23.8f; break;
+				case "Dirt": baseTarget = -27.5f; break;
+				case "Grass": baseTarget = -29.5f; break;
+				default: baseTarget = -21.5f; break;
+			}
+		}
+		else // "slide" (EFT StopSoundBank / TurnSoundBank)
+		{
+			switch (s)
+			{
+				case "MetalSolid": case "Metal": baseTarget = -23.5f; break;
+				case "MetalRust": case "WetMetal": baseTarget = -23.8f; break;
+				case "Tiles": baseTarget = -24.0f; break;
+				case "Wood": baseTarget = -24.6f; break;
+				case "WetConcrete": baseTarget = -24.8f; break;
+				case "StoneSmall": case "Water": baseTarget = -25.0f; break;
+				case "Glass": baseTarget = -25.2f; break;
+				case "Snow": baseTarget = -26.0f; break;
+				case "Dirt": baseTarget = -30.5f; break;
+				case "Grass": baseTarget = -32.0f; break;
+				default: baseTarget = -25.0f; break;
+			}
+		}
+
+		float fwOffset = active != null ? active.GetFootwearVolumeOffsetDb(footwear) : 0f;
+		return baseTarget + fwOffset;
 	}
 
 	private static void MeasureStepTransientDb(float[] mono, int sr, out float peakLinear, out float win40Db, out float aWin40Db)
@@ -3594,6 +3259,7 @@ internal sealed partial class CharacterAudio : IDisposable
 			return null;
 		}
 		relative = relative.Replace('\\', '/').TrimStart('/');
+		if (VoiceBankArchive.BlockedVoicePath(relative)) return null;
 		string key = "stepcal:" + footwear + "|" + surface + "|" + gait + "|" + relative;
 		AudioClip audioClip = CachedClip(key);
 		if (audioClip != null)
@@ -3885,6 +3551,7 @@ internal sealed partial class CharacterAudio : IDisposable
 	internal CharacterAudio(DestroyerAppearance plugin, string directory)
 	{
 		owner = plugin;
+        BindDemoMixer();
 		root = Path.GetFullPath(Path.Combine(directory, "Audio"));
 		string text = Path.Combine(root, "manifest.json");
 		if (!File.Exists(text))
@@ -3940,8 +3607,10 @@ internal sealed partial class CharacterAudio : IDisposable
 				Plugin.Log?.LogWarning("Optional FemaleVoiceBank unavailable: " + ex.Message);
 			}
 		}
+		LoadFootwearProfiles();
 		voiceBanks = VoiceBankArchive.TryOpen(root);
 		active = this;
+		PatchConsumableAudio();
 		try
 		{
 			hooks.Patch(AccessTools.Method(typeof(BaseSpeaker), "Play"), new HarmonyMethod(typeof(CharacterAudio), "BeginSpeakerPlay"), null, finalizer: new HarmonyMethod(typeof(CharacterAudio), "EndSpeakerPlay"), transpiler: new HarmonyMethod(typeof(CharacterAudio), "VoiceSample"), ilmanipulator: null);
@@ -6065,7 +5734,7 @@ internal sealed partial class CharacterAudio : IDisposable
 				localDeathAudioSource.bypassReverbZones = true;
 				localDeathAudioSource.outputAudioMixerGroup = null;
 			}
-			float num = GetOverallVolumeScale() * 0.85f;
+			float num = GetOverallVolumeScale() * 0.85f * RaidVoiceVolume(true, true);
 			if (!(num <= 0.001f))
 			{
 				localDeathAudioSource.Stop();
@@ -6302,7 +5971,7 @@ internal sealed partial class CharacterAudio : IDisposable
 					Length = Mathf.Clamp(audioClip.length, 0.3f, 4.2f),
 					NetId = taggedClip.NetId,
 					Mask = taggedClip.Mask,
-					Volume = volume,
+					Volume = volume * characterAudio.RaidVoiceVolume(isLocal, isFriendly),
 					Falloff = falloff,
 					Exclude = taggedClip.Exclude
 				};
@@ -6500,7 +6169,7 @@ internal sealed partial class CharacterAudio : IDisposable
 				Length = num4,
 				NetId = taggedClip.NetId,
 				Mask = taggedClip.Mask,
-				Volume = num6,
+				Volume = num6 * characterAudio.RaidVoiceVolume(isLocal, isFriendly),
 				Falloff = num5,
 				Exclude = taggedClip.Exclude
 			};

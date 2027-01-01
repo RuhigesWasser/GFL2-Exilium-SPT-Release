@@ -201,6 +201,20 @@ namespace Gfl2.Destroyer
         private PlanarLimit[] fastPlanes = new PlanarLimit[4];
         private int fastSphereCount, fastCapsuleCount, fastTaperedCount, fastPlaneCount;
         private uint sphereLayerMask, capsuleLayerMask, taperedLayerMask, planeLayerMask;
+        // Most rigs append the legs last. Track bounds from the actual enabled entries
+        // so a mixed layer or a reordered rig only widens the scan, never reorders it.
+        private struct LegBounds
+        {
+            public int FirstLeg, EndOther;
+
+            public void Include(uint layer, int count)
+            {
+                if ((layer & LayerLegs) != 0u && FirstLeg >= count) FirstLeg = count - 1;
+                if ((layer & ~LayerLegs) != 0u) EndOther = count;
+            }
+        }
+        private LegBounds sphereBounds, capsuleBounds, taperedBounds;
+
         private const float MaxBoneRadiusPad = 0.06f;
 
         // Live torso anatomical basis in holder local space (updated every frame before StepAndApply)
@@ -244,6 +258,7 @@ namespace Gfl2.Destroyer
         private void BakeColliderCache()
         {
             fastSphereCount = 0;
+            sphereBounds = new LegBounds { FirstLeg = int.MaxValue };
             sphereLayerMask = 0u;
             int sc = Spheres.Count;
             if (fastSpheres.Length < sc) fastSpheres = new FastSphere[sc];
@@ -260,10 +275,12 @@ namespace Gfl2.Destroyer
                     MaxY = s.Center.y + pad,
                     LayerBit = s.LayerBit
                 };
+                sphereBounds.Include(s.LayerBit, fastSphereCount);
                 sphereLayerMask |= s.LayerBit;
             }
 
             fastCapsuleCount = 0;
+            capsuleBounds = new LegBounds { FirstLeg = int.MaxValue };
             capsuleLayerMask = 0u;
             int cc = Capsules.Count;
             if (fastCapsules.Length < cc) fastCapsules = new FastCapsule[cc];
@@ -292,10 +309,12 @@ namespace Gfl2.Destroyer
                     MaxY = hiY + pad,
                     LayerBit = c.LayerBit
                 };
+                capsuleBounds.Include(c.LayerBit, fastCapsuleCount);
                 capsuleLayerMask |= c.LayerBit;
             }
 
             fastTaperedCount = 0;
+            taperedBounds = new LegBounds { FirstLeg = int.MaxValue };
             taperedLayerMask = 0u;
             int tc = TaperedCapsules.Count;
             if (fastTapered.Length < tc) fastTapered = new FastTapered[tc];
@@ -326,6 +345,7 @@ namespace Gfl2.Destroyer
                     MaxY = hiY + maxR,
                     LayerBit = c.LayerBit
                 };
+                taperedBounds.Include(c.LayerBit, fastTaperedCount);
                 taperedLayerMask |= c.LayerBit;
             }
 
@@ -390,6 +410,14 @@ namespace Gfl2.Destroyer
             }
         }
 
+        private static void CaptureWorldPose(ref ModifyBone bone, Transform t, Transform holder, Quaternion inv)
+        {
+            // One native read, including when a previous pass has just changed the hierarchy.
+            t.GetPositionAndRotation(out var position, out var rotation);
+            bone.RawPoseLocation = holder.InverseTransformPoint(position);
+            bone.PoseRotation = (inv * rotation).normalized;
+        }
+
         /// <summary>
         /// Ultra-lightweight odd-frame carry pass for mid-range tiered escort physics (14..28m):
         /// keeps chain roots locked to live shoulders/hips and preserves exact bone lengths with zero collision work!
@@ -404,8 +432,7 @@ namespace Gfl2.Destroyer
                 if (!b.IsDummy)
                 {
                     Transform t = proxy[b.ProxyIndex];
-                    b.RawPoseLocation = holder.InverseTransformPoint(t.position);
-                    b.PoseRotation = (invHolderRot * t.rotation).normalized;
+                    CaptureWorldPose(ref b, t, holder, invHolderRot);
                 }
                 else if (b.ParentIndex >= 0)
                 {
@@ -532,8 +559,7 @@ namespace Gfl2.Destroyer
                 if (!b.IsDummy)
                 {
                     Transform t = proxy[b.ProxyIndex];
-                    b.RawPoseLocation = holder.InverseTransformPoint(t.position);
-                    b.PoseRotation = (invHolderRot * t.rotation).normalized;
+                    CaptureWorldPose(ref b, t, holder, invHolderRot);
                 }
                 else if (b.ParentIndex >= 0)
                 {
@@ -575,7 +601,19 @@ namespace Gfl2.Destroyer
             PrepareHipContacts(leftGuide, rightGuide, dt, teleported, prevHolderWorldPos - curWorldPos);
             TrackRestingContacts(dt, isDead, teleported, prevHolderWorldPos - curWorldPos);
             BeginStrandFrame(holder, proxy, !portrait && !isVmd && !isDead, teleported);
-            PrepareSafePoseLocations(isDead);
+            // CarryFromAnchors and writeback use the raw pose only. On this one path
+            // no substep will read projected targets or collision directions. The next
+            // full capture rebuilds both sets of private scratch values before any use.
+            float nextAccumDt = 0f;
+            int substeps = 0;
+            if (!teleported)
+            {
+                float clampedDt = Mathf.Clamp(dt, 0f, 0.05f);
+                nextAccumDt = Mathf.Min(accumDt + clampedDt, FixedDt * 3f);
+                substeps = Mathf.FloorToInt(nextAccumDt / FixedDt);
+            }
+            bool carryOnly = !teleported && substeps <= 0 && SecondaryPhysics.AntiJitterAccessories;
+            if (!carryOnly) PrepareSafePoseLocations(isDead);
             if (teleported) hadPose = false;
             UpdateDrapeVelocity(holder, prevHolderWorldPos - curWorldPos, dt, teleported || portrait);
             TrackDrapePose(holder, proxy, dt);
@@ -620,12 +658,10 @@ namespace Gfl2.Destroyer
             // Break low-FPS physics death spiral in raid!
             // At >60Hz keep fixed 60Hz accumulation (zero high-fps over-simulation);
             // at <60Hz in raid cap to 1 adaptive substep with dt-calibrated damping/stiffness (never multiplying CPU 2-3x when lagging!).
-            float clampedDt = Mathf.Clamp(dt, 0f, 0.05f);
-            accumDt = Mathf.Min(accumDt + clampedDt, FixedDt * 3f);
-            int substeps = Mathf.FloorToInt(accumDt / FixedDt);
+            accumDt = nextAccumDt;
             if (substeps <= 0)
             {
-                if (SecondaryPhysics.AntiJitterAccessories)
+                if (carryOnly)
                 {
                     CarryFromAnchors();
                 }
@@ -1140,6 +1176,16 @@ namespace Gfl2.Destroyer
                                     Quaternion q = Quaternion.AngleAxis(limDeg - ang, axis.normalized);
                                     b.Location = par.Location + (q * boneDir) * bLen;
                                 }
+                                else
+                                {
+                                    // Pass 0 has no final collision/plane work. Without a cone correction
+                                    // the exact subtraction, length and quotient above are still current.
+                                    float targetLen = (b.IsDenseCloth && hadContact[i] && bLen > b.BoneLength)
+                                        ? Mathf.Min(bLen, b.BoneLength * 1.14f)
+                                        : b.BoneLength;
+                                    b.Location = par.Location + boneDir * targetLen;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -1364,41 +1410,57 @@ namespace Gfl2.Destroyer
             if (constraints.Length == 0) return;
             const float invDt2 = 1f / (FixedDt * FixedDt);
 
-            for (int i = 0; i < constraints.Length; i++)
-                constraints[i].Lambda = 0f;
-
+            bool enemy = EnemyCloth;
             for (int pass = 0; pass < 2; pass++)
             {
                 for (int i = 0; i < constraints.Length; i++)
                 {
                     ref var c = ref constraints[i];
+                    // Lambda is local to this edge. Carry it across the second sweep only.
+                    if (pass == 0) c.Lambda = 0f;
                     ref var a = ref bones[c.IndexA];
                     ref var b = ref bones[c.IndexB];
                     bool pinA = a.ParentIndex < 0;
                     bool pinB = b.ParentIndex < 0;
                     if (pinA && pinB) continue;
 
-                    Vector3 delta = b.Location - a.Location;
+                    Vector3 delta = b.Location;
+                    delta.x -= a.Location.x;
+                    delta.y -= a.Location.y;
+                    delta.z -= a.Location.z;
                     float dist = delta.magnitude;
                     if (dist < 1e-5f) continue;
 
                     float err = dist - c.RestLength;
                     // The old hard 3% switch injects the whole stretch into a slack seam
                     // on the crossing frame, making neighbouring sparse chains chase one another.
-                    if (EnemyCloth && a.Group == BoneGroup.LowerCloth && b.Group == BoneGroup.LowerCloth)
+                    if (enemy && a.Group == BoneGroup.LowerCloth && b.Group == BoneGroup.LowerCloth)
                     {
-                        if (Mathf.Abs(err) < 0.000002f) continue;
+                        if (Math.Abs(err) < 0.000002f) continue;
                     }
-                    else if (Mathf.Abs(err) < c.RestLength * 0.03f) continue;
+                    else if (Math.Abs(err) < c.RestLength * 0.03f) continue;
 
                     float alpha = c.Compliance * invDt2;
                     float wSum = (pinA ? 0f : 1f) + (pinB ? 0f : 1f);
                     float dLambda = (err - alpha * c.Lambda) / (wSum + alpha);
                     c.Lambda += dLambda;
-                    Vector3 corr = (delta / dist) * dLambda;
+                    Vector3 corr = delta / dist;
+                    corr.x *= dLambda;
+                    corr.y *= dLambda;
+                    corr.z *= dLambda;
 
-                    if (!pinA) a.Location += corr;
-                    if (!pinB) b.Location -= corr;
+                    if (!pinA)
+                    {
+                        a.Location.x += corr.x;
+                        a.Location.y += corr.y;
+                        a.Location.z += corr.z;
+                    }
+                    if (!pinB)
+                    {
+                        b.Location.x -= corr.x;
+                        b.Location.y -= corr.y;
+                        b.Location.z -= corr.z;
+                    }
                 }
             }
         }
@@ -1482,28 +1544,51 @@ namespace Gfl2.Destroyer
             return colliderRadius + boneRadius;
         }
 
+        // These are component-wise only. Leave normalization, division and distance
+        // evaluation on the original vector operators, with their original rounding.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static Vector3 CollisionDelta(Vector3 a, Vector3 b)
+        {
+            a.x -= b.x;
+            a.y -= b.y;
+            a.z -= b.z;
+            return a;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static Vector3 CollisionPoint(Vector3 origin, Vector3 offset, float scale)
+        {
+            offset.x *= scale;
+            offset.y *= scale;
+            offset.z *= scale;
+            origin.x += offset.x;
+            origin.y += offset.y;
+            origin.z += offset.z;
+            return origin;
+        }
+
         private static void ApplyPushWithAntiSandwichDamper(
             ref Vector3 loc,
             Vector3 candidate,
             ref Vector3 netPushDir,
             ref bool hasPriorPush)
         {
-            Vector3 stepPush = candidate - loc;
+            Vector3 stepPush = CollisionDelta(candidate, loc);
             float stepMag = stepPush.magnitude;
             if (stepMag <= 1e-6f) return;
 
-            Vector3 stepDir = stepPush / stepMag;
+            Vector3 applied = stepPush;
             if (hasPriorPush)
             {
-                float opp = Vector3.Dot(stepDir, netPushDir);
+                float opp = Vector3.Dot(stepPush / stepMag, netPushDir);
                 if (opp < -0.25f)
                 {
                     float dampOpp = Mathf.Lerp(0.65f, 0.25f, Mathf.Clamp01((-opp - 0.25f) / 0.75f));
-                    candidate = loc + stepPush * dampOpp;
+                    candidate = CollisionPoint(loc, stepPush, dampOpp);
+                    applied = CollisionDelta(candidate, loc);
                 }
             }
 
-            Vector3 applied = candidate - loc;
             if (applied.sqrMagnitude > 1e-10f)
             {
                 Vector3 appDir = applied.normalized;
@@ -1543,91 +1628,95 @@ namespace Gfl2.Destroyer
             bool bounded = boneRadius >= 0f && layerShellBias >= -MaxBoneRadiusPad && inset >= 0f;
 
             // 1. Spherical Limits (zero-copy ref array + combined layer mask + Y-AABB coarse pruning)
-            if ((mask & sphereLayerMask) != 0u)
+            uint sphereLayers = mask & sphereLayerMask;
+            if (sphereLayers != 0u)
             {
-                for (int i = 0; i < fastSphereCount; i++)
+                int start = sphereLayers == LayerLegs ? sphereBounds.FirstLeg : 0;
+                int end = (sphereLayers & LayerLegs) == 0u ? sphereBounds.EndOther : fastSphereCount;
+                for (int i = start; i < end; i++)
                 {
                     ref var s = ref fastSpheres[i];
                     if ((s.LayerBit & mask) == 0u || loc.y < s.MinY || loc.y > s.MaxY) continue;
                     float lim = ComputeEffectiveLimit(s.Radius, boneRadius, s.LayerBit, maxLegClearance, maxTorsoClearance, layerShellBias, maxFaceClearance, maxAbdomenClearance, shaped, seamRelief, seamSlack);
                     if (lim <= 0f) continue;
-                    Vector3 d = loc - s.Center;
+                    Vector3 d = CollisionDelta(loc, s.Center);
                     float sq = d.sqrMagnitude;
                     if (sq >= lim * lim) continue;
                     float dist = Mathf.Sqrt(sq);
-                    Vector3 fb = ((s.LayerBit & LayerLegs) != 0u && safeLegDir.sqrMagnitude > 0.5f)
+                    Vector3 pushDir = dist > 1e-5f ? (d / dist) :
+                        ((s.LayerBit & LayerLegs) != 0u && safeLegDir.sqrMagnitude > 0.5f)
                         ? safeLegDir
                         : (safeArmDir.sqrMagnitude > 0.5f ? safeArmDir : -torsoFwd);
-                    Vector3 pushDir = dist > 1e-5f ? (d / dist) : fb;
                     pushDir = BiasPushDirToSafeSide(pushDir, safeArmDir, safeLegDir, s.LayerBit);
-                    ApplyPushWithAntiSandwichDamper(ref loc, s.Center + pushDir * lim, ref netPushDir, ref hasPriorPush);
+                    ApplyPushWithAntiSandwichDamper(ref loc, CollisionPoint(s.Center, pushDir, lim), ref netPushDir, ref hasPriorPush);
                 }
             }
 
             // 2. Capsule Limits (zero-copy ref array + precomputed AB/InvAbSq + Y-AABB coarse pruning)
-            if ((mask & capsuleLayerMask) != 0u)
+            uint capsuleLayers = mask & capsuleLayerMask;
+            if (capsuleLayers != 0u)
             {
-                for (int i = 0; i < fastCapsuleCount; i++)
+                int start = capsuleLayers == LayerLegs ? capsuleBounds.FirstLeg : 0;
+                int end = (capsuleLayers & LayerLegs) == 0u ? capsuleBounds.EndOther : fastCapsuleCount;
+                for (int i = start; i < end; i++)
                 {
                     ref var c = ref fastCapsules[i];
                     if ((c.LayerBit & mask) == 0u || loc.y < c.MinY || loc.y > c.MaxY) continue;
                     if (bounded && (loc.x < c.MinX + inset || loc.x > c.MaxX - inset ||
                                     loc.z < c.MinZ + inset || loc.z > c.MaxZ - inset)) continue;
-                    float t = c.InvAbSq > 0f ? Mathf.Clamp01(Vector3.Dot(loc - c.Start, c.AB) * c.InvAbSq) : 0f;
-                    Vector3 closest = c.Start + c.AB * t;
-                    Vector3 d = loc - closest;
+                    float t = c.InvAbSq > 0f ? Mathf.Clamp01(Vector3.Dot(CollisionDelta(loc, c.Start), c.AB) * c.InvAbSq) : 0f;
+                    Vector3 closest = CollisionPoint(c.Start, c.AB, t);
+                    Vector3 d = CollisionDelta(loc, closest);
                     float lim = ComputeEffectiveLimit(c.Radius, boneRadius, c.LayerBit, maxLegClearance, maxTorsoClearance, layerShellBias, maxFaceClearance, maxAbdomenClearance, shaped, seamRelief, seamSlack);
                     if (lim <= 0f) continue;
                     float sq = d.sqrMagnitude;
                     if (sq >= lim * lim) continue;
                     float dist = Mathf.Sqrt(sq);
-                    Vector3 fb = ((c.LayerBit & LayerLegs) != 0u && safeLegDir.sqrMagnitude > 0.5f) ? safeLegDir : c.FallbackDir;
-                    Vector3 pushDir = dist > 1e-5f ? (d / dist) : fb;
+                    Vector3 pushDir = dist > 1e-5f ? (d / dist) :
+                        ((c.LayerBit & LayerLegs) != 0u && safeLegDir.sqrMagnitude > 0.5f) ? safeLegDir : c.FallbackDir;
                     pushDir = BiasPushDirToSafeSide(pushDir, safeArmDir, safeLegDir, c.LayerBit);
-                    ApplyPushWithAntiSandwichDamper(ref loc, closest + pushDir * lim, ref netPushDir, ref hasPriorPush);
+                    ApplyPushWithAntiSandwichDamper(ref loc, CollisionPoint(closest, pushDir, lim), ref netPushDir, ref hasPriorPush);
                 }
             }
 
             // 3. Tapered Capsule Limits (zero-copy ref array + precomputed AB/InvAbSq + Y-AABB coarse pruning)
-            if ((mask & taperedLayerMask) != 0u)
+            uint taperedLayers = mask & taperedLayerMask;
+            if (taperedLayers != 0u)
             {
-                for (int i = 0; i < fastTaperedCount; i++)
+                int start = taperedLayers == LayerLegs ? taperedBounds.FirstLeg : 0;
+                int end = (taperedLayers & LayerLegs) == 0u ? taperedBounds.EndOther : fastTaperedCount;
+                for (int i = start; i < end; i++)
                 {
                     ref var c = ref fastTapered[i];
                     if ((c.LayerBit & mask) == 0u || loc.y < c.MinY || loc.y > c.MaxY) continue;
                     if (bounded && (loc.x < c.MinX + inset || loc.x > c.MaxX - inset ||
                                     loc.z < c.MinZ + inset || loc.z > c.MaxZ - inset)) continue;
-                    float t = c.InvAbSq > 0f ? Mathf.Clamp01(Vector3.Dot(loc - c.Start, c.AB) * c.InvAbSq) : 0f;
-                    Vector3 closest = c.Start + c.AB * t;
+                    float t = c.InvAbSq > 0f ? Mathf.Clamp01(Vector3.Dot(CollisionDelta(loc, c.Start), c.AB) * c.InvAbSq) : 0f;
+                    Vector3 closest = CollisionPoint(c.Start, c.AB, t);
                     float rad = Mathf.Max(0f, c.Radius0 + (c.Radius1 - c.Radius0) * t);
                     float lim = ComputeEffectiveLimit(rad, boneRadius, c.LayerBit, maxLegClearance, maxTorsoClearance, layerShellBias, maxFaceClearance, maxAbdomenClearance, shaped, seamRelief, seamSlack);
                     if (lim <= 0f) continue;
-                    Vector3 d = loc - closest;
+                    Vector3 d = CollisionDelta(loc, closest);
                     float sq = d.sqrMagnitude;
                     if (sq >= lim * lim) continue;
                     float dist = Mathf.Sqrt(sq);
-                    Vector3 fb = ((c.LayerBit & LayerLegs) != 0u && safeLegDir.sqrMagnitude > 0.5f) ? safeLegDir : c.FallbackDir;
-                    Vector3 pushDir = dist > 1e-5f ? (d / dist) : fb;
+                    Vector3 pushDir = dist > 1e-5f ? (d / dist) :
+                        ((c.LayerBit & LayerLegs) != 0u && safeLegDir.sqrMagnitude > 0.5f) ? safeLegDir : c.FallbackDir;
                     pushDir = BiasPushDirToSafeSide(pushDir, safeArmDir, safeLegDir, c.LayerBit);
-                    ApplyPushWithAntiSandwichDamper(ref loc, closest + pushDir * lim, ref netPushDir, ref hasPriorPush);
+                    ApplyPushWithAntiSandwichDamper(ref loc, CollisionPoint(closest, pushDir, lim), ref netPushDir, ref hasPriorPush);
                 }
             }
 
-            // 4. Planar Limits with Overtake Guard
+            // 4. The overtake branch also required signedDist < boneRadius.
             if ((mask & planeLayerMask) != 0u)
             {
                 for (int i = 0; i < fastPlaneCount; i++)
                 {
                     ref var p = ref fastPlanes[i];
                     if ((p.LayerBit & mask) == 0u) continue;
-                    float signedDist = Vector3.Dot(loc - p.Point, p.Normal);
-                    bool overtaken = p.HasPrev &&
-                                     Vector3.Dot(prevLoc - p.PrevPoint, p.PrevNormal) >= 0f &&
-                                     signedDist < boneRadius;
-                    if (signedDist < boneRadius || overtaken)
-                    {
-                        loc += p.Normal * (boneRadius - signedDist);
-                    }
+                    float signedDist = Vector3.Dot(CollisionDelta(loc, p.Point), p.Normal);
+                    if (signedDist < boneRadius)
+                        loc = CollisionPoint(loc, p.Normal, boneRadius - signedDist);
                 }
             }
         }
@@ -1677,8 +1766,10 @@ namespace Gfl2.Destroyer
                 if (b.ParentIndex >= 0)
                 {
                     ref var par = ref bones[b.ParentIndex];
-                    if (!par.IsDummy && par.ProxyIndex >= 0 && ReferenceEquals(bt.parent, proxy[par.ProxyIndex]) &&
-                        (bt.parent.localScale - Vector3.one).sqrMagnitude < 1e-6f)
+                    bool hasParentProxy = !par.IsDummy && par.ProxyIndex >= 0;
+                    Transform parent = hasParentProxy ? bt.parent : null;
+                    if (hasParentProxy && ReferenceEquals(parent, proxy[par.ProxyIndex]) &&
+                        (parent.localScale - Vector3.one).sqrMagnitude < 1e-6f)
                     {
                         Quaternion invParRot = Quaternion.Inverse(simRotInHolder[b.ParentIndex]);
                         Vector3 localPos = invParRot * (b.Location - par.Location);

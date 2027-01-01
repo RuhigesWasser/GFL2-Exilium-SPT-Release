@@ -45,8 +45,16 @@ if ($Mode -ne 'Check') {
     $missing = Test-InputGroup 'Generated' "$AssetRoot/Generated" $tables
     $missing += Test-InputGroup 'Embedded' "$AssetRoot/Embedded" $art
     if ($Mode -ne 'Modules') {
-        $runtime = @(Read-InputList 'runtime.txt' 10066)
+        $runtime = @(Read-InputList 'runtime.txt' 10082)
+        if ($runtime -match '(?:_CN\.vbank$|/CN/|/subtitles-cn-416\.json$)') {
+            throw 'Unexpected audio or diagnostic file in the Demo runtime inventory.'
+        }
         $missing += Test-InputGroup 'Runtime' "$AssetRoot/Runtime" $runtime
+        $lighting = Join-Path $AssetRoot 'Runtime/DestroyerAppearance/gfl2-raid-lighting-l1.bundle'
+        if ((Test-Path -LiteralPath $lighting -PathType Leaf) -and (Get-Item -LiteralPath $lighting).Length -gt 0 -and
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $lighting).Hash -ne 'F2CFD0E15BF929695DA5FD59BA774FACD35170A0AE94B11A792A8CF186AFE658') {
+            throw 'Expected the matching SPT 4.1.6 Demo R4 battle lighting bundle (gfl2-raid-lighting-l1.bundle).'
+        }
     }
     if ($missing) { throw "$missing required inputs missing or empty. See docs/assets.md." }
     if ($Mode -eq 'Assets') { return }

@@ -79,25 +79,33 @@ namespace Exilium.Transit416
             if (__3 || __result == null || __result.Count == 0 || string.IsNullOrEmpty(__0)) return;
             try
             {
+                var commander = EchelonRuntime.TransitCommander;
+                if (commander == null || !__result.Contains(commander.ProfileId)) return;
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                int missing = 0;
+                bool leaderPresent = false;
                 int checkedIn = 0;
                 int escorts = 0;
                 foreach (var player in TransitPoint.GroupPlayers(__0))
                 {
                     if (!player.HealthController.IsAlive) continue;
                     string id = player.ProfileId;
-                    if (string.IsNullOrEmpty(id)) return;
+                    if (string.IsNullOrEmpty(id) || !seen.Add(id)) return;
                     if (__result.Contains(id))
                     {
                         if (player.IsAI) return;
+                        if (ReferenceEquals(player, commander)) leaderPresent = true;
                         checkedIn++;
                         continue;
                     }
                     // Neither another human nor an unrelated mod's friendly AI
                     // may be excused just because they share the party ID.
-                    if (!player.IsAI || !EchelonRuntime.IsEchelonProfile(id)) return;
+                    int bit = EchelonRuntime.ActiveTransitSeat(player, commander);
+                    if (bit == 0 || (bit & missing) != 0) return;
+                    missing |= bit;
                     escorts++;
                 }
-                if (checkedIn == 0 || escorts == 0) return;
+                if (!leaderPresent || checkedIn != __result.Count || escorts == 0) return;
                 Trace?.Invoke($"[Transit416] point={__instance.parameters.id} checkedIn={checkedIn} escortsExcluded={escorts}");
                 __3 = true;
             }

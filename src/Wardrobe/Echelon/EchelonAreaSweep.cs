@@ -132,6 +132,7 @@ namespace Gfl2.Destroyer
 
             string sniperSuffix = overwatchAlignedCount > 0 ? (ExiliumLanguage.Active ? $" · Overwatch: {overwatchAlignedCount}" : $" · {overwatchAlignedCount} 名架枪狙击协同警戒") : "";
             NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{EchelonWheelText.Label(modeLabel)} · Units: {count} · Points: {route.Count} (R={sweepRadius:F0}m{sniperSuffix})" : $"{modeLabel} · {count} 人，{route.Count} 个节点（R={sweepRadius:F0}m{sniperSuffix}）"));
+            if (fromVoicePhrase) spokenOrderSeats = appliedMask;
             if (!fromVoicePhrase)
             {
                 EmitCommanderOrderFeedback(player, EInteraction.ThereGesture, "Order_PushAssault",
@@ -262,12 +263,14 @@ namespace Gfl2.Destroyer
         {
             if (m.IsDowned || m.HasUrgentRescueTask) return "rescue";
             if (m.IsBagOpenByCommander) return "bag";
-            // Focus fire may yield to native combat while seeking a firing angle.
-            if (m.CombatOrder != EchelonCombatOrderType.None && HasActiveCombatOrder(m)) return "combat-order";
+            // An unseen focus mark still exists while 125 yields to the sweep.
+            // Only block the route when the combat layer can take over.
+            if (m.CombatOrder != EchelonCombatOrderType.None && ShouldRunCombatOrderLayer(m)) return "combat-order";
             var bot = m.BotOwner;
             var memory = bot?.Memory;
             if (memory == null || bot.Mover == null) return "not-ready";
-            if (memory.IsUnderFire || bot.ShootData?.Shooting == true) return "combat";
+            // A bare under-fire flag supplies no action. Check actual threats below.
+            if (bot.ShootData?.Shooting == true) return "combat";
             if (bot.Medecine?.Using == true || IsMemberBusyWithGrenade(m)) return "busy";
 
             // HaveEnemy only checks GoalEnemy != null. TimeLastSeen is shared by the group,
@@ -291,6 +294,11 @@ namespace Gfl2.Destroyer
         }
 
         public static void TickSweep(EchelonMemberState m)
+        {
+            if (m != null && ClaimAction416(m)) TickSweepCore416(m);
+        }
+
+        private static void TickSweepCore416(EchelonMemberState m)
         {
             if (!CanWalkSweep(m)) return;
             float now = Time.time;
@@ -319,8 +327,10 @@ namespace Gfl2.Destroyer
                 m.Order = EchelonOrder.Follow;
                 OnOrderIssued(m, true, false);
                 ReleaseSweepObserversIfFinished();
-                EchelonRaidManager.NotificationManagerClass_Notify(m.Nickname + (m.SweepSkippedNodes == 0
-                    ? " · 巡查结束，归队" : " · 巡查结束，未到达 " + m.SweepSkippedNodes + " 处"));
+                EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + (m.SweepSkippedNodes == 0
+                    ? ExiliumLanguage.Choice(" · 巡查结束，归队", " · Sweep complete. Regrouping.")
+                    : ExiliumLanguage.Active ? $" · Sweep complete. Points missed: {m.SweepSkippedNodes}."
+                    : " · 巡查结束，未到达 " + m.SweepSkippedNodes + " 处"));
                 return;
             }
             Vector3 node = route.Peek();
@@ -361,6 +371,13 @@ namespace Gfl2.Destroyer
             IssueReliableBotMove(m.BotOwner, node, true);
         }
 
+        // OnOrderIssued clears tactical actions and marks. Automatic regroup must
+        // wait for a newer order or a rescue to finish before taking movement.
+        internal static bool DeferAutoRegroup416(EchelonMemberState m, float now) =>
+            m.HasUrgentRescueTask || m.IsBagOpenByCommander || m.MedicRequestedUntil > now ||
+            m.CombatOrder != EchelonCombatOrderType.None && m.CombatOrderUntil > now ||
+            m.TacticalAction != EchelonTacticalActionType.None && m.TacticalActionUntil > now;
+
         internal static void ReleaseSweepObserversIfFinished()
         {
             for (int i = 0; i < activeList.Count; i++)
@@ -386,7 +403,7 @@ namespace Gfl2.Destroyer
                             ? o.SavedOverwatchWatchDirection
                             : Vector3.zero;
                 }
-                if (!o.SweepObserverActive) continue;
+                if (!o.SweepObserverActive || DeferAutoRegroup416(o, Time.time)) continue;
                 o.SweepObserverActive = false;
                 if (o.Lock == EchelonLock.None && o.Order == EchelonOrder.HoldPosition)
                 {

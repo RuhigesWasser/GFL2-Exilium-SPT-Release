@@ -37,7 +37,7 @@ namespace Gfl2.Destroyer
             internal CommanderView View;
             internal int Revision;
             internal int Touched;
-            internal bool Visible;
+            internal bool Visible, EscortPistol;
             internal float KeepUntil;
             internal long SleepingBytes;
             internal int SleepingFrame=-1;
@@ -94,7 +94,7 @@ namespace Gfl2.Destroyer
                 distance = (rig.Holder.position - camera.transform.position).sqrMagnitude / (zoom * zoom);
             }
             view.ReleaseDollArm();
-            if (bodyPlayers.TryGetValue(id,out var player) && player && !false &&
+            if (bodyPlayers.TryGetValue(id,out var player) && player && !EchelonRescueSystem.IsActorDowned(player) &&
                 bodyPacks.TryGetValue(id,out var pack) && !pack.IsEnemyPack)
                 rig.CheckSoles(pack.SolePoints);
             rig.Pose(false,false,distance<=196f,false,distance>784f,distance>484f,
@@ -127,13 +127,27 @@ namespace Gfl2.Destroyer
 
         private bool IsWorldDollParticipant(BodyOwner owner, Player player, ObservedPlayerView observed, bool local)
         {
-            if (local || owner.Own) return false;
+            if (local)
+            {
+                // Use actual POV: the camera mode's requested state can outlast a
+                // temporary return to the native first-person view.
+                return player && (!player.FirstPersonPointOfView ||
+                    owner.Body.PointOfView.Value == EPointOfView.ThirdPerson ||
+                    owner.Body.PointOfView.Value == EPointOfView.FreeCamera ||
+                    ExternalCameraBridge.IsExternalFreecamActive || ExternalCameraBridge.IsExternalThirdPersonActive);
+            }
             IPlayer actor = player ? (IPlayer)player : observed;
             if (actor == null || string.IsNullOrEmpty(actor.ProfileId)) return false;
-            // Remote human squad members also have CachedIsFriendly. Require an
-            // escort binding or a known friendly bot, including Fika proxies.
-            return IsEscortActor(actor.ProfileId, owner.Body.Equipment?.Id) ||
-                   (owner.CachedIsFriendly && (actor.IsAI || actors?.KnownAI(actor.ProfileId) == true));
+            // Enemy wardrobe mimicry may bind a playable character ID as well.
+            // Restrict AI to known party members; corroborate remote player skins
+            // with the same registration/override that supplied their identity.
+            if (IsEscortActor(actor.ProfileId, owner.Body.Equipment?.Id)) return true;
+            if (owner.CachedIsFriendly && (actor.IsAI || actors?.KnownAI(actor.ProfileId) == true)) return true;
+            if (actor.IsAI || actors?.KnownAI(actor.ProfileId) == true || sync == null) return false;
+            string personal = sync.Resolve(actor.ProfileId, owner.Body.Equipment?.Id);
+            if (string.IsNullOrEmpty(personal)) return false;
+            string mapped = Assignments?.ResolveRemotePlayer(personal, remoteAppearances.Value);
+            return catalog.FindNonSelfPlayable(mapped)?.Character.id == owner.BoundCharacterId;
         }
 
         private bool WorldDollModel(BodyOwner owner, Player player, ObservedPlayerView remote,
@@ -275,13 +289,16 @@ namespace Gfl2.Destroyer
                     if (!sleeping && !pastGrace) ParkDoll(entry,owner,rig,remote,doll.id,frame);
                     return;
                 }
-                // A replacement firearm must never look like a firing sword.
-                if (doll.type==7 && CommanderCategory.Resolve(item)!=7)
+                // Preserve the host silhouette when switching between a blade and a firearm.
+                if ((doll.type==7) != (CommanderCategory.Resolve(item)==7))
                 {
                     if (!sleeping && !pastGrace) ParkDoll(entry,owner,rig,remote,doll.id,frame);
                     return;
                 }
+                // Human co-op partners keep their original support grip.
+                bool escortPistol = !self && doll.type == 1 && IsEscortActor(actor.ProfileId,owner.Body.Equipment?.Id);
                 bool replace = entry == null || entry.Owner != owner || entry.Rig != rig || entry.Remote != remote ||
+                    entry.EscortPistol != escortPistol ||
                     entry.Character != doll.id || !(sleeping ? entry.View.SameSleepingHost(player,tree,anchor,item)
                                                              : entry.View.Matches(player,tree,anchor,item));
                 SignatureBook.Look look = null;
@@ -321,11 +338,11 @@ namespace Gfl2.Destroyer
                     }
                     entry = new WorldDoll {
                         Owner = owner, Rig = rig, Remote = remote, Character = doll.id, Look = look,
-                        Revision = Signatures.Revision,
+                        Revision = Signatures.Revision, EscortPistol = escortPistol,
                         View = new CommanderView(player,tree,anchor,item,doll.type,look,false,owner.Body,rig)
                     };
                     entry.View.ConfigureDollPose(Signatures.Skin(look.skin).model,Signatures.Skin(doll.skinId)?.model,
-                        !self && (owner.CachedIsFriendly || IsEscortActor(actor.ProfileId,null)));
+                        escortPistol);
                     worldDolls[id] = entry;
                 }
                 entry.Touched = frame;

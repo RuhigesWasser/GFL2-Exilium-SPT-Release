@@ -10,7 +10,7 @@
 | --- | ---: | --- |
 | [Generated/](../build/generated.txt) | 28 | 平铺的 C# 数据实现。按[生成数据说明](generated.md)对照空契约提供 |
 | [Embedded/](../build/embedded.tsv) | 492 | 490 张整备室及专武 PNG、1 份帧索引 TSV、1 张唱片封面 PNG |
-| [Runtime/](../build/runtime.txt) | 10,066 | `DestroyerAppearance/` 与 `Gfl2MainMenuOverhaul/` 两个运行目录，含 `DestroyerAppearance/SignatureMotion/Props/` 下的 165 份演出道具数据 |
+| [Runtime/](../build/runtime.txt) | 10,082 | `DestroyerAppearance/` 与 `Gfl2MainMenuOverhaul/` 两个运行目录，含 `DestroyerAppearance/SignatureMotion/Props/` 下的 165 份演出道具数据 |
 
 `Embedded/` 清单以制表符分列。第一列是输入路径，第二列是程序集里的资源名。保留 `Refit/Full/frames.tsv` 及其图像文件的对应关系，封面放在 `Embedded/TarkovDisc.png`。
 
@@ -34,10 +34,18 @@ Pass a separate, authorized 4.1.6 input directory to `-AssetRoot`. Each inventor
 
 - [Generated](../build/generated.txt) contains 28 C# implementations directly under `Generated/`. Review them before compiling. See the [interfaces](generated.md).
 - [Embedded](../build/embedded.tsv) maps relative paths to logical names using a tab. Supply 490 panel images, `Refit/Full/frames.tsv` and `TarkovDisc.png`. Keep the frame index consistent with its images.
-- [Runtime](../build/runtime.txt) lists 10,066 files under `Runtime/DestroyerAppearance/` and `Runtime/Gfl2MainMenuOverhaul/`, including 165 scene prop files under `DestroyerAppearance/SignatureMotion/Props/`. Only listed files are copied to `BepInEx/plugins/`. Include the matching indices, font notices and language files, including the subtitle tables marked `draft` or `provisional`. Remove local paths, account data, personal selections, saves and rig policy provenance fields.
+- [Runtime](../build/runtime.txt) lists 10,082 files under `Runtime/DestroyerAppearance/` and `Runtime/Gfl2MainMenuOverhaul/`, including 165 scene prop files under `DestroyerAppearance/SignatureMotion/Props/`. Only listed files are copied to `BepInEx/plugins/`. Include the matching indices, font notices and language files, including the subtitle tables marked `draft` or `provisional`. Remove local paths, account data, personal selections, saves and rig policy provenance fields.
 
 `Build` and `Assets` check the full inventory. For a reduced outfit catalog, `DestroyerAppearance/wardrobe.json` can include a top-level `optionalOutfits` object mapping each optional choice ID to an installed `base` choice ID for the same Doll. Installed choices always take priority. A missing choice with a valid mapping falls back without overwriting the saved ID, so it can be restored when installed. Full catalogs can omit this field.
 
 Use matching mesh packs, bones, animations, materials and voice banks. [Battle lighting](../src/Wardrobe/Rendering/BattleLighting.cs) verifies eight Unity bundles at runtime. The [audio catalog](../src/Audio/Catalog.cs) requires matching IDs, lengths and SHA-256 values for `Soundtrack/Records.json`, `Records/*.eop` and `UI/*.pcm`. Playback uses the game's `EscapeFromTarkov_Data/Plugins/x86_64/opus.dll`.
 
 `Assets` checks the inventory, empty files, accidental use of compile contracts and selected local configuration fields. It cannot establish full runtime compatibility. Use `Build` for a complete installation.
+
+## Demo R4 运行资源 / Runtime inputs
+
+Demo R4 沿用 SPT 4.1.6 Demo R3 的唱片曲库。主包在原有路径中更新 `gfl2-raid-lighting-l1.bundle`，使用 Demo R4 配套战局光照 L1 包，SHA-256 为 `F2CFD0E15BF929695DA5FD59BA774FACD35170A0AE94B11A792A8CF186AFE658`。同时新增 15 个清音消耗品 WAV 与 `footwear-profiles.json`。升级时请勿混用旧版光照卷。
+
+构建只使用清单列出的 10,082 个运行文件。保留中文界面与 `Audio/subtitles-zh.json`。整备室和战局均屏蔽中文配音，即使本地残留旧版中文音库或散装语音文件。
+
+Demo R4 requires the Demo R4 battle lighting L1 bundle listed above (`SHA-256: F2CFD0E15BF929695DA5FD59BA774FACD35170A0AE94B11A792A8CF186AFE658`), 15 cleaned consumable WAV clips, and `footwear-profiles.json`. The 10,082-file runtime retains Chinese text and subtitles. Both the Refitting Room and raids ignore leftover Chinese voice banks and loose Chinese voice files. The Demo R3 music library is unchanged.

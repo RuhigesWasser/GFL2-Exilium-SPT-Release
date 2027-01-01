@@ -49,11 +49,12 @@ namespace Gfl2.Destroyer
             return doll != null && ExiliumLanguage.MatchesDollSearch(dollSearchQuery, doll.id, doll.name);
         }
 
-        private bool CanDispatchSearchChoice => dollSearchQuery.Length == 0 ||
-            pickerCardsV5.Any(card => card.Character == loungeChoice?.Character);
+        private bool CanDispatchSearchChoice => !pickerPreviewPending && (dollSearchQuery.Length == 0 ||
+            pickerCardsV5.Any(card => card.Character == loungeChoice?.Character));
 
         private void RefreshFriendlyDollSearch()
         {
+            if (!PickerPageReady || pickerPreviewPending) return;
             // Start globally, then let the player narrow the results by squad.
             bool restore = dollSearchQuery.Length == 0 && squadBeforeSearch != null;
             if (dollSearchQuery.Length != 0 && squadBeforeSearch == null)
@@ -70,12 +71,15 @@ namespace Gfl2.Destroyer
             {
                 selectedSquadFilter = squadBeforeSearch;
                 squadBeforeSearch = null;
-                if (loungeChoice != choiceBeforeSearch)
-                {
-                    loungeChoice = choiceBeforeSearch;
-                    if (loungeChoice != null) plugin.PreviewWardrobeChoice(loungeChoice.Id);
-                }
+                var previous = choiceBeforeSearch;
                 choiceBeforeSearch = null;
+                if (loungeChoice != previous)
+                {
+                    var page = pickerScopeValueLabel;
+                    if (previous == null) loungeChoice = null;
+                    else TryPickerPreview(previous);
+                    if (!PickerPageReady || page != pickerScopeValueLabel) return;
+                }
                 pickerSquadScroll.Scroll.StopMovement();
                 pickerSquadScroll.Content.anchoredPosition = new Vector2(0f, squadPositionBeforeSearch);
                 SyncPickerSpineActiveVisuals();
@@ -102,7 +106,7 @@ namespace Gfl2.Destroyer
 
         private void PreviewSinglePickerResult()
         {
-            if (pickerCardsV5.Count != 1) return;
+            if (!PickerPageReady || pickerPreviewPending || pickerCardsV5.Count != 1) return;
             var doll = pickerCardsV5[0].Character;
             // Clicking a selected portrait a second time dispatches it. Enter is preview only.
             if (doll == null || loungeChoice?.Character == doll) return;

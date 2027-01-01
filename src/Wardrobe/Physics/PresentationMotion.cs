@@ -982,6 +982,29 @@ namespace Gfl2.Destroyer
                 }
         }
 
+        // Only pair consecutive writes on the private rig. Invalid data keeps
+        // Unity's per-property validation and order, including partial updates.
+        private static void WriteGameplayPose(Transform target, Vector3 p, Quaternion r)
+        {
+            float norm = r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w;
+            if (norm > .999f && norm < 1.001f &&
+                Math.Abs(p.x) <= float.MaxValue && Math.Abs(p.y) <= float.MaxValue && Math.Abs(p.z) <= float.MaxValue)
+            {
+                target.SetLocalPositionAndRotation(p, r);
+                return;
+            }
+            target.localPosition = p;
+            target.localRotation = r;
+        }
+
+        private static bool UnderMount(Transform t, Transform attachment)
+        {
+            // The common case has no mount. Preserve Unity null semantics
+            // for an actual wrapper and re-check ancestry on every use.
+            return !ReferenceEquals(attachment, null) && attachment != null &&
+                   (t == attachment || t.IsChildOf(attachment));
+        }
+
         // Pre-IK pass: sets mode-4 finger/toe/prop rest tracks and HoldRest twist/breast tracks
         // BEFORE limb IK and JointDeformation.Apply() run.
         internal void ApplyPose(
@@ -1002,10 +1025,9 @@ namespace Gfl2.Destroyer
                 {
                     int i = modeFourTracks[k];
                     var t = targets[i];
-                    if (detachedAttachment != null && (t == detachedAttachment || t.IsChildOf(detachedAttachment))) continue;
+                    if (UnderMount(t, detachedAttachment)) continue;
                     var track = tracks[i];
-                    t.localPosition = track.RestPosition;
-                    t.localRotation = track.RestRotation;
+                    WriteGameplayPose(t, track.RestPosition, track.RestRotation);
                 }
 
                 if (secondaryMeta != null)
@@ -1016,9 +1038,8 @@ namespace Gfl2.Destroyer
                         if (!settleDead && !skipSecondary && meta.Role != SecondaryBoneRole.HoldRest)
                             continue;
                         var t = targets[meta.TrackIndex];
-                        if (detachedAttachment != null && (t == detachedAttachment || t.IsChildOf(detachedAttachment))) continue;
-                        t.localPosition = meta.UnarmedPosition;
-                        t.localRotation = meta.UnarmedRotation;
+                        if (UnderMount(t, detachedAttachment)) continue;
+                        WriteGameplayPose(t, meta.UnarmedPosition, meta.UnarmedRotation);
                         t.localScale = meta.CalmScale;
                     }
                 }
@@ -1085,12 +1106,11 @@ namespace Gfl2.Destroyer
 
                 var t = targets[meta.TrackIndex];
                 if (t == null) continue;
-                if (detachedAttachment != null && (t == detachedAttachment || t.IsChildOf(detachedAttachment))) continue;
+                if (UnderMount(t, detachedAttachment)) continue;
 
                 if (meta.Role == SecondaryBoneRole.FlowingChainChild)
                 {
-                    t.localPosition = meta.UnarmedPosition;
-                    t.localRotation = meta.UnarmedRotation;
+                    WriteGameplayPose(t, meta.UnarmedPosition, meta.UnarmedRotation);
                     t.localScale = meta.CalmScale;
                     continue;
                 }
@@ -1098,13 +1118,11 @@ namespace Gfl2.Destroyer
                 float w = meta.ArmSide < 0 ? armBlendL : (meta.ArmSide > 0 ? armBlendR : maxBlend);
                 if (w <= 0.001f)
                 {
-                    t.localPosition = meta.UnarmedPosition;
-                    t.localRotation = meta.UnarmedRotation;
+                    WriteGameplayPose(t, meta.UnarmedPosition, meta.UnarmedRotation);
                 }
                 else if (w >= 0.999f)
                 {
-                    t.localPosition = meta.ArmedPosition;
-                    t.localRotation = meta.ArmedRotation;
+                    WriteGameplayPose(t, meta.ArmedPosition, meta.ArmedRotation);
                 }
                 else
                 {

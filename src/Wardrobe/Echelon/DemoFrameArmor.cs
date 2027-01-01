@@ -70,6 +70,7 @@ namespace Gfl2.ExiliumProgression.Client
         }
 
         internal static void ResetRaid() => Frames.Clear();
+        internal static void Forget(EchelonMemberState member) => Frames.Remove(member);
         internal static float LastHit(EchelonMemberState m) =>
             Frames.TryGetValue(m, out var frame) ? frame.LastHit : float.NegativeInfinity;
 
@@ -112,7 +113,8 @@ namespace Gfl2.ExiliumProgression.Client
             if (now < member.InvulnerableUntil) return;
             if (!Frames.TryGetValue(member, out var frame))
                 Frames.Add(member, frame = new Frame(EchelonRuntime.RoleOf(member) == EchelonRole.Defender));
-            damageInfo.Damage = Mitigate(frame, bodyPartType, colliderType, damageInfo.Damage, damageInfo.PenetrationPower, now);
+            damageInfo.Damage = Mitigate(frame, bodyPartType, colliderType, damageInfo.Damage, damageInfo.PenetrationPower, now,
+                DemoRoleSkills.IncomingScale(member));
         }
 
         private static bool ProceedArmorPrefix(Player __instance, ref DamageInfo damageInfo, ref List<ArmorComponent> __result)
@@ -152,7 +154,18 @@ namespace Gfl2.ExiliumProgression.Client
             frame.LastCheck = now;
             if (now <= start) return;
             float fraction = (now - start) * (frame.Rank == 5 ? .045f : .036f);
-            for (int zone = 0; zone < 3; zone++)
+            Restore(frame, fraction, 0);
+        }
+
+        internal static void RewardKill(EchelonMemberState member, bool melee)
+        {
+            if (Frames.TryGetValue(member, out var frame))
+                Restore(frame, melee ? .30f : .20f, melee ? 0 : 1);
+        }
+
+        private static void Restore(Frame frame, float fraction, int firstZone)
+        {
+            for (int zone = firstZone; zone < 3; zone++)
             {
                 frame.Outer[zone] = Math.Min(frame.OuterCapacity[zone], frame.Outer[zone] + fraction * frame.OuterCapacity[zone]);
                 frame.Liner[zone] = Math.Min(frame.LinerCapacity[zone], frame.Liner[zone] + fraction * frame.LinerCapacity[zone]);
@@ -163,7 +176,7 @@ namespace Gfl2.ExiliumProgression.Client
             zone != 0 ? (rank == 5 ? 5 : 4) : face ? (rank == 5 ? 3 : 2) : rank;
 
         internal static float Mitigate(Frame frame, EBodyPart part, EBodyPartColliderType collider,
-            float incomingDmg, float penPower, float now)
+            float incomingDmg, float penPower, float now, float roleScale = 1f)
         {
             int zone = collider == EBodyPartColliderType.NeckFront || collider == EBodyPartColliderType.NeckBack ? 1 :
                 part == EBodyPart.Head ? 0 : part == EBodyPart.Chest || part == EBodyPart.Stomach ? 1 : 2;
@@ -174,7 +187,7 @@ namespace Gfl2.ExiliumProgression.Client
                 zone == 0 && !face, out bool penetrated);
             if (penetrated)
                 mult *= ResolveLayer(ref frame.Liner[zone], frame.LinerCapacity[zone], armorClass - 1, penPower, frame.Rank, false, out _);
-            return Math.Min(incomingDmg, Math.Max(1f, incomingDmg * mult));
+            return Math.Min(incomingDmg, Math.Max(1f, incomingDmg * mult * roleScale));
         }
 
         private static float ResolveLayer(ref float durability, float maximum, int armorClass, float penPower,

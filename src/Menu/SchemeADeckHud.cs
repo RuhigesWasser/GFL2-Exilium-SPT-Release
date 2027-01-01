@@ -1609,7 +1609,7 @@ internal sealed partial class SchemeADeckHud : MonoBehaviour
 		};
 		string[] array3 = new string[4]
 		{
-			ExiliumLanguage.Display("装备\u3000任务\u3000技能"),
+			null,
 			ExiliumLanguage.Display("护航编队"),
 			ExiliumLanguage.Display("藏身处\u3000干坞\u3000活动室"),
 			ExiliumLanguage.Display("跳蚤市场")
@@ -1644,7 +1644,8 @@ internal sealed partial class SchemeADeckHud : MonoBehaviour
 			TextMeshProUGUI textMeshProUGUI = ExiliumLanguage.MenuFace(Ink(rectTransform, "Name", array2[num], 139f, 14f, 248f, 45f, 32.5f, CloudInk, TextAlignmentOptions.MidlineLeft, bold: true), title: true);
 			textMeshProUGUI.characterSpacing = ExiliumLanguage.MenuSpacing(2.1f);
 			Color color = new Color(0.768f, 0.916f, 0.939f);
-			TextMeshProUGUI textMeshProUGUI2 = ExiliumLanguage.MenuFace(Ink(rectTransform, "Description", array3[num], 144f, 58f, (num == 3) ? 80 : 247, 29f, 17.4f, color), title: false);
+			TextMeshProUGUI textMeshProUGUI2 = num == 0 ? null :
+				ExiliumLanguage.MenuFace(Ink(rectTransform, "Description", array3[num], 144f, 58f, (num == 3) ? 80 : 247, 29f, 17.4f, color), title: false);
 			if (num == 1)
 			{
 				_slotReadout = textMeshProUGUI2;
@@ -1658,9 +1659,14 @@ internal sealed partial class SchemeADeckHud : MonoBehaviour
 			opticalButton.Init(button, image, image3, image2);
 			_sensors[num] = opticalButton;
 			LayFilm(opticalButton, plateImgOut, image, image3, image2, textMeshProUGUI, textMeshProUGUI2, index);
-			if (num == 3)
+			if (num == 0)
 			{
-				MarketShortcut(rectTransform, opticalButton, textMeshProUGUI2);
+				StashShortcuts(rectTransform, opticalButton, color);
+			}
+			else if (num == 3)
+			{
+				CaptionShortcut(rectTransform, opticalButton, textMeshProUGUI2, "Merchant_Flea", 136f, 86f,
+					() => TriggerMenuType(EMenuType.RagFair));
 			}
 			_projectedPlates[num] = RegisterHoverSlide((RectTransform)gameObject.transform, Vector2.zero, plateImgOut, plateImgOut.sprite, plateImgOut.sprite, image2, blurRawOut, baseUvOut);
 		}
@@ -1671,22 +1677,39 @@ internal sealed partial class SchemeADeckHud : MonoBehaviour
 		ProjectionKey(parent, "SubChip_Tasks", ExiliumLanguage.Display("任务"), 358f, delegate
 		{
 			PortCue("SubChip_Tasks", back: true);
-			BridgeNavigation.Open(_menuScreen, EMenuType.Player, refit: false, tasks: true);
+			BridgeNavigation.Open(_menuScreen, EMenuType.Player, stashTab: EInventoryTab.Notes);
 		});
 		ProjectionKey(parent, "SubChip_Music", ExiliumLanguage.Display("音乐"), 502f, OpenMusic);
 		BuildProjectionSurface(parent.parent);
 	}
 
-	private void MarketShortcut(Transform space, OpticalButton receiver, TextMeshProUGUI caption)
+	private void StashShortcuts(Transform space, OpticalButton receiver, Color color)
 	{
-		GameObject obj = CreatePanel("Merchant_Flea", space, Color.clear);
-		Image component = obj.GetComponent<Image>();
-		Box(component.rectTransform, 136f, 56f, 86f, 35f);
-		component.raycastPadding = Vector4.one * -180f;
-		Button owner = ActionButton(obj, component, delegate
+		var film = _emission[_emission.Count - 1];
+		void Add(int index, string id, string text, EInventoryTab tab)
 		{
-			TriggerMenuType(EMenuType.RagFair);
-		});
+			const float width = 54f;
+			float x = 134f + index * width;
+			var caption = Ink(space, id + "_Label", text, x, 58f, width, 29f, 17.4f, color, TextAlignmentOptions.Midline);
+			ExiliumLanguage.MenuFace(caption, title: false);
+			film.Add(caption, 4);
+			CaptionShortcut(space, receiver, caption, id, x, width,
+				() => BridgeNavigation.Open(_menuScreen, EMenuType.Player, stashTab: tab));
+		}
+		Add(0, "Stash_Gear", ExiliumLanguage.Choice("装备", "Gear"), EInventoryTab.Gear);
+		// The 4.1.6 Mono client hosts Tasks under Notes.
+		Add(1, "Stash_Tasks", ExiliumLanguage.Choice("任务", "Tasks"), EInventoryTab.Notes);
+		Add(2, "Stash_Skills", ExiliumLanguage.Choice("技能", "Skills"), EInventoryTab.Skills);
+	}
+
+	private void CaptionShortcut(Transform space, OpticalButton receiver, TextMeshProUGUI caption,
+		string id, float x, float width, Action action)
+	{
+		GameObject obj = CreatePanel(id, space, Color.clear);
+		Image component = obj.GetComponent<Image>();
+		Box(component.rectTransform, x, 56f, width, 35f);
+		component.raycastPadding = Vector4.one * -180f;
+		Button owner = ActionButton(obj, component, action);
 		MarketLegend marketLegend = obj.AddComponent<MarketLegend>();
 		marketLegend.Surface = receiver;
 		marketLegend.Owner = owner;
@@ -3316,6 +3339,9 @@ internal sealed partial class SchemeADeckHud : MonoBehaviour
 			switch (button.name)
 			{
 			case "Blade_01_Stash":
+			case "Stash_Gear":
+			case "Stash_Tasks":
+			case "Stash_Skills":
 			case "Blade_02_Wardrobe":
 				_hostButtons[button] = EMenuType.Player;
 				break;

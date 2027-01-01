@@ -255,12 +255,15 @@ namespace Gfl2.Destroyer
                 Lower = joints[chain.B];
                 Hand = joints[chain.End];
                 Sign = chain.SideSign;
-                Shoulder = toLocal * (Upper.position - center);
-                Current = toLocal * (Lower.position - Upper.position);
+                var shoulderPosition=Upper.position;
+                var elbowPosition=Lower.position;
+                Shoulder = toLocal * (shoulderPosition - center);
+                Current = toLocal * (elbowPosition - shoulderPosition);
                 U = Current.magnitude;
-                V = Vector3.Distance(Lower.position, Hand.position);
+                Hand.GetPositionAndRotation(out var handPosition, out var handRotation);
+                V = Vector3.Distance(elbowPosition, handPosition);
                 Reach = U + V;
-                Palm = Quaternion.Inverse(Hand.rotation) * Hand.TransformVector(chain.SourcePalm);
+                Palm = Quaternion.Inverse(handRotation) * Hand.TransformVector(chain.SourcePalm);
                 Rest = chain.RestSourcePalm.normalized;
                 Elbow = Wrist = Vector3.zero;
                 Rotation = Quaternion.identity;
@@ -365,12 +368,16 @@ namespace Gfl2.Destroyer
             {
                 Vector3 a = (Elbow - Shoulder) / U;
                 Vector3 b = (Wrist - Elbow) / V;
-                Vector3 oldUpper = Lower.position - Upper.position;
-                Vector3 oldLower = Hand.position - Lower.position;
+                // Consume both poses before writing either parent. A later pass
+                // always reads new poses after all transforms have changed.
+                Lower.GetPositionAndRotation(out var oldMid,out var lowerRotation);
+                Upper.GetPositionAndRotation(out var oldRoot,out var upperRotation);
+                Vector3 oldUpper = oldMid - oldRoot;
+                Vector3 oldLower = Hand.position - oldMid;
                 var inv = Quaternion.Inverse(chest);
                 var upperSwing = SegmentTurn(inv*oldUpper,a);
-                Quaternion upper = upperSwing*(inv * Upper.rotation);
-                Quaternion lower = SegmentTurn(upperSwing*(inv*oldLower), b)*upperSwing*(inv*Lower.rotation);
+                Quaternion upper = upperSwing*(inv * upperRotation);
+                Quaternion lower = SegmentTurn(upperSwing*(inv*oldLower), b)*upperSwing*(inv*lowerRotation);
                 if (!fresh)
                 {
                     upper=BoundTwist(upper,memory.Upper,a,dt);
@@ -655,8 +662,13 @@ namespace Gfl2.Destroyer
         private static float SurfaceClearance(Vector3 sample, Vector3 start, Vector3 span,
                                                float inverse, Vector3 outside, float radius)
         {
-            var d=sample-start;
-            d-=span*Mathf.Clamp01(Vector3.Dot(d,span)*inverse);
+            return SurfaceClearanceDelta(sample - start, span, inverse, outside, radius);
+        }
+
+        private static float SurfaceClearanceDelta(Vector3 d, Vector3 span,
+                                               float inverse, Vector3 outside, float radius)
+        {
+            d = d - span*Mathf.Clamp01(Vector3.Dot(d,span)*inverse);
             float along=Vector3.Dot(d,outside);
             if (along<=-radius || along>.15f) return 0;
             float rem=radius*radius-(d.sqrMagnitude-along*along);
@@ -672,8 +684,12 @@ namespace Gfl2.Destroyer
         private static float FreeHandMargin(Vector3 point, Vector3 hip, Vector3 thigh,
                                             float inverse, float radius)
         {
-            Vector3 d = point - hip;
-            d -= thigh * Mathf.Clamp01(Vector3.Dot(d, thigh) * inverse);
+            return FreeHandDelta(point - hip, thigh, inverse, radius);
+        }
+
+        private static float FreeHandDelta(Vector3 d, Vector3 thigh, float inverse, float radius)
+        {
+            d = d - thigh * Mathf.Clamp01(Vector3.Dot(d, thigh) * inverse);
             return d.sqrMagnitude < radius * radius ? radius - d.magnitude : 0f;
         }
 
@@ -779,20 +795,21 @@ namespace Gfl2.Destroyer
                     float ik=1f/Mathf.Max(.00001f,pinky.sqrMagnitude);
                     for (int j=0;j<samples;j++)
                     {
-                        var p=hipContacts[j];
+                        // Reuse only within this one contact. Wrist changes between passes.
+                        var fromWrist=hipContacts[j]-wrist;
                         if (j>=rigidContacts)
                         {
-                            if ((p-wrist).sqrMagnitude>.08f) continue;
+                            if (fromWrist.sqrMagnitude>.08f) continue;
                             // For moving fabric only repel an actual overlap.
-                            need=Mathf.Max(need,FreeHandMargin(p,wrist,lower,il,.049f*modelScale));
-                            need=Mathf.Max(need,FreeHandMargin(p,wrist,palm,ip,.052f*modelScale));
-                            need=Mathf.Max(need,FreeHandMargin(p,wrist,thumb,it,.037f*modelScale));
-                            need=Mathf.Max(need,FreeHandMargin(p,wrist,pinky,ik,.035f*modelScale));
+                            need=Mathf.Max(need,FreeHandDelta(fromWrist,lower,il,.049f*modelScale));
+                            need=Mathf.Max(need,FreeHandDelta(fromWrist,palm,ip,.052f*modelScale));
+                            need=Mathf.Max(need,FreeHandDelta(fromWrist,thumb,it,.037f*modelScale));
+                            need=Mathf.Max(need,FreeHandDelta(fromWrist,pinky,ik,.035f*modelScale));
                             continue;
                         }
-                        need=Mathf.Max(need,SurfaceClearance(p,wrist,lower,il,side,.049f*modelScale));
-                        need=Mathf.Max(need,SurfaceClearance(p,wrist,palm,ip,side,.053f*modelScale));
-                        need=Mathf.Max(need,SurfaceClearance(p,wrist,thumb,it,side,.037f*modelScale));
+                        need=Mathf.Max(need,SurfaceClearanceDelta(fromWrist,lower,il,side,.049f*modelScale));
+                        need=Mathf.Max(need,SurfaceClearanceDelta(fromWrist,palm,ip,side,.053f*modelScale));
+                        need=Mathf.Max(need,SurfaceClearanceDelta(fromWrist,thumb,it,side,.037f*modelScale));
                     }
                 }
                 if (need<.00035f) break;

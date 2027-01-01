@@ -337,7 +337,14 @@ namespace Gfl2.Destroyer
                     : requestedCategory == EchelonSupplyCategory.Grenade ? "战术投掷物"
                     : requestedCategory == EchelonSupplyCategory.Provisions ? "饮食/针剂"
                     : "可用补给物资";
-                NotificationManagerClass_Notify($"小队携行包中暂未找到{catZh}（可在整备室【05 携行包】预先装填）");
+                string catEn = requestedCategory == EchelonSupplyCategory.Ammo ? "matching ammo or magazines"
+                    : requestedCategory == EchelonSupplyCategory.Grenade ? "grenades"
+                    : requestedCategory == EchelonSupplyCategory.Provisions ? "food, drinks or injectors"
+                    : requestedCategory == EchelonSupplyCategory.Medical ? "medical supplies"
+                    : "usable supplies";
+                NotificationManagerClass_Notify(ExiliumLanguage.Active
+                    ? $"No {catEn} in squad packs. Stock them in the preparation room before deployment."
+                    : $"小队携行包中暂未找到{catZh}（可在整备室【05 携行包】预先装填）");
                 return false;
             }
 
@@ -351,8 +358,9 @@ namespace Gfl2.Destroyer
 
             string itemName = ResolveSupplyDisplayName(bestItem);
             string qtySuffix = bestDropCount > 0 && bestDropCount < bestItem.StackObjectsCount ? $" ×{bestDropCount}" : "";
-            NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{ExiliumLanguage.Display(bestCarrier.Nickname)} · Delivering {itemName}{qtySuffix}" : $"{bestCarrier.Nickname} · 正携【{itemName}{qtySuffix}】赶来投送补给！"));
+            NotificationManagerClass_Notify((ExiliumLanguage.Active ? $"{EchelonWheelText.Member(bestCarrier)} · Delivering {itemName}{qtySuffix}" : $"{bestCarrier.Nickname} · 正携【{itemName}{qtySuffix}】赶来投送补给！"));
 
+            if (fromVoicePhrase) spokenOrderSeats = 1 << (bestCarrier.Seat - 1);
             if (!fromVoicePhrase)
             {
                 EPhraseTrigger trig = matchedCat == EchelonSupplyCategory.Ammo ? EPhraseTrigger.NeedAmmo
@@ -375,7 +383,8 @@ namespace Gfl2.Destroyer
 
         internal static string ResolveSupplyDisplayName(Item item)
         {
-            if (item == null) return "补给物资";
+            string fallback = ExiliumLanguage.Choice("补给物资", "Supplies");
+            if (item == null) return fallback;
             try
             {
                 string key = item.TemplateId.ToString() + " ShortName";
@@ -384,8 +393,15 @@ namespace Gfl2.Destroyer
                     return loc.Trim();
             }
             catch { }
-            try { return item.ShortName.Localized(); }
-            catch { return item.TemplateId.ToString(); }
+            try
+            {
+                string name = item.ShortName.Localized();
+                if (!string.IsNullOrWhiteSpace(name) && !name.EndsWith(" ShortName", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(name, item.TemplateId.ToString(), StringComparison.OrdinalIgnoreCase))
+                    return name.Trim();
+            }
+            catch { }
+            return fallback;
         }
     }
 
@@ -470,7 +486,7 @@ namespace Gfl2.Destroyer
                     var gw = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
                     if (gw == null)
                     {
-                        EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 弹药投送受阻，请直接按 [F] 打开携行包取用");
+                        EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + ExiliumLanguage.Choice(" · 弹药投送受阻，请直接按 [F] 打开携行包取用", " · Ammo delivery blocked. Press [F] to open the pack."));
                         ClearTacticalActionOnly(m);
                         return;
                     }
@@ -480,20 +496,20 @@ namespace Gfl2.Destroyer
                         try
                         {
                             gw.ThrowItem(splitRes.Value.ResultItem, m.Player, null);
-                            EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 已将【{itemName} ×{dropCount}】投放至您脚边！");
+                            EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + (ExiliumLanguage.Active ? $" · Dropped {itemName} ×{dropCount} at your feet." : $" · 已将【{itemName} ×{dropCount}】投放至您脚边！"));
                             try { m.Player.HandsController?.ShowGesture(EInteraction.FriendlyGesture); } catch { }
                         }
                         catch (Exception throwEx)
                         {
                             try { splitRes.Value.RollBack(); } catch { }
                             Rendering.Plugin.Log?.LogWarning("[GFL2-Supply] Split ThrowItem failed and rolled back: " + throwEx.Message);
-                            EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 弹药投送受阻，请直接按 [F] 打开携行包取用");
+                            EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + ExiliumLanguage.Choice(" · 弹药投送受阻，请直接按 [F] 打开携行包取用", " · Ammo delivery blocked. Press [F] to open the pack."));
                         }
                         ClearTacticalActionOnly(m);
                         return;
                     }
                     // Never fall through and drop the entire ammo stack if partial split failed.
-                    EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 弹药分堆受阻，请直接按 [F] 打开携行包取用");
+                    EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + ExiliumLanguage.Choice(" · 弹药分堆受阻，请直接按 [F] 打开携行包取用", " · Cannot split ammo. Press [F] to open the pack."));
                     ClearTacticalActionOnly(m);
                     return;
                 }
@@ -505,9 +521,9 @@ namespace Gfl2.Destroyer
                     try
                     {
                         if (result.Succeed)
-                            EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 已将【{itemName}】投放至您脚边！");
+                            EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + (ExiliumLanguage.Active ? $" · Dropped {itemName} at your feet." : $" · 已将【{itemName}】投放至您脚边！"));
                         else
-                            EchelonRaidManager.NotificationManagerClass_Notify($"{m.Nickname} · 物资投送受阻，请直接按 [F] 打开携行包取用");
+                            EchelonRaidManager.NotificationManagerClass_Notify(EchelonWheelText.Member(m) + ExiliumLanguage.Choice(" · 物资投送受阻，请直接按 [F] 打开携行包取用", " · Delivery blocked. Press [F] to open the pack."));
                     }
                     catch { }
                     if (m.SupplyDropSeq == dropSeq && m.TacticalAction == EchelonTacticalActionType.DeliverSupply)

@@ -297,6 +297,8 @@ namespace Gfl2.ExiliumProgression.Server
             foreach (var item in stock.Items)
             {
                 if (item.Id == stock.Parent) continue;
+                // Only clone the gun and its parts. The selected tier supplies ammunition.
+                if (item.SlotId == "cartridges" || item.SlotId?.StartsWith("patron_in_weapon", StringComparison.Ordinal) == true) continue;
                 string origTplStr = item.Template.ToString();
                 if (!templates.Items.TryGetValue(item.Template, out var partItemTpl))
                     continue;
@@ -761,6 +763,9 @@ namespace Gfl2.ExiliumProgression.Server
 
         public Dictionary<string, object?>? ResolveEscortSignatureLoadout(string slug, string equipmentId)
             => ResolveDemoLoadout(slug, equipmentId, 3);
+
+        internal static string? DemoFamily(string slug) =>
+            roster.TryGetValue(slug, out var meta) ? meta.weaponClass : null;
 
         internal Dictionary<string, object?>? ResolveDemoLoadout(string slug, string equipmentId, int tier)
         {

@@ -6,6 +6,8 @@ public sealed class EchelonGeneratedMember
 {
 	public int seat { get; set; }
 
+    public bool resolvedSignatureWeapon { get; set; }
+
 	public int aid { get; set; }
 
 	public string profileId { get; set; } = "";

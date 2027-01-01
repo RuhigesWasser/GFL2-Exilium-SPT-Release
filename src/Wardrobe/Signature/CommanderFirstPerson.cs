@@ -63,7 +63,7 @@ namespace Gfl2.Destroyer
                 ClearWorldDolls();
                 WarnOnce("world-cosmetic-update","Character cosmetic skipped: "+e.Message);
             }
-            // Only squad weapons use the appearance pass in this Demo.
+            // The Demo keeps the native first-person weapon.
         }
 
         private void RefreshLocalPresentation(Player player)

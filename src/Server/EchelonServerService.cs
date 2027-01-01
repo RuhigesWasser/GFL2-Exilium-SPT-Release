@@ -115,7 +115,7 @@ public sealed partial class EchelonServerService
 						botBase.Info.MemberCategory = MemberCategory.UniqueId;
 						botBase.Info.SelectedMemberCategory = MemberCategory.UniqueId;
 					}
-					CustomizeDollInventory(botBase, item, demoTier);
+					bool resolved = CustomizeDollInventory(botBase, item, demoTier);
 					try
 					{
 						botCache.CacheBot(botBase);
@@ -132,6 +132,7 @@ public sealed partial class EchelonServerService
 						list.Add(new EchelonGeneratedMember
 						{
 							seat = item.seat,
+                            resolvedSignatureWeapon = resolved,
 							aid = num2,
 							profileId = value2.ToString(),
 							equipmentId = equipmentId,
@@ -166,43 +167,273 @@ public sealed partial class EchelonServerService
 		}
 	}
 
-	private void CustomizeDollInventory(BotBase bot, EchelonSlotRequest slot, int demoTier)
-	{
-		if (bot.Inventory?.Items != null && bot.Inventory.Equipment.HasValue)
-		{
-			List<Item> items = bot.Inventory.Items;
-			string text = bot.Inventory.Equipment.Value.ToString();
-			ReplaceEquipmentSlotWithSingleItem(items, text, "Backpack", PickFirstValidTemplate(PreferredBackpacks));
-			string dollId = slot.dollId;
-            string slug = ExtractDollSlug(dollId ?? "");
-            RemoveSlotSubtree(items, text, "FirstPrimaryWeapon");
-            RemoveSlotSubtree(items, text, "SecondPrimaryWeapon");
-            RemoveSlotSubtree(items, text, "Holster");
-            if (IsMeleeDoll(dollId))
+    private bool CustomizeDollInventory(BotBase bot, EchelonSlotRequest slot, int demoTier)
+    {
+        if (bot.Inventory?.Items == null || !bot.Inventory.Equipment.HasValue) return false;
+        var items = bot.Inventory.Items;
+        string equipment = bot.Inventory.Equipment.Value.ToString();
+        // Commit a prepared loadout only after both the weapon tree and its supplies are valid.
+        var candidate = new List<Item>(items);
+        bool melee = IsMeleeDoll(slot.dollId);
+        try
+        {
+            ReplaceEquipmentSlotWithSingleItem(candidate, equipment, "Backpack", PickFirstValidTemplate(PreferredBackpacks));
+            ApplySignatureLoadoutToInventory(slot.dollId, candidate, equipment, demoTier, out bool resolved);
+            PrepareEscortScabbard(candidate, equipment, slot.dollId);
+            TopUpAllItems(candidate);
+            items.Clear();
+            items.AddRange(candidate);
+            return resolved;
+        }
+        catch (Exception ex) when (!melee)
+        {
+            log.Warning($"[GFL2-Echelon] Retained original equipment for seat {slot.seat}: {ex.Message}");
+            return false;
+        }
+    }
+
+        private void ApplySignatureLoadoutToInventory(
+            string? dollId,
+            List<Item> items,
+            string eqId,
+            int demoTier,
+            out bool resolvedSignatureWeapon)
+        {
+            var slug = ExtractDollSlug(dollId ?? "");
+            // A blade escort never needs a firearm record. Keep its loadout valid even if a
+            // mod replaces the donor weapons or the signature database cannot initialize.
+            bool isMeleeOnly = IsMeleeDoll(dollId);
+            Dictionary<string, object?>? spec = null;
+            try
             {
-                PopulateRigAndMedSupplies(items, text, null, null, 0, 1, 2, false, false);
-                log.Info($"[GFL2-Echelon] {slug}: Melee weapon, scabbard only.");
+                if (!isMeleeOnly) spec = Gfl2.ExiliumProgression.Server.ExiliumSignatureWeaponDatabase.Instance?.ResolveDemoLoadout(slug, eqId, demoTier);
             }
-            else
+            catch (Exception ex) { log.Warning($"[GFL2-Echelon] {slug} signature unavailable: {ex.Message}"); }
+            if (isMeleeOnly || spec != null)
             {
-                var spec = Gfl2.ExiliumProgression.Server.ExiliumSignatureWeaponDatabase.Instance?.ResolveDemoLoadout(slug, text, demoTier);
-                if (spec == null)
-                    throw new InvalidOperationException($"No tier {demoTier} equipment record for " + slug);
-                var tree = (List<Item>)spec["weaponItems"]!;
-                var mag = new MongoId((string)spec["magTpl"]!);
-                var ammo = new MongoId((string)spec["ammoTpl"]!);
-                if (tree.Count == 0 || !templates.Items.ContainsKey(mag) || !templates.Items.ContainsKey(ammo) ||
-                    tree.Any(x=> !templates.Items.ContainsKey(x.Template)))
-                    throw new InvalidOperationException("Incomplete escort inventory for " + slug);
+                if (isMeleeOnly)
+                {
+                    // The scabbard is prepared after the supply pass.
+                    RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
+                    RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
+                    RemoveSlotSubtree(items, eqId, "Holster");
+                    PopulateRigAndMedSupplies(items, eqId, null, null, 0, 1, 2, placeMags: false, forceRigFitForMags: false);
+                    resolvedSignatureWeapon = true;
+                    return;
+                }
+
+                // Only the blade path above can enter this block without a firearm record.
+                if (spec!.TryGetValue("weaponItems", out var wiObj) && wiObj is List<Item> sigWeaponTree && sigWeaponTree.Count > 0)
+                {
+                    string magTplStr = spec.TryGetValue("magTpl", out var mt) ? mt as string ?? "" : "";
+                    string ammoTplStr = spec.TryGetValue("ammoTpl", out var at) ? at as string ?? "" : "";
+                    int magCap = spec.TryGetValue("magCapacity", out var mc) && mc is int mci ? mci : 30;
+                    int mw = spec.TryGetValue("magWidth", out var mwObj) && mwObj is int mwi ? Math.Max(1, mwi) : 1;
+                    int mh = spec.TryGetValue("magHeight", out var mhObj) && mhObj is int mhi ? Math.Max(1, mhi) : 2;
+
+                    // Validate entire signature weapon package BEFORE mutating bot inventory; abort atomically on any missing template.
+                    bool validMag = !string.IsNullOrEmpty(magTplStr) && templates.Items.ContainsKey(new MongoId(magTplStr));
+                    bool validAmmo = !string.IsNullOrEmpty(ammoTplStr) && templates.Items.ContainsKey(new MongoId(ammoTplStr));
+                    bool validTree = sigWeaponTree.All(it => it != null && templates.Items.ContainsKey(it.Template));
+
+                    if (validMag && validAmmo && validTree)
+                    {
+                        RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
+                        RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
+                        RemoveSlotSubtree(items, eqId, "Holster");
+                        items.AddRange(sigWeaponTree);
+
+                        PopulateRigAndMedSupplies(
+                            items, eqId, new MongoId(magTplStr), new MongoId(ammoTplStr),
+                            magCap, mw, mh, placeMags: true, forceRigFitForMags: true);
+                        resolvedSignatureWeapon = true;
+                        return;
+                    }
+
+                    log.Warning($"[GFL2-Echelon] Signature weapon package incomplete for '{dollId}' (tree={validTree}, mag={validMag}, ammo={validAmmo}); falling back to vanilla firearm.");
+                }
+            }
+
+            resolvedSignatureWeapon = false;
+            if (!TryInstallDemoBackup(items, eqId, slug.Trim().ToLowerInvariant()))
+                log.Warning($"[GFL2-Echelon] No usable same-class preset for '{dollId}'; retaining generated PMC loadout.");
+        }
+
+        private static string? DemoWeaponFamily(string? source) => source switch
+        {
+            "pistol" => "HG",
+            "smg" => "SMG",
+            "marksmanRifle" or "sniperRifle" => "RF",
+            "assaultCarbine" or "assaultRifle" => "AR",
+            "machinegun" => "MG",
+            "shotgun" => "SG",
+            _ => null
+        };
+
+        private bool TryInstallDemoBackup(List<Item> items, string eqId, string slug)
+        {
+            string? family = Gfl2.ExiliumProgression.Server.ExiliumSignatureWeaponDatabase.DemoFamily(slug);
+            if (string.IsNullOrEmpty(family) || family == "BLADE" || globals.ItemPresets == null) return false;
+            var preferred = DollSignatureWeapons.TryGetValue(slug, out var ids) ? ids : Array.Empty<string>();
+            var candidates = new List<(int Priority, Preset Preset)>();
+            foreach (var preset in globals.ItemPresets.Values)
+            {
+                if (preset?.Items == null || preset.Items.Count < 2) continue;
+                var root = preset.Items.FirstOrDefault(i => i?.Id == preset.Parent);
+                if (root == null || !templates.Items.TryGetValue(root.Template, out var tpl) ||
+                    DemoWeaponFamily(tpl.Properties?.WeapClass) != family ||
+                    tpl.Properties?.IsStationaryWeapon == true) continue;
+                int rank = Array.IndexOf(preferred, root.Template.ToString());
+                candidates.Add((rank < 0 ? preferred.Length : rank, preset));
+            }
+
+            // Try other builds of the same gun before the next template. A missing
+            // mod or unusable ammo supply cannot consume or strip the donor kit.
+            foreach (var entry in candidates.OrderBy(x => x.Priority)
+                .ThenBy(x => x.Preset.ChangeWeaponName)
+                .ThenBy(x => x.Preset.Id.ToString(), StringComparer.Ordinal))
+            {
+                var preset = entry.Preset;
+                if (preset.Items.Any(i => i == null || !templates.Items.ContainsKey(i.Template))) continue;
+                var tree = CloneSubtreeForSlot(preset.Items, preset.Parent.ToString(), eqId,
+                    family == "HG" ? "Holster" : "FirstPrimaryWeapon");
+                if (tree == null || tree.Count != preset.Items.Count ||
+                    !IsWeaponSubtreeCompleteAndUsable(tree, out _) ||
+                    !TryDemoSupply(tree, out var mag, out var ammo)) continue;
+
+                RemoveSlotSubtree(items, eqId, "FirstPrimaryWeapon");
+                RemoveSlotSubtree(items, eqId, "SecondPrimaryWeapon");
+                RemoveSlotSubtree(items, eqId, "Holster");
                 items.AddRange(tree);
-                PopulateRigAndMedSupplies(items, text, mag, ammo, (int)spec["magCapacity"]!,
-                    (int)spec["magWidth"]!, (int)spec["magHeight"]!, true, true);
-                log.Info($"[GFL2-Echelon] {slug}: {spec["groupKey"]} T{spec["effectiveFrameTier"]} {spec["targetSlot"]} weapon={spec["weaponTpl"]} ammo={ammo}");
+                PopulateMatchingMagazinesAndAmmo(items, eqId, tree, mag, ammo);
+                return true;
             }
-			TopUpAllItems(items);
-			PrepareEscortScabbard(items, text, dollId);
-		}
-	}
+            return false;
+        }
+
+        private bool TryDemoSupply(List<Item> tree, out MongoId magId, out MongoId ammoId)
+        {
+            magId = ammoId = default;
+            var gun = tree[0];
+            var weapon = templates.Items[gun.Template].Properties!;
+            var well = weapon.Slots?.FirstOrDefault(s => s?.Name == "mod_magazine");
+            var allowedMags = well?.Properties?.Filters?.FirstOrDefault()?.Filter;
+            if (allowedMags == null || allowedMags.Count == 0) return false;
+            var chamber = weapon.Chambers?.FirstOrDefault(c => c?.Name == "patron_in_weapon");
+            var chamberAmmo = chamber?.Properties?.Filters?.FirstOrDefault()?.Filter;
+            if (chamber != null && (chamberAmmo == null || chamberAmmo.Count == 0)) return false;
+            var attached = tree.FirstOrDefault(i => i.ParentId == gun.Id.ToString() && i.SlotId == "mod_magazine");
+            if (attached != null && !allowedMags.Contains(attached.Template)) return false;
+
+            // Empty magwells can be filled, but never push an incompatible
+            // cartridge into a chamber because it fits the detachable magazine.
+            IEnumerable<MongoId> choices = attached != null ? [attached.Template] :
+                allowedMags.OrderBy(id => id.ToString(), StringComparer.Ordinal);
+            foreach (var id in choices)
+            {
+                if (!templates.Items.TryGetValue(id, out var mag)) continue;
+                // A G36 well or M700 chassis can narrow the receiver's allowed magazines.
+                // Either side can declare the conflict. Loaded rounds are replaced below.
+                if (tree.Any(part => !ReferenceEquals(part, attached) &&
+                    part.SlotId is not ("cartridges" or "patron_in_weapon") &&
+                    (mag.Properties?.ConflictingItems?.Contains(part.Template) == true ||
+                     templates.Items[part.Template].Properties?.ConflictingItems?.Contains(id) == true))) continue;
+                var cartridge = mag.Properties?.Cartridges?.FirstOrDefault();
+                if (!(cartridge?.MaxCount >= 1)) continue;
+                var rounds = cartridge.Properties?.Filters?.FirstOrDefault()?.Filter;
+                if (rounds == null) continue;
+                var ammo = rounds
+                    .Where(a => (chamberAmmo == null || chamberAmmo.Contains(a)) &&
+                        templates.Items.TryGetValue(a, out var tpl) && tpl.Properties?.Damage > 20 &&
+                        tpl.Properties.Caliber == weapon.AmmoCaliber)
+                    .OrderByDescending(a =>
+                    {
+                        var power = templates.Items[a].Properties!.PenetrationPower ?? 20;
+                        return power <= 62 ? power : 55;
+                    })
+                    .ThenBy(a => a.ToString(), StringComparer.Ordinal)
+                    .FirstOrDefault();
+                if (ammo == default) continue;
+                magId = id;
+                ammoId = ammo;
+                return true;
+            }
+            return false;
+        }
+
+        private bool IsWeaponSubtreeCompleteAndUsable(List<Item> weaponTree, out string missingRequiredSlot)
+        {
+            missingRequiredSlot = "";
+            if (weaponTree == null || weaponTree.Count == 0)
+            {
+                missingRequiredSlot = "weapon_root";
+                return false;
+            }
+
+            var itemDb = templates.Items;
+            var byParent = weaponTree
+                .Where(i => !string.IsNullOrEmpty(i.ParentId))
+                .GroupBy(i => i.ParentId!)
+                .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+
+            foreach (var it in weaponTree)
+            {
+                if (!itemDb.TryGetValue(it.Template, out var tpl))
+                {
+                    missingRequiredSlot = it.SlotId ?? it.Template.ToString();
+                    return false;
+                }
+                byParent.TryGetValue(it.Id.ToString(), out var children);
+                // Reject corrupt presets even when all TPLs exist. Chamber and
+                // magazine contents are replaced by the validated supply below.
+                if (children != null)
+                {
+                    var occupied = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var child in children)
+                    {
+                        var name = child.SlotId;
+                        if ((name == "patron_in_weapon" && ReferenceEquals(it, weaponTree[0])) ||
+                            (name == "cartridges" && it.SlotId == "mod_magazine")) continue;
+                        var slot = tpl.Properties?.Slots?.FirstOrDefault(s => s?.Name == name);
+                        if (string.IsNullOrEmpty(name) || !occupied.Add(name) ||
+                            slot?.Properties?.Filters?.Any(f => f?.Filter?.Contains(child.Template) == true) != true)
+                        {
+                            missingRequiredSlot = name ?? "attachment";
+                            return false;
+                        }
+                    }
+                }
+                if (tpl.Properties?.Slots == null) continue;
+                foreach (var s in tpl.Properties.Slots)
+                {
+                    if (s == null || s.Required != true || string.IsNullOrEmpty(s.Name))
+                        continue;
+                    // Magazine can be auto-populated by PopulateMatchingMagazinesAndAmmo if at least one valid mag template exists
+                    if (string.Equals(s.Name, "mod_magazine", StringComparison.Ordinal))
+                    {
+                        bool hasMagChild = children != null && children.Any(c => string.Equals(c.SlotId, "mod_magazine", StringComparison.Ordinal));
+                        if (!hasMagChild)
+                        {
+                            var filter = s.Properties?.Filters?.FirstOrDefault()?.Filter;
+                            bool anyValidMagTpl = filter != null && filter.Any(id => itemDb.ContainsKey(id));
+                            if (!anyValidMagTpl)
+                            {
+                                missingRequiredSlot = "mod_magazine";
+                                return false;
+                            }
+                        }
+                        continue;
+                    }
+                    bool filled = children != null && children.Any(c => string.Equals(c.SlotId, s.Name, StringComparison.Ordinal));
+                    if (!filled)
+                    {
+                        missingRequiredSlot = s.Name;
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
 
 	private static void PrepareEscortScabbard(List<Item> items, string eqId, string? dollId)
 	{
@@ -220,49 +451,6 @@ public sealed partial class EchelonServerService
 				SlotId = "Scabbard"
 			});
 		}
-	}
-
-	private List<Item>? TryBuildSignatureWeaponForDoll(string? dollId, string eqId)
-	{
-		string text = ExtractDollSlug(dollId ?? "");
-		if (!string.IsNullOrEmpty(text) && DollSignatureWeapons.TryGetValue(text, out string[] value))
-		{
-			string[] array = value;
-			foreach (string weaponTpl in array)
-			{
-				List<Item> list = TryBuildWeaponFromGlobalPreset(weaponTpl, eqId, "FirstPrimaryWeapon");
-				if (list != null && list.Count > 0)
-				{
-					return list;
-				}
-			}
-		}
-		return null;
-	}
-
-	private List<Item>? TryBuildWeaponFromGlobalPreset(string weaponTpl, string equipmentId, string targetSlot)
-	{
-		if (globals.ItemPresets == null || !templates.Items.ContainsKey(new MongoId(weaponTpl)))
-		{
-			return null;
-		}
-		Preset preset = null;
-		foreach (Preset p in globals.ItemPresets.Values)
-		{
-			if (p?.Items != null && p.Items.Count >= 3)
-			{
-				Item item = p.Items.FirstOrDefault((Item i) => i.Id == p.Parent);
-				if (!(item == null) && !(item.Template.ToString() != weaponTpl) && !p.Items.Any((Item i) => !templates.Items.ContainsKey(i.Template)) && (preset == null || (!p.ChangeWeaponName && preset.ChangeWeaponName) || p.Items.Count > preset.Items.Count))
-				{
-					preset = p;
-				}
-			}
-		}
-		if (preset == null)
-		{
-			return null;
-		}
-		return CloneSubtreeForSlot(preset.Items, preset.Parent.ToString(), equipmentId, targetSlot);
 	}
 
 	private List<Item>? CloneSubtreeForSlot(IList<Item> srcItems, string rootOldId, string newParentId, string newSlotId)
@@ -339,71 +527,12 @@ public sealed partial class EchelonServerService
 		return list2;
 	}
 
-	private void PopulateMatchingMagazinesAndAmmo(List<Item> allItems, string eqId, List<Item> weaponTree)
-	{
-		Item weaponRoot = weaponTree.FirstOrDefault((Item i) => i.ParentId == eqId && (i.SlotId == "FirstPrimaryWeapon" || i.SlotId == "Holster" || i.SlotId == "SecondPrimaryWeapon"));
-		if (weaponRoot == null || !templates.Items.TryGetValue(weaponRoot.Template, out TemplateItem value))
-		{
-			return;
-		}
-		Item item = weaponTree.FirstOrDefault((Item i) => i.ParentId == weaponRoot.Id.ToString() && i.SlotId == "mod_magazine");
-		MongoId? mongoId = item?.Template;
-		TemplateItem value4;
-		if (!mongoId.HasValue && value.Properties?.Slots != null)
-		{
-			HashSet<MongoId> hashSet = value.Properties.Slots.FirstOrDefault((Slot s) => s.Name == "mod_magazine")?.Properties?.Filters?.FirstOrDefault()?.Filter;
-			if (hashSet != null)
-			{
-				mongoId = (from id in hashSet
-					where templates.Items.TryGetValue(id, out value4) && (value4.Properties?.Cartridges?.FirstOrDefault()?.MaxCount).GetValueOrDefault() >= 20.0 && (value4.Properties?.Height ?? 2) <= 2
-					orderby (templates.Items[id].Properties?.Cartridges?.FirstOrDefault()?.MaxCount).GetValueOrDefault() descending
-					select id).FirstOrDefault();
-				if (mongoId == default(MongoId))
-				{
-					mongoId = hashSet.FirstOrDefault((MongoId id) => templates.Items.ContainsKey(id));
-				}
-			}
-		}
-		HashSet<MongoId> hashSet2 = new HashSet<MongoId>();
-		if (value.Properties?.Chambers != null)
-		{
-			foreach (Slot chamber in value.Properties.Chambers)
-			{
-				HashSet<MongoId> hashSet3 = chamber?.Properties?.Filters?.FirstOrDefault()?.Filter;
-				if (hashSet3 == null)
-				{
-					continue;
-				}
-				foreach (MongoId item2 in hashSet3)
-				{
-					hashSet2.Add(item2);
-				}
-			}
-		}
-		if (hashSet2.Count == 0 && mongoId.HasValue && mongoId.Value != default(MongoId) && templates.Items.TryGetValue(mongoId.Value, out TemplateItem value2))
-		{
-			HashSet<MongoId> hashSet4 = value2.Properties?.Cartridges?.FirstOrDefault()?.Properties?.Filters?.FirstOrDefault()?.Filter;
-			if (hashSet4 != null)
-			{
-				foreach (MongoId item3 in hashSet4)
-				{
-					hashSet2.Add(item3);
-				}
-			}
-		}
-		if (hashSet2.Count == 0)
-		{
-			return;
-		}
-		MongoId mongoId2 = hashSet2.Where((MongoId id) => templates.Items.TryGetValue(id, out value4) && (value4.Properties?.Damage).GetValueOrDefault() > 20.0).OrderByDescending(delegate(MongoId id)
-		{
-			int num2 = templates.Items[id].Properties?.PenetrationPower ?? 20;
-			return (num2 > 62) ? 55 : num2;
-		}).FirstOrDefault();
-		if (mongoId2 == default(MongoId))
-		{
-			return;
-		}
+    private void PopulateMatchingMagazinesAndAmmo(List<Item> allItems, string eqId, List<Item> weaponTree,
+        MongoId? mongoId, MongoId mongoId2)
+    {
+        var weaponRoot = weaponTree[0];
+        var item = weaponTree.FirstOrDefault(i => i.ParentId == weaponRoot.Id.ToString() && i.SlotId == "mod_magazine");
+        var value = templates.Items[weaponRoot.Template];
 		if (mongoId.HasValue && mongoId.Value != default(MongoId) && templates.Items.TryGetValue(mongoId.Value, out TemplateItem value3))
 		{
 			int num = Math.Max(1, (int)(value3.Properties?.Cartridges?.FirstOrDefault()?.MaxCount ?? 30.0));
@@ -1049,7 +1178,7 @@ public sealed partial class EchelonServerService
 				attachments.Add(item);
 			}
 			string carriers = ((request.escortNames != null && request.escortNames.Length != 0) ? string.Join("、", request.escortNames.Where((string n) => !string.IsNullOrWhiteSpace(n))) : "外勤小队");
-			string message = $"【艾莫号·整备室】指挥官，外勤小队（{carriers}）携行的 {rootCount} 件物资，美玲已经帮您清点入库啦，请查收附件~";
+			string message = request.englishMail ? $"[Elmo · Refitting Room] Commander, your squad ({carriers}) brought back {rootCount} item(s). They are attached to this message." : $"【艾莫号·整备室】指挥官，外勤小队（{carriers}）携行的 {rootCount} 件物资，美玲已经帮您清点入库啦，请查收附件~";
 			// Invalid requests may be retried. Once delivery starts, even an exception
 			// does not prove the mail wasn't committed.
 			PruneSettledRaids();

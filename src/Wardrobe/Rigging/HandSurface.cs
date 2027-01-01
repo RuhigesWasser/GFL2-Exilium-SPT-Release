@@ -727,7 +727,8 @@ namespace Gfl2.Destroyer
                (b25Surface<0 || ActiveB25(root)))return;
             if(referenceFrame!=root || !ReferenceEquals(item,hands?.Item))
             {
-                handleKey=0;b25Surface=-1;drawGeometry=null;drawArrival=priorDrawArrival=1;drawGripSeated=false;
+                supportParts.Clear();nextSupportParts.Clear();hasHandle=false;
+                b25Surface=-1;drawGeometry=null;drawArrival=priorDrawArrival=1;drawGripSeated=false;
                 drawSteady=0;approachedGrip=false;drawAnchor=null;
                 neutralTime=0;handoff=0;handoffDelta=Vector3.zero;detailKey=0;
                 supportAway=spanKnown=supportClosing=false;supportReset=supportTravel=0;supportSpan=default;
@@ -788,7 +789,11 @@ namespace Gfl2.Destroyer
                     TrackSupportGeometry(root);
                 }
             }
-            else{lowerDetail.Clear();levels.Clear();}
+            else
+            {
+                lowerDetail.Clear();levels.Clear();
+                foreEnds.Clear();movingParts.Clear();gasTubes.Clear();
+            }
         }
     }
 }

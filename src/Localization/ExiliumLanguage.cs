@@ -7,8 +7,9 @@ public static partial class ExiliumLanguage {
     static readonly string Folder = Path.Combine(Path.GetDirectoryName(typeof(ExiliumLanguage).Assembly.Location), "en");
     static readonly Dictionary<string,string> Terms = Load("provisional","demo","personas","enemy-files","official");
     static readonly Dictionary<string,string> UI = Load("bridge","display");
-    static readonly Dictionary<string,string> Lines = Load("subtitle-batch","subtitle-batch.provisional","subtitles.draft","orders","subtitles.provisional","subtitles");
-    static Dictionary<string,string> Load(params string[] names) {
+    static readonly Dictionary<string,string> Lines = Load(true,"subtitle-batch","subtitle-batch.provisional","subtitles.draft","orders","subtitles.provisional","subtitles");
+    static Dictionary<string,string> Load(params string[] names) => Load(false, names);
+    static Dictionary<string,string> Load(bool voicePaths, params string[] names) {
         var map = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in names) {
             try {
@@ -16,7 +17,7 @@ public static partial class ExiliumLanguage {
                 if (!File.Exists(path)) continue;
                 var pairs = JsonConvert.DeserializeObject<Dictionary<string,string>>(File.ReadAllText(path));
                 if (pairs != null) foreach(var pair in pairs)
-                    if (!String.IsNullOrWhiteSpace(pair.Value)) map[pair.Key]=pair.Value;
+                    if (!String.IsNullOrWhiteSpace(pair.Value)) map[voicePaths ? VoiceKey(pair.Key) : pair.Key]=pair.Value;
             } catch(Exception e) { UnityEngine.Debug.LogWarning("ExiliumLanguage: "+name+" "+e.Message); }
         }
         return map;
@@ -24,11 +25,12 @@ public static partial class ExiliumLanguage {
     public static bool English(string culture) {
         // EFT 4.1.6 uses "ch". Regional Chinese locales share the existing Chinese text.
         if (string.IsNullOrWhiteSpace(culture)) return false;
+        culture = culture.Trim();
         if (culture.Length == 2 || (culture.Length > 2 && (culture[2] == '-' || culture[2] == '_')))
             return !culture.StartsWith("ch", StringComparison.OrdinalIgnoreCase)
                 && !culture.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
-                && !culture.Equals("tw", StringComparison.OrdinalIgnoreCase)
-                && !culture.Equals("cn", StringComparison.OrdinalIgnoreCase);
+                && !culture.StartsWith("tw", StringComparison.OrdinalIgnoreCase)
+                && !culture.StartsWith("cn", StringComparison.OrdinalIgnoreCase);
         return !culture.Equals("cht", StringComparison.OrdinalIgnoreCase)
             && !culture.Equals("chs", StringComparison.OrdinalIgnoreCase);
     }
@@ -68,11 +70,20 @@ public static partial class ExiliumLanguage {
         string key="weapon_skin/"+id;
         return Find(Terms,Terms.ContainsKey(key)?key:"weapon_part/"+id,original);
     }
+    // Normalize both the 416 caption catalog and optional English dictionaries.
+    // All comparisons remain relative to Audio/voices. Never rewrite playback paths.
+    public static string VoiceKey(string path) {
+        if (String.IsNullOrEmpty(path)) return "";
+        path = path.Replace('\\','/').TrimStart('/');
+        while (path.Contains("//")) path = path.Replace("//","/");
+        while (path.StartsWith("./",StringComparison.Ordinal)) path = path.Substring(2);
+        if (path.StartsWith("voices/",StringComparison.OrdinalIgnoreCase)) path = path.Substring(7);
+        return path;
+    }
     public static string Subtitle(string path,string original) {
-        if (String.IsNullOrEmpty(path)) return original;
-        path=path.Replace('\\','/').TrimStart('/');
-        if(path.StartsWith("voices/",StringComparison.OrdinalIgnoreCase)) path=path.Substring(7);
-        return Find(Lines,path,original);
+        if (String.IsNullOrEmpty(path) || !Active) return original;
+        string key = VoiceKey(path);
+        return Lines.TryGetValue(key, out var caption) ? caption : original;
     }
     public static void StyleBridgeTool(TMPro.TextMeshProUGUI label, UnityEngine.UI.Image icon, string glyph) {
         if (!Active || !label) return;

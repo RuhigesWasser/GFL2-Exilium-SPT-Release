@@ -12,7 +12,7 @@ internal sealed class BattleLighting : IDisposable
 {
 	internal const string BundleName = "gfl2-raid-lighting-l1.bundle";
 
-	internal const string BundleSha256 = "C91C79A8A7FF447EF7F55290C8C5C6F175CDFB3363BF3517F1767CA8B1A953F9";
+	internal const string BundleSha256 = "F2CFD0E15BF929695DA5FD59BA774FACD35170A0AE94B11A792A8CF186AFE658";
 
 	private static volatile int compatible;
 
@@ -77,26 +77,26 @@ internal sealed class BattleLighting : IDisposable
 
 	internal static void Initialize(string directory, ConfigFile config)
 	{
-		Enabled = config.Bind("Rendering", "BattleLightingL1", defaultValue: true, "启用本地战局光影。关闭后使用原有路径，重启游戏生效。").Value;
-		Reproject = config.Bind("Rendering", "SunHistoryL1", defaultValue: true, "战局主相机使用独立历史矩阵过滤日照。关闭可对照原有阴影，重启游戏生效。").Value;
-		ResponsiveLights = config.Bind("Rendering", "LocalLightResponseL2", defaultValue: true, "战局局部灯响应、曝光、手部采光、外观投影和亮边修正。关闭后使用 L1 路线，重启游戏生效。").Value;
+		Enabled = config.Bind("Rendering", "BattleLightingL1", defaultValue: true, "战局基础光照\n启用本地战局光影。关闭后使用原有路径，重启游戏生效。").Value;
+		Reproject = config.Bind("Rendering", "SunHistoryL1", defaultValue: true, "日照历史过滤\n战局主相机使用独立历史矩阵过滤日照。关闭可对照原有阴影，重启游戏生效。").Value;
+		ResponsiveLights = config.Bind("Rendering", "LocalLightResponseL2", defaultValue: true, "局部光源响应\n战局局部灯响应、曝光、手部采光、外观投影和亮边修正。关闭后使用 L1 路线，重启游戏生效。").Value;
 		var bounce = config.Bind("Rendering", "EscortFaceBounce", 1f,
-            new ConfigDescription("队友室外逆光面部补光 / Outdoor escort face bounce. 0 = off, 1 = full.",
+            new ConfigDescription("护航人形面部补光\n队友室外逆光面部补光 / Outdoor escort face bounce. 0 = off, 1 = full.",
                 new AcceptableValueRange<float>(0f, 1f)));
         EscortFaceBounce = bounce.Value;
         bounce.SettingChanged += delegate { EscortFaceBounce = bounce.Value; };
 		var brightness = config.Bind("Rendering", "RaidBrightnessEv", 0f,
-			new ConfigDescription("战局角色亮度补偿，实时生效。0 保持原亮度，不影响藏身处、夜视和热成像。 / Raid character exposure (EV). Live, 0 = unchanged. Excludes hideout, night vision and thermal.",
+			new ConfigDescription("战局人形曝光补偿\n战局角色亮度补偿，实时生效。0 保持原亮度，不影响藏身处、夜视和热成像。 / Raid character exposure (EV). Live, 0 = unchanged. Excludes hideout, night vision and thermal.",
 				new AcceptableValueRange<float>(-0.6f, 1.5f)));
 		raidBrightnessEv = ClampEv(brightness.Value);
 		brightness.SettingChanged += delegate { raidBrightnessEv = ClampEv(brightness.Value); };
-        ConfigEntry<bool> low = config.Bind("Rendering", "LowLightResponseL3", defaultValue: true, "战局极暗处的环境光连续衰减。关闭可对照原有暗部，不影响直射灯、主光和轮廓设置。");
+        ConfigEntry<bool> low = config.Bind("Rendering", "LowLightResponseL3", defaultValue: true, "暗部光照响应\n战局极暗处的环境光连续衰减。关闭可对照原有暗部，不影响直射灯、主光和轮廓设置。");
 		LowLight = low.Value;
 		low.SettingChanged += delegate
 		{
 			LowLight = low.Value;
 		};
-		ConfigEntry<float> level = config.Bind("Rendering", "DiffuseDefinition", 0.8f, new ConfigDescription("调整战局内发束、衣物的受光和半影。0 保留原曲线，0.8 为默认值。仅作用于角色。", new AcceptableValueRange<float>(0f, 1f)));
+		ConfigEntry<float> level = config.Bind("Rendering", "DiffuseDefinition", 0.8f, new ConfigDescription("漫反射明暗层次\n调整战局内发束、衣物的受光和半影。0 保留原曲线，0.8 为默认值。仅作用于角色。", new AcceptableValueRange<float>(0f, 1f)));
 		Definition = Level(level.Value);
 		level.SettingChanged += delegate
 		{
@@ -110,7 +110,7 @@ internal sealed class BattleLighting : IDisposable
 			return;
 		}
 		root = Path.GetFullPath(directory);
-		if (!File.Exists(Path.Combine(root, "gfl2-raid-lighting-l1.bundle")))
+		if (!File.Exists(Path.Combine(root, BundleName)))
 		{
 			reason = "optional bundle not installed";
 			compatible = -1;
@@ -121,7 +121,7 @@ internal sealed class BattleLighting : IDisposable
 			string text = null;
 			try
 			{
-				Verify(directory, "gfl2-raid-lighting-l1.bundle", "C91C79A8A7FF447EF7F55290C8C5C6F175CDFB3363BF3517F1767CA8B1A953F9");
+				Verify(directory, BundleName, BundleSha256);
 				Verify(directory, "Materials/original-d3d11.bundle", "1C17934290A528B856BD875700369638AFDA00D164558EA168534497746B8297");
 				Verify(directory, "character-render-shared.bundle", "3D6F346D2545CBB423157C4A2F6F640921CFC32A53DBBAED6F5E2A50567F8463");
 				Verify(directory, "Materials/eft-receiver.bundle", "C915B313E023E59C7FC79CC38B9F0ADB02213606DB18F655F5796A09D2D11EB0");
@@ -192,7 +192,7 @@ internal sealed class BattleLighting : IDisposable
 			{
 				throw new NotSupportedException("RGBAFloat");
 			}
-			battleLighting.assets = BundleLease.Open(Path.Combine(root, "gfl2-raid-lighting-l1.bundle"));
+			battleLighting.assets = BundleLease.Open(Path.Combine(root, BundleName));
 			if (!battleLighting.assets)
 			{
 				throw new InvalidDataException("lighting bundle unavailable");

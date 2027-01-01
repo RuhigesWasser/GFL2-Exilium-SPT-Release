@@ -81,6 +81,7 @@ namespace Gfl2.Destroyer
             public int LastDistInt, LastHpInt, LastMaxHpInt, LastRevivePct, LastBleedSec, LastHpTier, LastTraumaMask;
             public string HeaderText, StatusText, MetricText, TraumaText;
         }
+        private bool cardTextEnglish;
         private readonly Dictionary<string, CardTextCache> cardTextCaches = new Dictionary<string, CardTextCache>(8, StringComparer.Ordinal);
         private static readonly string[] TraumaEnglish =
         {
@@ -155,25 +156,25 @@ namespace Gfl2.Destroyer
                 "HUD",
                 "ShowTeammateHealthBars",
                 true,
-                "在战局画面左侧显示友方小队/护航人形实时血条、伤势标签、战术状态与距离面板（可在 F12 随时开关或绑定自定义热键）。");
+                "显示队友血条\n在战局画面左侧显示友方小队/护航人形实时血条、伤势标签、战术状态与距离面板（可在 F12 随时开关或绑定自定义热键）。");
 
             toggleHealthBarsKeyConfig = config.Bind(
                 "HUD",
                 "ToggleTeammateHudKey",
                 KeyboardShortcut.Empty,
-                "局内快速开关友方队友血条面板快捷键（默认留空，可在 F12 按需绑定为自定义按键）。");
+                "队友面板开关键\n局内快速开关友方队友血条面板快捷键（默认留空，可在 F12 按需绑定为自定义按键）。");
 
             highlightDownedConfig = config.Bind(
                 "HUD",
                 "HighlightDownedTeammates",
                 true,
-                "队友濒死倒地时开启全图无视距离穿墙 3D 轮廓透视高亮与倒地方位救援信标。");
+                "倒地队友高亮\n队友濒死倒地时开启全图无视距离穿墙 3D 轮廓透视高亮与倒地方位救援信标。");
 
             hudVerticalPosConfig = config.Bind(
                 "HUD",
                 "TeammateHudVerticalAnchor",
                 0.26f,
-                new ConfigDescription("队友血条面板在屏幕左侧的纵向高度比例（0.08 = 偏上，0.65 = 偏下）。", new AcceptableValueRange<float>(0.08f, 0.72f)));
+                new ConfigDescription("队友面板垂直位置\n队友血条面板在屏幕左侧的纵向高度比例（0.08 = 偏上，0.65 = 偏下）。", new AcceptableValueRange<float>(0.08f, 0.72f)));
 
             highlightDownedConfig.SettingChanged += (_, __) =>
             {
@@ -377,7 +378,7 @@ namespace Gfl2.Destroyer
             {
                 ProfileId = m.ProfileId,
                 SeatLabel = seatStr,
-                DisplayName = ExiliumLanguage.Display(dispName),
+                DisplayName = EchelonWheelText.Member(m, dispName),
                 Player = p,
                 Member = m,
                 WorldPos = pos,
@@ -456,7 +457,7 @@ namespace Gfl2.Destroyer
                 if (!string.IsNullOrEmpty(cid))
                 {
                     string spk = VoiceSubtitleOverlay.LookupSpeakerName(cid, null);
-                    if (!string.IsNullOrEmpty(spk))
+                    if (!string.IsNullOrEmpty(spk) && !string.Equals(spk, cid, StringComparison.OrdinalIgnoreCase))
                         return spk;
                 }
             }
@@ -518,7 +519,7 @@ namespace Gfl2.Destroyer
                 if (r == null || ReferenceEquals(r, patient) || !r.IsAlive || r.IsDowned) continue;
                 if (r.IsPrimaryRescuer && ReferenceEquals(r.RescueTargetPlayer, patient.Player))
                 {
-                    reviverName = r.Nickname;
+                    reviverName = EchelonWheelText.Member(r);
                     if (r.ReviveChannelStartTime > 0f)
                         progress01 = Mathf.Clamp01((Time.time - r.ReviveChannelStartTime) / EchelonRescueSystem.AiReviveDollSeconds);
                     return;
@@ -1045,7 +1046,8 @@ namespace Gfl2.Destroyer
                     alignment = TextAnchor.MiddleRight,
                     fontSize = 11,
                     fontStyle = FontStyle.Bold,
-                    richText = true
+                    richText = true,
+                    clipping = TextClipping.Clip
                 };
                 statusRightStyle.normal.textColor = new Color(0.84f, 0.89f, 0.94f, 0.96f);
             }
@@ -1155,7 +1157,15 @@ namespace Gfl2.Destroyer
             float sh = Screen.height;
             float scale = Mathf.Clamp(sh / 1080f, 0.85f, 1.35f);
 
-            float cardW = Mathf.Round(244f * scale);
+            bool english = ExiliumLanguage.Active;
+            if (cardTextEnglish != english)
+            {
+                cardTextEnglish = english;
+                cardTextCaches.Clear();
+            }
+            float cardW = Mathf.Round((english ? 328f : 244f) * scale);
+            float nameFraction = english ? .43f : .58f;
+            float statusStart = english ? .43f : .36f;
             float cardH = Mathf.Round(46f * scale);
             float gap = Mathf.Round(6f * scale);
             float startX = Mathf.Round(18f * scale);
@@ -1208,7 +1218,7 @@ namespace Gfl2.Destroyer
                     tc.HeaderText = $"<color={seatHex}>{e.SeatLabel}</color> <color={nameHex}>{e.DisplayName}</color>";
                 }
                 GUI.Label(
-                    new Rect(padL, y + Mathf.Round(3f * scale), innerW * 0.58f, Mathf.Round(20f * scale)),
+                    new Rect(padL, y + Mathf.Round(3f * scale), innerW * nameFraction, Mathf.Round(20f * scale)),
                     tc.HeaderText,
                     headerLabelStyle);
 
@@ -1225,14 +1235,14 @@ namespace Gfl2.Destroyer
                     tc.StatusText = $"<color={e.StatusHex}>{e.StatusText}</color>{distPart}";
                 }
                 GUI.Label(
-                    new Rect(padL + innerW * 0.36f, y + Mathf.Round(3f * scale), innerW * 0.64f, Mathf.Round(20f * scale)),
+                    new Rect(padL + innerW * statusStart, y + Mathf.Round(3f * scale), innerW * (1f - statusStart), Mathf.Round(20f * scale)),
                     tc.StatusText,
                     statusRightStyle);
 
                 // Row 2: HP / Bleedout Bar + Trauma Badges + Numeric Readout
                 float barY = y + cardH - Mathf.Round(13f * scale);
                 float barH = Mathf.Max(5f, Mathf.Round(6f * scale));
-                float numW = Mathf.Round(66f * scale);
+                float numW = Mathf.Round((english && e.IsDowned ? 94f : 66f) * scale);
                 float barW = innerW - numW - Mathf.Round(6f * scale);
 
                 GUI.DrawTexture(new Rect(padL, barY, barW, barH), barTrackTex);
@@ -1333,7 +1343,7 @@ namespace Gfl2.Destroyer
             beaconSubStyle.fontSize = Mathf.RoundToInt(11f * scale);
 
             float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 5.8f);
-            float boxW = Mathf.Round(228f * scale);
+            float boxW = Mathf.Round((ExiliumLanguage.Active ? 322f : 228f) * scale);
             float boxH = Mathf.Round(48f * scale);
             float marginX = boxW * 0.5f + Mathf.Round(28f * scale);
             float marginY = boxH * 0.5f + Mathf.Round(42f * scale);

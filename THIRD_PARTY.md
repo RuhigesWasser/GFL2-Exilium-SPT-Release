@@ -2,6 +2,8 @@
 
 ## 中文
 
+SPT 4.1.6 Demo R4 沿用原有艾莫号唱片曲库素材，游戏原声由已安装的本地客户端直接读取。配音、角色名称与台词权利均归各自权利人所有。第三方 AI 与护航扩展模组由使用者自行获取并安装。
+
 [项目许可](LICENSE)适用于本项目中有权按该协议授权的原创部分。下列代码和外部依赖保留各自的许可与权利声明。
 
 - **KawaiiPhysics** 的 Unity 移植部分沿用 [pafuhana1213/KawaiiPhysics](https://github.com/pafuhana1213/KawaiiPhysics) 的 [MIT 许可与版权声明](licenses/KawaiiPhysics.txt)。相关实现包括[角色物理](src/Wardrobe/Physics/) 中的 `KawaiiPhysicsSolver.cs`、`SecondaryPhysics.cs`、`LowerDrape.cs`、`RaidHairMotion.cs` 以及 [`HipSeam.cs`](src/Wardrobe/Core/HipSeam.cs)。请随涉及这些移植部分的副本保留声明。
@@ -11,6 +13,8 @@
 - 《逃离塔科夫》和《少女前线 2：追放》的名称、游戏内容及素材归各自权利人所有。项目代码的许可不授予复制或分发第三方素材的权限。
 
 ## English
+
+SPT 4.1.6 Demo R4 retains the existing Elmo Bridge record collection, and native soundtrack audio is read directly from the installed game client. Rights to voice recordings, character names, and dialogue remain with their respective owners. Optional third-party AI and escort extension mods are obtained and installed separately by the user.
 
 The [project license](LICENSE) covers original portions for which the project can grant those rights. Third-party code and external dependencies retain their own terms.
 

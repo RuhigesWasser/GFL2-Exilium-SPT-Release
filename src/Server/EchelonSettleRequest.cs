@@ -10,5 +10,7 @@ public sealed class EchelonSettleRequest : IRequestData
 
 	public string[]? escortNames { get; set; }
 
-	public string itemsJson { get; set; } = "";
+	public bool englishMail { get; set; }
+
+    public string itemsJson { get; set; } = "";
 }

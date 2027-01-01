@@ -39,6 +39,8 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 
 		public string Text;
 
+		public string VoicePath, EnglishLine;
+		public bool FormattedInEnglish;
 		public string FormattedText;
 
 		public float StartTime;
@@ -116,156 +118,49 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 
 	private static readonly HashSet<string> EligibleEnemyFollowerVoiceKeys = new HashSet<string>(StringComparer.Ordinal) { "gfl2.enemy.aelg_sia", "gfl2.enemy.aelg_gaia", "gfl2.enemy.aelg_cordyceps", "gfl2.enemy.enemy_groza", "gfl2.enemy.jle_oni_needle" };
 
-	private static readonly Dictionary<EPhraseTrigger, string[]> KabanNativeLines = new Dictionary<EPhraseTrigger, string[]>
+	// Native Russian boss lines have trigger captions only, without a GFL2 WAV key.
+	private static readonly Dictionary<EPhraseTrigger, (string Source, string English)[]> KabanNativeLines = new Dictionary<EPhraseTrigger, (string Source, string English)[]>
 	{
-		{
-			EPhraseTrigger.OnFirstContact,
-			new string[2] { "找到目标了，全员压上去！", "不长眼的家伙闯进车行了，干掉他！" }
-		},
-		{
-			EPhraseTrigger.OnRepeatedContact,
-			new string[2] { "人还在这边，别放跑了！", "又露头了，火力压制！" }
-		},
-		{
-			EPhraseTrigger.OnFight,
-			new string[2] { "给我按住他打！机枪压上去！", "把这帮杂碎轰成筛子！" }
-		},
-		{
-			EPhraseTrigger.OnEnemyShot,
-			new string[1] { "打中了，继续压着打！" }
-		},
-		{
-			EPhraseTrigger.OnEnemyDown,
-			new string[2] { "解决一个！", "躺下吧，下一个！" }
-		},
-		{
-			EPhraseTrigger.EnemyDown,
-			new string[1] { "放倒了！谁还敢来！" }
-		},
-		{
-			EPhraseTrigger.OnEnemyGrenade,
-			new string[2] { "手雷！快散开找掩体！", "操，雷过来了，趴下！" }
-		},
-		{
-			EPhraseTrigger.OnGrenade,
-			new string[1] { "吃我一雷！" }
-		},
-		{
-			EPhraseTrigger.OnWeaponReload,
-			new string[2] { "掩护我，换弹链！", "正在装弹，别停火！" }
-		},
-		{
-			EPhraseTrigger.OnFriendlyDown,
-			new string[2] { "兄弟倒了！给我往死里打！", "有人挂了，加紧火力！" }
-		},
-		{
-			EPhraseTrigger.OnLostVisual,
-			new string[1] { "人跑哪去了？搜出来！" }
-		},
-		{
-			EPhraseTrigger.LostVisual,
-			new string[1] { "视野丢了，留意两侧！" }
-		},
-		{
-			EPhraseTrigger.StartHeal,
-			new string[1] { "掩护我打针止血！" }
-		},
-		{
-			EPhraseTrigger.HurtHeavy,
-			new string[1] { "嘶……挨了重弹，妈的！" }
-		},
-		{
-			EPhraseTrigger.HurtNearDeath,
-			new string[1] { "咳……快撑不住了……掩护我！" }
-		},
-		{
-			EPhraseTrigger.Provocation,
-			new string[2] { "藏什么藏，滚出来单挑！", "这点本事也敢来我的地盘？" }
-		},
-		{
-			EPhraseTrigger.Toxic,
-			new string[1] { "缩头乌龟，出来受死！" }
-		},
-		{
-			EPhraseTrigger.OnMutter,
-			new string[2] { "这街区规矩我说了算。", "都给我打起精神看着点。" }
-		}
+		{ EPhraseTrigger.OnFirstContact, new[] { ("找到目标了，全员压上去！", "Target spotted! Everyone push up!"), ("不长眼的家伙闯进车行了，干掉他！", "Some fool got into the dealership. Take him out!") } },
+		{ EPhraseTrigger.OnRepeatedContact, new[] { ("人还在这边，别放跑了！", "He's still here. Don't let him get away!"), ("又露头了，火力压制！", "He showed himself again! Suppress him!") } },
+		{ EPhraseTrigger.OnFight, new[] { ("给我按住他打！机枪压上去！", "Pin him down! Bring up the machine gun!"), ("把这帮杂碎轰成筛子！", "Riddle those bastards with bullets!") } },
+		{ EPhraseTrigger.OnEnemyShot, new[] { ("打中了，继续压着打！", "Got him! Keep him pinned!") } },
+		{ EPhraseTrigger.OnEnemyDown, new[] { ("解决一个！", "One down!"), ("躺下吧，下一个！", "Stay down! Who's next?") } },
+		{ EPhraseTrigger.EnemyDown, new[] { ("放倒了！谁还敢来！", "Got him! Who else wants some?") } },
+		{ EPhraseTrigger.OnEnemyGrenade, new[] { ("手雷！快散开找掩体！", "Grenade! Spread out and take cover!"), ("操，雷过来了，趴下！", "Shit, incoming grenade! Get down!") } },
+		{ EPhraseTrigger.OnGrenade, new[] { ("吃我一雷！", "Have a grenade!") } },
+		{ EPhraseTrigger.OnWeaponReload, new[] { ("掩护我，换弹链！", "Cover me! Changing belts!"), ("正在装弹，别停火！", "Reloading! Keep firing!") } },
+		{ EPhraseTrigger.OnFriendlyDown, new[] { ("兄弟倒了！给我往死里打！", "One of our guys is down! Give 'em hell!"), ("有人挂了，加紧火力！", "We lost one! Pour it on!") } },
+		{ EPhraseTrigger.OnLostVisual, new[] { ("人跑哪去了？搜出来！", "Where did he go? Find him!") } },
+		{ EPhraseTrigger.LostVisual, new[] { ("视野丢了，留意两侧！", "Lost visual. Watch the flanks!") } },
+		{ EPhraseTrigger.StartHeal, new[] { ("掩护我打针止血！", "Cover me while I stop the bleeding!") } },
+		{ EPhraseTrigger.HurtHeavy, new[] { ("嘶……挨了重弹，妈的！", "Damn, that hit hard!") } },
+		{ EPhraseTrigger.HurtNearDeath, new[] { ("咳……快撑不住了……掩护我！", "I can't hold on much longer... Cover me!") } },
+		{ EPhraseTrigger.Provocation, new[] { ("藏什么藏，滚出来单挑！", "Quit hiding! Come out and fight me!"), ("这点本事也敢来我的地盘？", "You come onto my turf with that?") } },
+		{ EPhraseTrigger.Toxic, new[] { ("缩头乌龟，出来受死！", "Come out and die, coward!") } },
+		{ EPhraseTrigger.OnMutter, new[] { ("这街区规矩我说了算。", "My block, my rules."), ("都给我打起精神看着点。", "All of you, keep your eyes open.") } }
 	};
 
-	private static readonly Dictionary<EPhraseTrigger, string[]> ReshalaNativeLines = new Dictionary<EPhraseTrigger, string[]>
+	private static readonly Dictionary<EPhraseTrigger, (string Source, string English)[]> ReshalaNativeLines = new Dictionary<EPhraseTrigger, (string Source, string English)[]>
 	{
-		{
-			EPhraseTrigger.OnFirstContact,
-			new string[2] { "有外人摸过来了，拦住他！", "发现入侵者！兄弟们顶上去！" }
-		},
-		{
-			EPhraseTrigger.OnRepeatedContact,
-			new string[1] { "他还在这儿，别让他跑了！" }
-		},
-		{
-			EPhraseTrigger.OnFight,
-			new string[2] { "开火！别让他靠近我！", "上啊！愣着干什么，给我打！" }
-		},
-		{
-			EPhraseTrigger.OnEnemyShot,
-			new string[1] { "打中他了！" }
-		},
-		{
-			EPhraseTrigger.OnEnemyDown,
-			new string[2] { "搞定一个！", "收拾干净了！" }
-		},
-		{
-			EPhraseTrigger.EnemyDown,
-			new string[1] { "哼，不自量力。" }
-		},
-		{
-			EPhraseTrigger.OnEnemyGrenade,
-			new string[2] { "手雷！快躲开！", "卧槽，雷！" }
-		},
-		{
-			EPhraseTrigger.OnGrenade,
-			new string[1] { "请他吃颗雷！" }
-		},
-		{
-			EPhraseTrigger.OnWeaponReload,
-			new string[1] { "帮我挡一下，我在换弹！" }
-		},
-		{
-			EPhraseTrigger.OnFriendlyDown,
-			new string[1] { "保镖倒了！你们顶住，我先退！" }
-		},
-		{
-			EPhraseTrigger.OnLostVisual,
-			new string[1] { "人呢？跑哪躲起来了？" }
-		},
-		{
-			EPhraseTrigger.LostVisual,
-			new string[1] { "看不见他了，小心摸背！" }
-		},
-		{
-			EPhraseTrigger.StartHeal,
-			new string[1] { "先给我拖住，我包扎一下！" }
-		},
-		{
-			EPhraseTrigger.HurtHeavy,
-			new string[1] { "痛死了！快掩护我撤！" }
-		},
-		{
-			EPhraseTrigger.HurtNearDeath,
-			new string[1] { "不行……我中弹太重了……救我！" }
-		},
-		{
-			EPhraseTrigger.Provocation,
-			new string[2] { "敢来宿舍楼闹事，真活腻了！", "海关这片地界归我管，滚出去！" }
-		},
-		{
-			EPhraseTrigger.Toxic,
-			new string[1] { "就这点胆子还想动我的货？" }
-		},
-		{
-			EPhraseTrigger.OnMutter,
-			new string[2] { "今晚的货可不能出半点岔子。", "盯紧大门和走廊。" }
-		}
+		{ EPhraseTrigger.OnFirstContact, new[] { ("有外人摸过来了，拦住他！", "Someone slipped in. Stop him!"), ("发现入侵者！兄弟们顶上去！", "Intruder! Boys, hold the line!") } },
+		{ EPhraseTrigger.OnRepeatedContact, new[] { ("他还在这儿，别让他跑了！", "He's still here. Don't let him run!") } },
+		{ EPhraseTrigger.OnFight, new[] { ("开火！别让他靠近我！", "Fire! Keep him away from me!"), ("上啊！愣着干什么，给我打！", "What are you waiting for? Shoot!") } },
+		{ EPhraseTrigger.OnEnemyShot, new[] { ("打中他了！", "Hit him!") } },
+		{ EPhraseTrigger.OnEnemyDown, new[] { ("搞定一个！", "Got one!"), ("收拾干净了！", "All clear!") } },
+		{ EPhraseTrigger.EnemyDown, new[] { ("哼，不自量力。", "Hah. Out of his league.") } },
+		{ EPhraseTrigger.OnEnemyGrenade, new[] { ("手雷！快躲开！", "Grenade! Take cover!"), ("卧槽，雷！", "Oh shit, grenade!") } },
+		{ EPhraseTrigger.OnGrenade, new[] { ("请他吃颗雷！", "Give him a grenade!") } },
+		{ EPhraseTrigger.OnWeaponReload, new[] { ("帮我挡一下，我在换弹！", "Cover me! Reloading!") } },
+		{ EPhraseTrigger.OnFriendlyDown, new[] { ("保镖倒了！你们顶住，我先退！", "A guard's down! Hold them off while I fall back!") } },
+		{ EPhraseTrigger.OnLostVisual, new[] { ("人呢？跑哪躲起来了？", "Where's he hiding?") } },
+		{ EPhraseTrigger.LostVisual, new[] { ("看不见他了，小心摸背！", "Lost him. Watch your back!") } },
+		{ EPhraseTrigger.StartHeal, new[] { ("先给我拖住，我包扎一下！", "Hold them off while I patch up!") } },
+		{ EPhraseTrigger.HurtHeavy, new[] { ("痛死了！快掩护我撤！", "That hurts like hell! Cover my retreat!") } },
+		{ EPhraseTrigger.HurtNearDeath, new[] { ("不行……我中弹太重了……救我！", "I'm hit bad... Help me!") } },
+		{ EPhraseTrigger.Provocation, new[] { ("敢来宿舍楼闹事，真活腻了！", "Looking for trouble at the dorms? You've got a death wish!"), ("海关这片地界归我管，滚出去！", "I run Customs. Get out!") } },
+		{ EPhraseTrigger.Toxic, new[] { ("就这点胆子还想动我的货？", "You want my goods and that's all you've got?") } },
+		{ EPhraseTrigger.OnMutter, new[] { ("今晚的货可不能出半点岔子。", "Nothing goes wrong with tonight's shipment."), ("盯紧大门和走廊。", "Watch the entrance and the hallway.") } }
 	};
 
 	private static VoiceSubtitleOverlay instance;
@@ -332,20 +227,19 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 	{
 		owner = plugin;
 		catalogPath = Path.Combine(pluginDirectory, "Audio", "subtitles-zh.json");
-		enabledConfig = config.Bind("Audio", "ShowVoiceSubtitles", defaultValue: true, "战局内同步显示友军、人形Boss及特殊跟班（及Kaban/Reshala）的中文语音字幕（敌方仅在真实可听范围内显示，三色区分友军/敌军/跟班）。");
+		enabledConfig = config.Bind("Audio", "ShowVoiceSubtitles", defaultValue: true, "显示语音字幕\n战局内同步显示友军、人形Boss及特殊跟班（及Kaban/Reshala）的中文语音字幕（敌方仅在真实可听范围内显示，三色区分友军/敌军/跟班）。");
 		if (enabledConfig.Value)
 		{
 			LoadCatalog(catalogPath);
 		}
-		enabledConfig.SettingChanged += delegate
-		{
-			if (enabledConfig.Value && !catalogLoaded)
-			{
-				LoadCatalog(catalogPath);
-			}
-		};
+		enabledConfig.SettingChanged += OnSubtitleSettingChanged;
 		instance = this;
 		InstallMiyakoBridge(harmony);
+	}
+
+	private void OnSubtitleSettingChanged(object sender, EventArgs args)
+	{
+		if (enabledConfig.Value && !catalogLoaded) LoadCatalog(catalogPath);
 	}
 
 	private void LoadCatalog(string path)
@@ -374,7 +268,7 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 				{
 					if (!string.IsNullOrEmpty(line.Key) && !string.IsNullOrEmpty(line.Value))
 					{
-						subtitleLines[line.Key.Replace('\\', '/')] = line.Value;
+						subtitleLines[ExiliumLanguage.VoiceKey(line.Key)] = line.Value;
 					}
 				}
 			}
@@ -384,7 +278,7 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 				{
 					if (!string.IsNullOrEmpty(subtitleCatalog.grunts[i]))
 					{
-						gruntFiles.Add(subtitleCatalog.grunts[i].Replace('\\', '/'));
+						gruntFiles.Add(ExiliumLanguage.VoiceKey(subtitleCatalog.grunts[i]));
 					}
 				}
 			}
@@ -467,16 +361,7 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 		{
 			return "";
 		}
-		string text = relativeWavPath.Replace('\\', '/').TrimStart('/');
-		if (instance.subtitleLines.TryGetValue(text, out var value))
-		{
-			return value;
-		}
-		if (text.StartsWith("voices/", StringComparison.OrdinalIgnoreCase) && instance.subtitleLines.TryGetValue(text.Substring(7), out var value2))
-		{
-			return value2;
-		}
-		return "";
+		return instance.subtitleLines.TryGetValue(ExiliumLanguage.VoiceKey(relativeWavPath), out var value) ? value : "";
 	}
 
 	internal static bool ContainsCommanderAddressText(string sub)
@@ -729,8 +614,9 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 		{
 			text = ((bossRole == WildSpawnType.bossBoar) ? "纵火者" : "袭击者");
 		}
-		string cnLine = value[Math.Abs(Environment.TickCount) % value.Length];
-		EnqueueEntry(speaker, text, "#FF6B6B", cnLine, clipDuration, persistDeath: false);
+		var line = value[(Environment.TickCount & int.MaxValue) % value.Length];
+		EnqueueEntry(speaker, text, ColorEnemyBoss, line.Source, clipDuration, persistDeath: false,
+			englishLine: line.English);
 		return "Yes";
 	}
 
@@ -755,7 +641,7 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 		}
 		bool flag = isLocalPlayer || isEscort || isFriendly;
 		bool isSpecialFollower = false;
-		string text = relativeWavPath.Replace('\\', '/');
+		string text = ExiliumLanguage.VoiceKey(relativeWavPath);
 		if (!flag)
 		{
 			bool flag2 = text.StartsWith("interactions/", StringComparison.OrdinalIgnoreCase);
@@ -787,49 +673,57 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 		string charName = ResolveSurfaceSkinName(choice, flag ? ((WildSpawnType?)null) : actorRole);
 		string colorHex = (flag ? "#7CE8FF" : (isSpecialFollower ? "#FFB36B" : "#FF6B6B"));
 		bool persistDeath = isLocalPlayer && (trigger == EPhraseTrigger.OnDeath || trigger == EPhraseTrigger.OnAgony);
-		EnqueueEntry(speaker, charName, colorHex, ExiliumLanguage.Subtitle(text, value), clipDuration, persistDeath);
+		EnqueueEntry(speaker, charName, colorHex, value, clipDuration, persistDeath, voicePath: text);
 		return "Yes";
 	}
 
-	private static string FormatEntryText(string colorHex, string speakerName, string text)
+	// Keep the source line until expiry so changing EFT language during a call
+	// only reformats the row. Audibility, actor classification and timing stay intact.
+	private static string FormatEntryText(ActiveEntry entry, bool english)
 	{
-		return "<color=" + colorHex + ">【" + ExiliumLanguage.Display(speakerName) + "】</color>  「" + text + "」";
+		entry.FormattedInEnglish = english;
+		if (!english)
+			return "<color=" + entry.ColorHex + ">【" + entry.SpeakerName + "】</color>  「" + entry.Text + "」";
+		string name = entry.SpeakerName switch
+		{
+			"纵火者" => "Arsonist",
+			"袭击者" => "Raider",
+			"战术人形" => "Doll",
+			"巡行督导 / 治安三零七一型" => "Patrol Supervisor / Security Unit 3071",
+			_ => ExiliumLanguage.Display(entry.SpeakerName)
+		};
+		string original = entry.Text == "（喘息）" ? "(Panting)" : entry.Text;
+		string text = entry.EnglishLine ?? ExiliumLanguage.Subtitle(entry.VoicePath, original);
+		return "<color=" + entry.ColorHex + ">[" + name + "]</color>  " + text;
 	}
 
-	private void EnqueueEntry(BaseSpeaker speaker, string charName, string colorHex, string cnLine, float clipDuration, bool persistDeath)
+	private void EnqueueEntry(BaseSpeaker speaker, string charName, string colorHex, string cnLine, float clipDuration,
+		bool persistDeath, string voicePath = null, string englishLine = null)
 	{
-		float unscaledTime = Time.unscaledTime;
-		float num = Mathf.Clamp(clipDuration + 0.38f, 1.75f, 18f);
-		string formattedText = FormatEntryText(colorHex, charName, cnLine);
+		ActiveEntry entry = null;
 		for (int i = 0; i < activeEntries.Count; i++)
 		{
-			if (activeEntries[i].Speaker == speaker)
+			if (!activeEntries[i].IsMenuAudition && activeEntries[i].Speaker == speaker)
 			{
-				activeEntries[i].SpeakerName = charName;
-				activeEntries[i].ColorHex = colorHex;
-				activeEntries[i].Text = cnLine;
-				activeEntries[i].FormattedText = formattedText;
-				activeEntries[i].StartTime = unscaledTime;
-				activeEntries[i].EndTime = unscaledTime + num;
-				activeEntries[i].PersistOnDeath = persistDeath;
-				return;
+				entry = activeEntries[i];
+				break;
 			}
 		}
-		if (activeEntries.Count >= 2)
+		if (entry == null)
 		{
-			activeEntries.RemoveAt(0);
+			if (activeEntries.Count >= rows.Length) activeEntries.RemoveAt(0);
+			entry = new ActiveEntry { Speaker = speaker };
+			activeEntries.Add(entry);
 		}
-		activeEntries.Add(new ActiveEntry
-		{
-			Speaker = speaker,
-			SpeakerName = charName,
-			ColorHex = colorHex,
-			Text = cnLine,
-			FormattedText = formattedText,
-			StartTime = unscaledTime,
-			EndTime = unscaledTime + num,
-			PersistOnDeath = persistDeath
-		});
+		entry.SpeakerName = charName;
+		entry.ColorHex = colorHex;
+		entry.Text = cnLine;
+		entry.VoicePath = voicePath;
+		entry.EnglishLine = englishLine;
+		entry.FormattedText = null;
+		entry.StartTime = Time.unscaledTime;
+		entry.EndTime = entry.StartTime + Mathf.Clamp(clipDuration + .38f, 1.75f, 18f);
+		entry.PersistOnDeath = persistDeath;
 	}
 
 	private TMP_FontAsset ResolveCjkFont()
@@ -887,7 +781,6 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 			SpeakerName = speakerName2,
 			ColorHex = colorHex,
 			Text = text,
-			FormattedText = FormatEntryText(colorHex, speakerName2, text),
 			StartTime = unscaledTime,
 			EndTime = unscaledTime + num,
 			PersistOnDeath = true,
@@ -1097,7 +990,10 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 			{
 				rowWidgets.Root.SetActive(value: true);
 			}
-			string text = activeEntry.FormattedText ?? FormatEntryText(activeEntry.ColorHex, activeEntry.SpeakerName, activeEntry.Text);
+			bool english = ExiliumLanguage.Active;
+			if (activeEntry.FormattedText == null || activeEntry.FormattedInEnglish != english)
+				activeEntry.FormattedText = FormatEntryText(activeEntry, english);
+			string text = activeEntry.FormattedText;
 			if ((object)rowWidgets.Label.text != text && rowWidgets.Label.text != text)
 			{
 				rowWidgets.Label.text = text;
@@ -1115,6 +1011,7 @@ internal sealed class VoiceSubtitleOverlay : IDisposable
 
 	public void Dispose()
 	{
+		enabledConfig.SettingChanged -= OnSubtitleSettingChanged;
 		activeEntries.Clear();
 		if (canvasGo != null)
 		{

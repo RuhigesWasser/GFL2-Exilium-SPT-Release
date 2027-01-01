@@ -26,6 +26,7 @@ namespace Gfl2.Destroyer
     [BepInDependency("top.himesamanoyume.miyakocarryservice", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.terkoiz.freecam", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.janky.hollywoodcam", BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency("me.sol.sain", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(CompassAirdropBridge.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed partial class DestroyerAppearance : BaseUnityPlugin
@@ -186,6 +187,19 @@ namespace Gfl2.Destroyer
         private WardrobeVoiceEvents voiceEvents;
         private Gfl2InteractionEngine interactions;
         private EchelonRaidManager echelon;
+
+        internal string[] GetRequestedEscortIds()
+        {
+            var ids = new string[WardrobeAssignments.EscortSeats];
+            if (echelon == null || Assignments == null || Catalog == null ||
+                !EchelonSettings.Current.MasterEnabled || EchelonRaidManager.IsRemoteFikaClient())
+                return ids;
+            var profile = WardrobeUI.Current?.CurrentPmcProfile ?? CurrentProfile();
+            foreach (var slot in echelon.BuildRequestedSlotsForProfile(profile?.Id))
+                if (slot.seat >= 1 && slot.seat <= ids.Length)
+                    ids[slot.seat - 1] = slot.dollId;
+            return ids;
+        }
         private EchelonTacticalHud tacticalHud;
         private ConfigEntry<bool> enemyRenderLodConfig;
         private ConfigEntry<bool> enemyClothPhysicsConfig;
@@ -381,32 +395,21 @@ namespace Gfl2.Destroyer
             sync = new AppearanceSync(Logger);
 
             // Production-clean configuration entries (persisted across cold restarts)
-            choiceConfig = Config.Bind("Wardrobe", "Selection", "gfl2.florence.cn29186.base.default", "本人当前选用的角色、衣装与部件搭配（由衣柜自动保存）。");
-            enabledConfig = Config.Bind("Appearance", "Enabled", true, "是否启用本人的少前2外观与配套语音（由衣柜自动保存）。");
-            showWornGear = Config.Bind("Appearance", "ShowWornGear", false, "是否在角色外观上叠加显示原版头盔、防弹衣和背包。");
+            choiceConfig = Config.Bind("Wardrobe", "Selection", "gfl2.commandermale.cn29186.base.default", "当前人形与衣装\n本人当前选用的角色、衣装与部件搭配（由衣柜自动保存）。");
+            enabledConfig = Config.Bind("Appearance", "Enabled", true, "人形外观与语音总开关\n是否启用本人的少前2外观与配套语音（由衣柜自动保存）。");
+            showWornGear = Config.Bind("Appearance", "ShowWornGear", false, "显示穿戴装备\n是否在角色外观上叠加显示原版头盔、防弹衣和背包。");
             showWornGear.SettingChanged += (a, b) => nextRefresh = 0;
-            remoteAppearances = Config.Bind("Appearance", "ShowRemoteAppearances", true, "联机时是否显示已安装衣柜的其他真人队友所选外观。");
-            previewMaxEdge = Config.Bind("Performance", "PreviewMaxEdge", PortraitSampling.Automatic, new ConfigDescription("战局外人物预览长边。原默认值 2160 为自动高清，按实际显示面积和显存超采样。其余正数为手动上限，0 保留 EFT 原生尺寸。", new AcceptableValueRange<int>(0, 8192)));
+            remoteAppearances = Config.Bind("Appearance", "ShowRemoteAppearances", true, "显示联机玩家外观\n联机时是否显示已安装衣柜的其他真人队友所选外观。");
+            previewMaxEdge = Config.Bind("Performance", "PreviewMaxEdge", PortraitSampling.Automatic, new ConfigDescription("人物预览最大边长\n战局外人物预览长边。原默认值 2160 为自动高清，按实际显示面积和显存超采样。其余正数为手动上限，0 保留 EFT 原生尺寸。", new AcceptableValueRange<int>(0, 8192)));
             PreviewResources.Configure(previewMaxEdge.Value);
             previewMaxEdge.SettingChanged += (a, b) => PreviewResources.Configure(previewMaxEdge.Value);
-            enemyRenderLodConfig = Config.Bind("Performance", "EnemyRenderLOD", true, "敌方群体高性能渲染分级（关闭屏外蒙皮与远距冗余通道，提升同屏帧率）。");
+            enemyRenderLodConfig = Config.Bind("Performance", "EnemyRenderLOD", true, "敌方渲染细节分级\n敌方群体高性能渲染分级（关闭屏外蒙皮与远距冗余通道，提升同屏帧率）。");
             Rendering.EftSceneBridge.EnemyCrowdLod = enemyRenderLodConfig.Value;
             enemyRenderLodConfig.SettingChanged += (a, b) => Rendering.EftSceneBridge.EnemyCrowdLod = enemyRenderLodConfig.Value;
-            enemyClothPhysicsConfig = Config.Bind("Performance", "EnemyClothPhysics", false, new ConfigDescription("[即时生效] 是否为远距离敌方杂兵全程开启实时布料物理（近距离敌人、本人、护航与预览始终保持完整物理）。", null, new ConfigurationManagerAttributes { Order = 80 }));
+            enemyClothPhysicsConfig = Config.Bind("Performance", "EnemyClothPhysics", false, new ConfigDescription("敌方服装物理\n[即时生效] 是否为远距离敌方杂兵全程开启实时布料物理（近距离敌人、本人、护航与预览始终保持完整物理）。", null, new ConfigurationManagerAttributes { Order = 80 }));
             BindAndInitializePerformanceProfile();
-            var perfOverlayConfig = Config.Bind("Performance", "EnablePerfOverlay", false, "显示局内分模块微秒级性能监控面板并每 10 秒向日志输出耗时统计（默认关闭，零额外开销）。");
-            RaidPerfProfiler.Enabled = perfOverlayConfig.Value;
-            perfOverlayConfig.SettingChanged += (a, b) => RaidPerfProfiler.Enabled = perfOverlayConfig.Value;
-            RaidPerfProfiler.CatalogLedgerProvider = () =>
-            {
-                int corpses = 0;
-                foreach (var kv in bodies) if (kv.Value != null && kv.Value.IsCorpse) corpses++;
-                return string.Format("Packs={0} Owners={1} Bodies={2} Corpses={3} HiddenWear={4}",
-                    catalog != null ? catalog.PackCount : 0,
-                    catalog != null ? catalog.MaterialOwnerCount : 0,
-                    bodies.Count, corpses, hiddenWear.Count);
-            };
-            var syncHitboxesConfig = Config.Bind("Gameplay", "SyncEnemyHitboxes", true, "按少前2模型真实身高对齐敌方受击判定框。");
+            RaidPerfProfiler.Enabled = false;
+            var syncHitboxesConfig = Config.Bind("Gameplay", "SyncEnemyHitboxes", true, "敌方受击判定同步\n按少前2模型真实身高对齐敌方受击判定框。");
             OriginalRig.SyncEnemyHitboxes = syncHitboxesConfig.Value;
             syncHitboxesConfig.SettingChanged += (a, b) => OriginalRig.SyncEnemyHitboxes = syncHitboxesConfig.Value;
             FacialConfig.Bind(Config);
@@ -438,11 +441,11 @@ namespace Gfl2.Destroyer
                 Rendering.BattleLighting.Initialize(pluginDir,Config);
                 Gfl2PhysicsCatalog.Load(pluginDir);
                 catalog = new WardrobeCatalog(pluginDir);
-                catalog.OriginalShaders = Config.Bind("Rendering", "UseOriginalD3D11", true, "启用原版少前2着色彩色管线（重启客户端后生效）。").Value;
+                catalog.OriginalShaders = Config.Bind("Rendering", "UseOriginalD3D11", true, "原版 D3D11 着色\n启用原版少前2着色彩色管线（重启客户端后生效）。").Value;
                 catalog.IsSelfSkinDirectory = IsOwnSkinDirectory;
 
                 var savedChoice = catalog.FindPlayable(choiceConfig.Value);
-                if (savedChoice == null) choiceConfig.Value = catalog.FirstPlayable.Id;
+                if (savedChoice == null) choiceConfig.Value = (catalog.FindPlayable("gfl2.commandermale.cn29186.base.default") ?? catalog.FirstPlayable).Id;
 
                 Assignments = new WardrobeAssignments(
                     Path.Combine(BepInEx.Paths.ConfigPath, "local.gfl2.wardrobe.targets.json"),
@@ -492,6 +495,11 @@ namespace Gfl2.Destroyer
                 Logger.LogInfo("Loaded GFL2 Character Wardrobe v" + PluginVersion + " (" + catalog.PlayableCharacterCount + " playable characters, modular enemy defaults=" + Assignments.HasEnemyDefaults + ").");
             }
             catch (Exception e) { Logger.LogError("Appearance could not be loaded: " + e); }
+        }
+
+        private void Start()
+        {
+            EchelonRuntime.EnsureSainReads416();
         }
 
         private void EndSkinMask()

@@ -47,60 +47,64 @@ internal static class BridgeVfxBuilder
 
 	private static readonly int TutorialColorId = Shader.PropertyToID("_TutorialColor");
 
-	private static Mesh _sharedLocalCardQuad;
-
-	private static Mesh GetOrCreateLocalCardQuad()
+	private static Mesh GetOrCreateLocalCardQuad(ref Mesh cardQuad)
 	{
-		if (_sharedLocalCardQuad != null)
+		if (cardQuad != null)
 		{
-			return _sharedLocalCardQuad;
+			return cardQuad;
 		}
-		Mesh mesh = new Mesh
+		Mesh mesh = new Mesh();
+		try
 		{
-			name = "ElmoBridgeVfx_LocalCardQuad"
-		};
-		mesh.vertices = new Vector3[4]
+			mesh.name = "ElmoBridgeVfx_LocalCardQuad";
+			mesh.vertices = new Vector3[4]
+			{
+				new Vector3(-0.5f, -0.5f, 0f),
+				new Vector3(0.5f, -0.5f, 0f),
+				new Vector3(-0.5f, 0.5f, 0f),
+				new Vector3(0.5f, 0.5f, 0f)
+			};
+			mesh.normals = new Vector3[4]
+			{
+				Vector3.back,
+				Vector3.back,
+				Vector3.back,
+				Vector3.back
+			};
+			mesh.tangents = new Vector4[4]
+			{
+				new Vector4(1f, 0f, 0f, -1f),
+				new Vector4(1f, 0f, 0f, -1f),
+				new Vector4(1f, 0f, 0f, -1f),
+				new Vector4(1f, 0f, 0f, -1f)
+			};
+			mesh.colors = new Color[4]
+			{
+				Color.white,
+				Color.white,
+				Color.white,
+				Color.white
+			};
+			mesh.uv = new Vector2[4]
+			{
+				new Vector2(0f, 0f),
+				new Vector2(1f, 0f),
+				new Vector2(0f, 1f),
+				new Vector2(1f, 1f)
+			};
+			mesh.triangles = new int[12]
+			{
+				0, 3, 1, 3, 0, 2, 0, 1, 3, 3,
+				2, 0
+			};
+			mesh.RecalculateBounds();
+		}
+		catch
 		{
-			new Vector3(-0.5f, -0.5f, 0f),
-			new Vector3(0.5f, -0.5f, 0f),
-			new Vector3(-0.5f, 0.5f, 0f),
-			new Vector3(0.5f, 0.5f, 0f)
-		};
-		mesh.normals = new Vector3[4]
-		{
-			Vector3.back,
-			Vector3.back,
-			Vector3.back,
-			Vector3.back
-		};
-		mesh.tangents = new Vector4[4]
-		{
-			new Vector4(1f, 0f, 0f, -1f),
-			new Vector4(1f, 0f, 0f, -1f),
-			new Vector4(1f, 0f, 0f, -1f),
-			new Vector4(1f, 0f, 0f, -1f)
-		};
-		mesh.colors = new Color[4]
-		{
-			Color.white,
-			Color.white,
-			Color.white,
-			Color.white
-		};
-		mesh.uv = new Vector2[4]
-		{
-			new Vector2(0f, 0f),
-			new Vector2(1f, 0f),
-			new Vector2(0f, 1f),
-			new Vector2(1f, 1f)
-		};
-		mesh.triangles = new int[12]
-		{
-			0, 3, 1, 3, 0, 2, 0, 1, 3, 3,
-			2, 0
-		};
-		mesh.RecalculateBounds();
-		_sharedLocalCardQuad = mesh;
+			UnityEngine.Object.Destroy(mesh);
+			throw;
+		}
+		cardQuad = mesh;
 		return mesh;
 	}
 
@@ -328,18 +332,38 @@ internal static class BridgeVfxBuilder
 		return list;
 	}
 
-	public static ParticleSystem SpawnVfx(Transform parent, BridgeVfxSpec spec, Mesh[] meshes, Func<string, Texture2D> texLoader, Texture2D softDotFallback, Texture2D whiteTex, Texture2D midGreyTex, Shader vfxAddShader, Shader vfxAlphaShader, List<Material> matOwner, Vector3 stageOrigin)
+	public static ParticleSystem SpawnVfx(Transform parent, BridgeVfxSpec spec, Mesh[] meshes, Func<string, Texture2D> texLoader, Texture2D softDotFallback, Texture2D whiteTex, Texture2D midGreyTex, Shader vfxAddShader, Shader vfxAlphaShader, List<Material> matOwner, Vector3 stageOrigin, ref Mesh cardQuad)
 	{
 		if (spec == null)
 		{
 			return null;
 		}
-		Shader shader = (spec.Additive ? (vfxAddShader ?? vfxAlphaShader) : (vfxAlphaShader ?? vfxAddShader));
-		if (shader == null)
+		Shader shader = spec.Additive ? vfxAddShader : vfxAlphaShader;
+		if (!shader || !shader.isSupported) shader = spec.Additive ? vfxAlphaShader : vfxAddShader;
+		if (!shader || !shader.isSupported || matOwner == null) return null;
+
+		var root = new GameObject("VFX_" + (spec.Name ?? "Particle"));
+		Material material = null;
+		try
 		{
-			return null;
+			material = new Material(shader);
+			material.name = "Gfl2BridgeVfxMat_" + (spec.Name ?? "Part");
+			var emitter = BuildVfx(root, material, parent, spec, meshes, texLoader, softDotFallback, whiteTex, midGreyTex, stageOrigin, ref cardQuad);
+			// Static cards return no emitter. Their material still belongs to the stage.
+			matOwner.Add(material);
+			return emitter;
 		}
-		GameObject gameObject = new GameObject("VFX_" + (spec.Name ?? "Particle"));
+		catch
+		{
+			root.SetActive(false);
+			UnityEngine.Object.Destroy(root);
+			if (material) UnityEngine.Object.Destroy(material);
+			throw;
+		}
+	}
+
+	private static ParticleSystem BuildVfx(GameObject gameObject, Material material, Transform parent, BridgeVfxSpec spec, Mesh[] meshes, Func<string, Texture2D> texLoader, Texture2D softDotFallback, Texture2D whiteTex, Texture2D midGreyTex, Vector3 stageOrigin, ref Mesh cardQuad)
+	{
 		gameObject.layer = 28;
 		gameObject.transform.SetParent(parent, worldPositionStays: false);
 		gameObject.transform.localPosition = spec.Pos;
@@ -368,10 +392,6 @@ internal static class BridgeVfxBuilder
 		Texture2D texture2D3 = (string.IsNullOrEmpty(spec.Mask2Tex) ? null : texLoader?.Invoke(spec.Mask2Tex));
 		Texture2D texture2D4 = (string.IsNullOrEmpty(spec.TurbTex) ? null : texLoader?.Invoke(spec.TurbTex));
 		Texture2D texture2D5 = ((texture2D2 != null || texture2D3 != null) ? whiteTex : softDotFallback);
-		Material material = new Material(shader)
-		{
-			name = "Gfl2BridgeVfxMat_" + (spec.Name ?? "Part")
-		};
 		if ((spec.Name ?? "").StartsWith("light_CM", StringComparison.OrdinalIgnoreCase))
 		{
 			material.renderQueue = 3025;
@@ -399,7 +419,6 @@ internal static class BridgeVfxBuilder
 			matHdrColor.w = Mathf.Clamp01(matHdrColor.w * startColor.a);
 			material.SetVector(BaseColorId, matHdrColor);
 			material.SetVector(HoloColorId, new Vector4(startColor.r, startColor.g, startColor.b, 1f));
-			matOwner?.Add(material);
 			GameObject gameObject2 = new GameObject("VFXMesh_" + (spec.Name ?? "Static"));
 			gameObject2.layer = 28;
 			gameObject2.transform.SetParent(gameObject.transform, worldPositionStays: false);
@@ -428,7 +447,7 @@ internal static class BridgeVfxBuilder
 				float num9 = Mathf.Clamp(spec.SizeMin, 0.005f, 250f);
 				gameObject2.transform.localScale = new Vector3(num6 * num9, num7 * num9, num8 * num9);
 			}
-			gameObject2.AddComponent<MeshFilter>().sharedMesh = (flag8 ? meshes[spec.MeshIdx] : GetOrCreateLocalCardQuad());
+			gameObject2.AddComponent<MeshFilter>().sharedMesh = (flag8 ? meshes[spec.MeshIdx] : GetOrCreateLocalCardQuad(ref cardQuad));
 			MeshRenderer meshRenderer = gameObject2.AddComponent<MeshRenderer>();
 			meshRenderer.sharedMaterial = material;
 			meshRenderer.shadowCastingMode = ShadowCastingMode.Off;
@@ -439,7 +458,6 @@ internal static class BridgeVfxBuilder
 		}
 		material.SetVector(BaseColorId, spec.MatHdrColor);
 		material.SetVector(HoloColorId, Vector4.one);
-		matOwner?.Add(material);
 		ParticleSystem particleSystem = gameObject.AddComponent<ParticleSystem>();
 		particleSystem.Stop(withChildren: true, ParticleSystemStopBehavior.StopEmittingAndClear);
 		ParticleSystem.MainModule main = particleSystem.main;

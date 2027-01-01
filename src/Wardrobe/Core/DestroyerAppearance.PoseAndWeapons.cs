@@ -681,7 +681,7 @@ namespace Gfl2.Destroyer
                     }
                     bool inView = !hasRaidCam;
                     float distSqr = 0f;
-                    bool isDownedActor = bodyPlayers.TryGetValue(bid, out var candPlayer) && candPlayer != null && false;
+                    bool isDownedActor = bodyPlayers.TryGetValue(bid, out var candPlayer) && candPlayer != null && EchelonRuntime.IsPlayerDowned(candPlayer);
                     if (hasRaidCam && bodyRenderers.TryGetValue(bid, out var rList) && rList.Count > 0 && rList[0] != null)
                     {
                         Bounds b = isDownedActor

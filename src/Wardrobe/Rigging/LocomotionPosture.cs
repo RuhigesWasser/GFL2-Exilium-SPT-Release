@@ -29,6 +29,8 @@ namespace Gfl2.Destroyer
                 liveTorsoForward = -liveTorsoForward;
         }
 
+        private int lastCommanderLocomotionFrame = -1;
+
         private void UpdateSprintAndLocomotionState(bool dead)
         {
             float now = portrait ? Time.unscaledTime : Time.time;
@@ -45,11 +47,15 @@ namespace Gfl2.Destroyer
             }
 
             // Pre-cull and the pre-skinning pass can both request this pose.
-            // A second evaluation of one frame has no elapsed simulation time.
-            if (dt <= 0f && hasPrevPelvis && gearEvaluated && ownerPlayer != null && ownerPlayer.IsYourPlayer &&
-                (!ownerPlayer.FirstPersonPointOfView || ExternalCameraBridge.IsExternalThirdPersonActive || ExternalCameraBridge.IsAnyFreecamActive) &&
-                policy != null && policy.model == "CommanderMale" && policy.wearTarkovGear && !policy.headOnlyMode)
-                return;
+            // Time.time can also stand still across distinct frames while paused.
+            if (gearEvaluated && policy != null && policy.model == "CommanderMale" && policy.wearTarkovGear &&
+                !policy.headOnlyMode && ownerPlayer != null && ownerPlayer.IsYourPlayer &&
+                (!ownerPlayer.FirstPersonPointOfView || ExternalCameraBridge.IsExternalThirdPersonActive || ExternalCameraBridge.IsAnyFreecamActive))
+            {
+                int frame = Time.frameCount;
+                if (hasPrevPelvis && lastCommanderLocomotionFrame == frame) return;
+                lastCommanderLocomotionFrame = frame;
+            }
 
             Vector3 curPelvisWorld = driver[sourceRoot].position;
             if (!hasPrevPelvis || dt <= 0.0001f || (curPelvisWorld - prevPelvisWorld).sqrMagnitude > 1.44f)

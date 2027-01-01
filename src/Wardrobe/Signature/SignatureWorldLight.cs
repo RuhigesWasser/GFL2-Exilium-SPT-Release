@@ -12,10 +12,8 @@ namespace Gfl2.Destroyer
         private readonly List<ReflectionProbeBlendInfo> probes=new List<ReflectionProbeBlendInfo>(4);
         private Renderer probeAnchor;
         private float nextLight;
-        private bool lightWasIntensified;
-        private bool lightWasThermal;
-        private string lightingProfile;
-        private float escortGloss;
+        private bool lightWasIntensified,lightBypassedRoom;
+        private bool lightWasWaiting,lightUsedRaidProbe;
         private Texture boundCube;
         private bool warmed;
         private Color filteredAmbient;
@@ -54,6 +52,11 @@ namespace Gfl2.Destroyer
         private Texture2D sceneLightData;
         private Vector3 lightHalfSpan;
         private float lastSample;
+        // Environment support for metal must be measured at the gun. A lamp
+        // reaching the owner's head can be occluded along the weapon and vice
+        // versa. Reuse the same 3-point visibility and analytic cone as the
+        // local BRDF. This signal restores only the reflected lobe.
+        internal float WeaponLightSupport { get; private set; }
         private int firstLightFrame;
         internal string ProbeDescription {get;private set;}
 
@@ -89,7 +92,16 @@ namespace Gfl2.Destroyer
             if (sceneLightData) UnityEngine.Object.Destroy(sceneLightData);
             sceneLightData=null;
             surfaces.Clear();
+            probes.Clear();
+            surfaceVisibility.Clear();
+            localSet.ReceiverVisibility=null;
+            Array.Clear(sources,0,sources.Length);
+            Array.Clear(lastActorSlots,0,lastActorSlots.Length);
+            queryOwner=null;
             probeAnchor=null;
+            boundCube=null;
+            warmed=false;
+            nextLight=0f;
         }
 
         private int UpdateLightRows(Rendering.SubjectEnvironment actor, SphericalHarmonicsL2 sh, Light sun,float now)
@@ -126,6 +138,7 @@ namespace Gfl2.Destroyer
                 receiverMask,Time.frameCount,Time.unscaledTimeAsDouble);
             queryOwner=null;
             Array.Clear(lightRows,0,16);
+            float received=0f;
             int count=0;
             float follow=1-Mathf.Exp(-Mathf.Max(0,now-lastSample)*18);
             lastSample=now;
@@ -144,6 +157,13 @@ namespace Gfl2.Destroyer
                 sources[index]=lamp;
                 var mask=open[index];
                 if (mask.sqrMagnitude<.00001f) continue;
+                if (!slot.Bounce)
+                {
+                    float reach=(mask.x*LocalLightSet.Falloff(lamp,center-span)
+                              +2f*mask.y*LocalLightSet.Falloff(lamp,center)
+                              +mask.z*LocalLightSet.Falloff(lamp,center+span))*.25f;
+                    received+=Mathf.Max(0f,((Color)slot.Color).grayscale)*slot.Weight*reach;
+                }
                 int start=4*count++;
                 Vector4 pos=slot.Position,col=slot.Color*slot.Weight,dir=slot.Direction;
                 var attenuation=slot.Attenuation;
@@ -166,6 +186,15 @@ namespace Gfl2.Destroyer
             lightRows[24]=new Color(center.x,center.y,center.z,1);
             lightRows[25]=new Color(axis.x,axis.y,axis.z,1);
             lightRows[26]=new Color(vis.x,vis.y,vis.z,1);
+            float solar=0f;
+            if (actor!=null)
+            {
+                float access=actor.Aperture!=null && actor.Aperture.Texture
+                    ? (vis.x+2f*vis.y+vis.z)*.25f : actor.DirectVisibility;
+                solar=actor.MainColor.grayscale*actor.KeySupport*Mathf.Clamp01(access);
+            }
+            WeaponLightSupport=Mathf.Max(Rendering.RaidRelight.Band(.015f,.20f,solar),
+                .86f*Rendering.RaidRelight.Band(.001f,.095f,received));
             sceneLightData.SetPixels(lightRows);
             sceneLightData.Apply(false,false);
             return count;
@@ -185,10 +214,11 @@ namespace Gfl2.Destroyer
         {
             // A scope and the main camera can share the same cosmetic surface.
             // Do not reuse or blend exposure from a different viewing mode.
-            if (lightWasIntensified != vision.Intensified || (!FirstPerson && lightWasThermal != vision.Thermal))
+            bool bypassRoom=vision.Intensified || vision.Thermal || !Rendering.BattleLighting.LowLight;
+            if (lightWasIntensified != vision.Intensified || lightBypassedRoom != bypassRoom)
             {
                 lightWasIntensified=vision.Intensified;
-                lightWasThermal=vision.Thermal;
+                lightBypassedRoom=bypassRoom;
                 nextLight=0f;
                 warmed=false;
             }
@@ -200,8 +230,25 @@ namespace Gfl2.Destroyer
             bool updatePulse=energy>0 || lightRows[27].a>0;
             if (updatePulse) lightRows[27]=energy>0 ?
                 new Color(pulseWorld.x,pulseWorld.y,pulseWorld.z,energy) : Color.clear;
+            // Borrowed lighting belongs to the donor's capture time. Check
+            // validity before throttling: a nested optic must never leave a
+            // bright sensor or waiting-room response on the main camera.
+            bool regular=Rendering.BattleLighting.ReadyForWorld &&
+                Rendering.RaidWorldReady.IsBattleRaid && actor?.IsPortrait!=true && !bypassRoom;
+            bool skySurface=regular && actor!=null && ValidTexture(actor.SurfaceCube);
+            double sampleAt=actor==null ? 0d : regular ? actor.LastLightingSampleAt : actor.LastActualRefreshAt;
+            bool live=actor!=null && (!regular || sampleAt>0d) && now-sampleAt<1.5;
+            bool missing=regular && !live;
+            bool mapped=regular && live;
+            if (lightWasWaiting!=missing || lightUsedRaidProbe!=mapped)
+            {
+                lightWasWaiting=missing;
+                lightUsedRaidProbe=mapped;
+                nextLight=0f;
+                warmed=false;
+            }
             if (now<nextLight && !NeedLightUpdate(actor) && (ValidTexture(boundCube) || ReferenceEquals(boundCube,null)) &&
-                (ProbeDescription!="character" || actor!=null && actor.Reflection==boundCube))
+                (ProbeDescription!="character" || actor!=null && (skySurface?actor.SurfaceCube:actor.Reflection)==boundCube))
             {
                 if (updatePulse)
                 {
@@ -218,17 +265,10 @@ namespace Gfl2.Destroyer
             Vector4 decode=new Vector4(1,1,0,0);
             float weight=0;
             string kind="studio";
-            if (actor!=null) lightingProfile=actor.ProfileId;
-            bool escort=!FirstPerson && !vision.Intensified && !vision.Thermal &&
-                actor?.IsLocal!=true && actor?.IsPortrait!=true && Rendering.RaidWorldReady.IsBattleRaid &&
-                EchelonRuntime.IsEchelonProfile(lightingProfile ?? (player ? player.ProfileId : null));
-            double sampleAt = actor==null ? 0.0 : (escort ? actor.LastLightingSampleAt : actor.LastActualRefreshAt);
-            bool live=actor!=null && (!escort || sampleAt>0) && now-sampleAt<1.5;
-            bool missing=escort && !live;
-            if (live && ValidTexture(actor.Reflection))
+            if (live && (skySurface || ValidTexture(actor.Reflection)))
             {
-                cube=actor.Reflection;
-                decode=actor.ReflectionDecode;
+                cube=skySurface?actor.SurfaceCube:actor.Reflection;
+                decode=skySurface?actor.SurfaceDecode:actor.ReflectionDecode;
                 weight=.60f;
                 kind="character";
             }
@@ -267,60 +307,78 @@ namespace Gfl2.Destroyer
                 kind="sky";
                 weight=.32f;
             }
-            if (!(decode.x>0 && decode.x<=20) || !(decode.y>=0 && decode.y<=10))
+            if (!((decode.x>0 || (regular && kind=="character" && decode.x==0)) && decode.x<=20) || !(decode.y>=0 && decode.y<=10))
                 decode=new Vector4(1,1,0,0);
             decode.x=Mathf.Min(3,decode.x);
             var sh=RenderSettings.ambientProbe;
             if (live) { sh=actor.SH; vision.ApplyToProbe(ref sh); }
             else if (missing)
             {
-                // An unbound actor is not evidence of open sky. Hold only the
-                // last dim indirect colour and keep evaluating real local lamps.
                 sh=default;
-                if (warmed)
-                {
-                    sh[0,0]=Mathf.Min(.02f,filteredAmbient.r);
-                    sh[1,0]=Mathf.Min(.02f,filteredAmbient.g);
-                    sh[2,0]=Mathf.Min(.02f,filteredAmbient.b);
-                }
                 kind="waiting";
             }
             else if (probeAnchor && LightmapSettings.lightProbes!=null)
                 LightProbes.GetInterpolatedProbe(anchor.position,probeAnchor,out sh);
-            // The studio minimum is not incident light. Amplifying it through
-            // a sensor would turn even a dark carried prop into a bright patch.
-            const float studioFloor=.04f;
             bool lowLight=live && Rendering.BattleLighting.LowLight && Rendering.BattleLighting.ReadyForWorld &&
                 Rendering.RaidWorldReady.IsBattleRaid && !actor.IsPortrait;
-            float floor=missing || (live && vision.Intensified) || (escort && lowLight) ? 0f : studioFloor;
-            Color ambient=new Color(Mathf.Clamp(sh[0,0],floor,1f),Mathf.Clamp(sh[1,0],floor,1f),Mathf.Clamp(sh[2,0],floor,1f),1);
-            // Only the live world pass owns these uniforms. In a dark room
-            // fade the studio fallback and the local probe together. Keep
-            // actual direct lamps, explicit emission and the viewer unchanged.
-            float gloss=missing ? 0f : 1f,sourceScale=missing ? 0f : 1f;
-            if (lowLight)
+            float weaponIncident=0f,roomSupport=0f,environmentGain=1f;
+            if (mapped)
             {
-                if (vision.Intensified)
+                sh=actor.RaidProbe;
+                // OC1 already measures cloud-lit open sky before any artificial
+                // floor. Retain the calibrated probe and diffuse contribution
+                // there rather than attenuating a second time without a sun.
+                float cover=actor.OvercastSupport;
+                if (cover>0f)for(int channel=0;channel<3;channel++)
+                    for(int i=0;i<9;i++)sh[channel,i]=Mathf.Lerp(sh[channel,i],actor.SH[channel,i],cover);
+                weaponIncident=Rendering.DuskResponse.WeaponProbe(ref sh,actor,out roomSupport);
+                environmentGain=Rendering.DuskResponse.WeaponShade(ref sh,actor);
+            }
+            // The actor probe already carries the scene's dark response. The
+            // shader uses both its directional SH and a small DC contribution.
+            // Both read the same weapon-only response without an extra floor.
+            const float studioFloor=.04f;
+            float floor=missing || mapped || (live && vision.Intensified) ? 0f : studioFloor;
+            Color ambient=new Color(Mathf.Clamp(sh[0,0],floor,1f),Mathf.Clamp(sh[1,0],floor,1f),Mathf.Clamp(sh[2,0],floor,1f),1);
+            float gloss=missing ? 0f : 1f,sourceScale=missing ? 0f : 1f;
+            var sun=Rendering.EftSceneBridge.ActiveShadowSun;
+            if (!sun) sun=RenderSettings.sun;
+            int lightCount=mapped ? UpdateLightRows(actor,sh,sun,now) : 0;
+            if (mapped || missing)
+            {
+                // Retain local specular response in a sealed room. Never feed
+                // gun light or muzzle pulses into the character ambient meter.
+                if (mapped)
                 {
-                    // The real probe and sun already contain the light we need.
-                    // Limit only the fallback cubemap to the measured support.
-                    gloss=Mathf.Max(actor.HighlightSupport,Mathf.Clamp01(ambient.grayscale/studioFloor));
+                    float cloud=actor.OvercastSupport;
+                    float indirect=Mathf.Max(actor.IndirectSupport,
+                        Rendering.RaidRelight.Support(weaponIncident/Mathf.Max(.01f,actor.ReferenceWhite)));
+                    indirect=Mathf.Max(indirect,roomSupport);
+                    float skyGloss=Rendering.OvercastLighting.Support(indirect,cloud);
+                    skyGloss*=1f-.20f*cloud*(1f-actor.HighlightSupport);
+                    gloss=Mathf.Max(Mathf.Clamp01(skyGloss)*environmentGain,WeaponLightSupport);
+                    sourceScale=actor.KeySupport;
                 }
+                // RefitWorldLight always starts env at worldStudio, even if
+                // there is no cube. Its actual studio fraction is (1-weight).
+                // Attenuate both lobes exactly once. A zero decode on a missing
+                // cube makes the extra weight blend to black rather than leak.
+                float probeShare=weight*gloss;
+                weight=1f-(1f-weight)*gloss;
+                decode.x=cube && weight>0f ? decode.x*(probeShare/weight) : 0f;
+            }
+            else if (lowLight)
+            {
+                // Preserve the separate NV and thermal response.
+                if (vision.Intensified)
+                    gloss=Mathf.Max(actor.HighlightSupport,Mathf.Clamp01(ambient.grayscale/studioFloor));
                 else
                 {
-                    // Diffuse follows the measured SH. Applying the glossy
-                    // cutoff to both terms crushed even a valid indoor probe.
-                    gloss=Mathf.Lerp(escort ? .075f : .025f,1f,actor.HighlightSupport);
-                    float diffuse=escort ? Mathf.Lerp(.32f,1f,actor.HighlightSupport) : gloss;
-                    if (escort && warmed)
-                    {
-                        float response=1f-Mathf.Exp(-Mathf.Max(0f,now-lastSample)*10f);
-                        gloss=Mathf.Lerp(escortGloss,gloss,response);
-                    }
+                    gloss=Mathf.Lerp(.025f,1f,actor.HighlightSupport);
                     sourceScale=actor.KeySupport;
-                    ambient.r*=diffuse; ambient.g*=diffuse; ambient.b*=diffuse;
+                    ambient.r*=gloss; ambient.g*=gloss; ambient.b*=gloss;
                     for (int c=0;c<3;c++)
-                        for (int j=0;j<9;j++) sh[c,j]*=diffuse;
+                        for (int j=0;j<9;j++) sh[c,j]*=gloss;
                 }
                 if (cube)
                 {
@@ -328,10 +386,7 @@ namespace Gfl2.Destroyer
                     decode.x*=gloss;
                 }
             }
-            if (escort) escortGloss=gloss;
-            var sun=Rendering.EftSceneBridge.ActiveShadowSun;
-            if (!sun) sun=RenderSettings.sun;
-            int lightCount=UpdateLightRows(live ? actor : null,sh,sun,now);
+            if (!mapped) lightCount=UpdateLightRows(live ? actor : null,sh,sun,now);
             var direction=live ? actor.Direction : sun ? -sun.transform.forward : Vector3.up;
             var direct=live ? actor.MainColor*(actor.Aperture!=null && actor.Aperture.Texture ? 1f : Mathf.Clamp01(actor.DirectVisibility)) :
                 sun && sun.isActiveAndEnabled ? sun.color.linear*sun.intensity : Color.black;
@@ -339,11 +394,15 @@ namespace Gfl2.Destroyer
             float peak=direct.maxColorComponent;
             if (peak>1.7f) direct*=1.7f/peak;
             if (direction.sqrMagnitude<.01f) direction=Vector3.up;
+            // Live SH is already time filtered. Do not leave a fixed-frame
+            // trail of bright DC behind a moving weapon in the dark.
             float blend=warmed ? .36f : 1f;
-            filteredAmbient=Color.Lerp(filteredAmbient,ambient,blend);
-            filteredDirect=Color.Lerp(filteredDirect,direct,blend);
+            filteredAmbient=mapped || missing ? ambient : Color.Lerp(filteredAmbient,ambient,blend);
+            filteredDirect=missing ? Color.black : Color.Lerp(filteredDirect,direct,blend);
             filteredDirection=warmed ? Vector3.Slerp(filteredDirection,direction,blend).normalized : direction.normalized;
             float room=live ? Mathf.Clamp01(actor.EyeIlluminance*.9f+actor.Sky*.4f) : filteredAmbient.grayscale;
+            if (mapped)
+                room=Mathf.Clamp01(.9f*Mathf.Max(actor.IncidentAmbient,weaponIncident)/Mathf.Max(.01f,actor.ReferenceWhite)+.4f*actor.Sky);
             decode.z=Mathf.Lerp(.40f,1f,Mathf.Sqrt(Mathf.Clamp01(room)))*gloss;
             warmed=true;
             boundCube=cube;

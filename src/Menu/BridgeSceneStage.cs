@@ -27,7 +27,7 @@ using UnityEngine.UI;
 
 namespace Gfl2.MainMenu;
 
-internal sealed class BridgeSceneStage : MonoBehaviour
+internal sealed partial class BridgeSceneStage : MonoBehaviour
 {
 	private sealed class AccessoryFit
 	{
@@ -2584,6 +2584,12 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 		internal Quaternion RightTipPose;
 
 		internal LensPair Pair;
+
+		internal Vector3 Weights = new Vector3(.5f, .5f, 1f);
+
+		internal StrandGuide[] Guides;
+
+		internal Transform LeftArm, RightArm;
 	}
 
 	private struct IrisRest
@@ -3718,6 +3724,10 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 				_pelvis.position = _root.TransformPoint(_stationOrigin + _shift) + _correction * vector5;
 			}
 			residentIdle.Expression(actor);
+			if (sight?.Guides != null)
+			{
+				foreach (var guide in sight.Guides) guide.Capture();
+			}
 			Vector3 Eye()
 			{
 				if (!(sight?.Left) || !sight.Right)
@@ -4383,8 +4393,6 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 
 	private bool _gazeEnabled = true;
 
-	private Vector3 _lookWeights = new Vector3(0.5f, 0.5f, 1f);
-
 	private ProjectionMesh _projectionFilm;
 
 	private ProjectionMesh _projectionRays;
@@ -4582,6 +4590,42 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 
 	private readonly List<Material> _bloomMaterials = new List<Material>(12);
 
+	private RenderTexture _stagePreAaRt;
+
+	private Material _bridgeAaMaterial;
+
+	private MaterialPropertyBlock _bridgeAaProps;
+
+	private Mesh _bridgeAaTriangle;
+
+	private Shader _bridgeAaShader;
+
+	private bool _bridgeAaShaderProbed;
+
+	private bool _bridgeAaActiveLogged;
+
+	private bool _bridgeAaAllocFailed;
+
+	private int _bridgeAaFailedW;
+
+	private int _bridgeAaFailedH;
+
+	private bool _bridgeAaBuiltActive;
+
+	private bool _bridgeSsaaLogged;
+
+	private static readonly int AaMainTexId = Shader.PropertyToID("_MainTex");
+
+	private static readonly int AaMainTexTexelSizeId = Shader.PropertyToID("_MainTex_TexelSize");
+
+	private static readonly int AaDitheringTexId = Shader.PropertyToID("_DitheringTex");
+
+	private static readonly int AaDitheringCoordsId = Shader.PropertyToID("_Dithering_Coords");
+
+	private static readonly int AaRenderViewportScaleFactorId = Shader.PropertyToID("_RenderViewportScaleFactor");
+
+	private static readonly int AaUvTransformId = Shader.PropertyToID("_UVTransform");
+
 	private RenderTexture _bridgeProbeCubemap;
 
 	private CommandBuffer _afterEverythingCmd;
@@ -4615,6 +4659,8 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 	private readonly List<Material> _materials = new List<Material>();
 
 	private readonly List<ParticleSystem> _vfxParticles = new List<ParticleSystem>();
+
+	private Mesh _localCardQuad;
 
 	private readonly List<BridgeFloorMaterialEntry> _floorMaterials = new List<BridgeFloorMaterialEntry>();
 
@@ -4692,7 +4738,11 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 
 	private static PropertyInfo _piPerfGen;
 
+	private static PropertyInfo _piResolvedTier;
+
 	private static int _cachedPerfGen = -1;
+
+	private static int _cachedResolvedTier;
 
 	private static float _cachedStageMaxPixels = 3686400f;
 
@@ -5323,6 +5373,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 			{
 				actor.Resident.Apply(actor, Time.unscaledDeltaTime);
 				FocusPost(actor);
+				PlaceStrands(actor);
 				TrackShoeShadows(actor);
 			}
 		}
@@ -6871,6 +6922,10 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 
 	private static void RestoreGaze(AdjutantGaze g)
 	{
+		if (g?.Guides != null)
+		{
+			foreach (var guide in g.Guides) guide.Restore();
+		}
 		if (g != null && g.Applied)
 		{
 			if (g.Neck != null)
@@ -6989,7 +7044,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 				adjutantGaze.RightPosition = adjutantGaze.RightIris.localPosition;
 			}
 			adjutantGaze.Applied = true;
-			adjutantGaze.Solver.SetLookAtWeight(num, _lookWeights.x, _lookWeights.y, _lookWeights.z, 0.5f, 0.5f, 0.5f);
+			adjutantGaze.Solver.SetLookAtWeight(num, adjutantGaze.Weights.x, adjutantGaze.Weights.y, adjutantGaze.Weights.z, 0.5f, 0.5f, 0.5f);
 			if (adjutantGaze.Pair != null)
 			{
 				adjutantGaze.LeftTipPose = adjutantGaze.LeftIris.localRotation;
@@ -7120,62 +7175,46 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 		}
 	}
 
-	private static void TrackLens(AdjutantGaze g, Vector3 lens, float weight)
+	private static void TrackLens(AdjutantGaze g,Vector3 lens,float weight)
 	{
-		LensPair pair = g.Pair;
-		Transform head = g.Head;
-		IKSolverLookAt solver = g.Solver;
+		var pair=g.Pair;
+		var head=g.Head;
+		var solver=g.Solver;
 		solver.SetIKPosition(lens);
-		if ((bool)g.Neck)
-		{
-			solver.SolveSpine();
-		}
+		if(g.Neck)solver.SolveSpine();
 		solver.SolveHead();
-		Vector3 vector = head.TransformPoint(pair.Center);
-		Quaternion quaternion = head.rotation * pair.Basis;
-		Vector3 vector2 = Quaternion.Inverse(quaternion) * (lens - vector).normalized;
-		Vector3 forward;
-		if (!(vector2.z < 0.1f))
-		{
-			float a = Mathf.Asin(Mathf.Clamp(vector2.y, -1f, 1f)) * 57.29578f;
-			float a2 = Mathf.Atan2(vector2.x, vector2.z) * 57.29578f;
-			float num = Mathf.Atan2(head.TransformVector(pair.Left.Center - pair.Right.Center).magnitude * 0.5f, Vector3.Distance(vector, lens)) * 57.29578f;
-			Vector3 vector3 = Quaternion.Euler(y: FreeAngle(a2, Mathf.Clamp(num, 0.65f, 2.25f)), x: 0f - FreeAngle(a, Mathf.Clamp(num * 2f, 1.5f, 3.5f)), z: 0f) * Vector3.forward;
-			Quaternion to = Quaternion.FromToRotation(quaternion * vector3, lens - vector);
-			Quaternion b = Quaternion.RotateTowards(Quaternion.identity, to, 34f);
-			head.rotation = Quaternion.Slerp(Quaternion.identity, b, weight) * head.rotation;
-			g.Left.rotation = head.rotation * pair.Left.Socket;
-			g.Right.rotation = head.rotation * pair.Right.Socket;
-			solver.SetIKPosition(lens);
-			solver.SolveEyes();
-			forward = head.TransformDirection(g.HeadAxis);
-			Aim(g.Left, g.LeftIris, pair.Left, g.LeftPose, g.LeftPosition, g.LeftTipPose);
-			Aim(g.Right, g.RightIris, pair.Right, g.RightPose, g.RightPosition, g.RightTipPose);
-		}
-		void Aim(Transform eye, Transform tip, IrisRest rest, Quaternion animated, Vector3 tipPos, Quaternion tipRot)
-		{
-			Vector3 vector4 = head.TransformPoint(rest.Center);
-			Vector3 vector5 = head.TransformVector(g.HeadAxis * rest.Size);
-			Vector3 vector6 = vector4 - vector5;
-			Vector3 toDirection = lens - vector6;
-			Quaternion quaternion2 = Quaternion.FromToRotation(forward, toDirection);
-			Vector3 vector7 = vector6 + quaternion2 * vector5;
-			eye.rotation = Quaternion.FromToRotation(eye.TransformDirection(rest.Axis), lens - eye.position) * eye.rotation;
-			if (weight < 1f)
-			{
-				eye.localRotation = Quaternion.Slerp(animated, eye.localRotation, weight);
-			}
-			tip.SetPositionAndRotation(vector7 + quaternion2 * head.TransformVector(rest.Origin - rest.Center), quaternion2 * head.rotation * rest.Orientation);
-			if (weight < 1f)
-			{
-				tip.localRotation = Quaternion.Slerp(tipRot, tip.localRotation, weight);
-				tip.localPosition = Vector3.Lerp(tipPos, tip.localPosition, weight);
+		// Preserve the model's solver weights. A second head turn here
+		// rotates the entire hair hierarchy through the posed shoulders.
+		var center = head.TransformPoint(pair.Center);
+		if (Vector3.Dot(head.TransformDirection(g.HeadAxis), (lens - center).normalized) < .1f) return;
+
+		// Normalize both controls before solving. Each iris has a much
+		// shorter effective radius than its skeletal animation lever.
+		g.Left.rotation=head.rotation*pair.Left.Socket;
+		g.Right.rotation=head.rotation*pair.Right.Socket;
+		solver.SetIKPosition(lens);
+		solver.SolveEyes();
+		var forward=head.TransformDirection(g.HeadAxis);
+		void Aim(Transform eye,Transform tip,IrisRest rest,Quaternion animated,Vector3 tipPos,Quaternion tipRot){
+			Vector3 neutral=head.TransformPoint(rest.Center);
+			Vector3 arm=head.TransformVector(g.HeadAxis*rest.Size);
+			var pivot=neutral-arm;
+			Vector3 ray=lens-pivot;
+			var delta=Quaternion.FromToRotation(forward,ray);
+			var destination=pivot+delta*arm;
+			// Refine the base control to converge on the lens, not the
+			// marker at the centre of the screen or the rig root.
+			eye.rotation=Quaternion.FromToRotation(eye.TransformDirection(rest.Axis),lens-eye.position)*eye.rotation;
+			if(weight<1f)eye.localRotation=Quaternion.Slerp(animated,eye.localRotation,weight);
+			tip.SetPositionAndRotation(destination+delta*head.TransformVector(rest.Origin-rest.Center),
+				delta*head.rotation*rest.Orientation);
+			if(weight<1f){
+				tip.localRotation=Quaternion.Slerp(tipRot,tip.localRotation,weight);
+				tip.localPosition=Vector3.Lerp(tipPos,tip.localPosition,weight);
 			}
 		}
-		static float FreeAngle(float num2, float limit)
-		{
-			return num2 / Mathf.Sqrt(1f + num2 * num2 / (limit * limit));
-		}
+		Aim(g.Left,g.LeftIris,pair.Left,g.LeftPose,g.LeftPosition,g.LeftTipPose);
+		Aim(g.Right,g.RightIris,pair.Right,g.RightPose,g.RightPosition,g.RightTipPose);
 	}
 
 	private static void LightSheet(ProjectionMesh light, Vector3 source, Vector3[] rim, float t)
@@ -8906,7 +8945,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 		}
 		int num3 = Mathf.Max(640, _lockedRenderW);
 		int num4 = Mathf.Max(360, _lockedRenderH);
-		ReadStageBudget(out var budget, out var minScale, out var maxScale);
+		ReadStageBudget(out var budget, out var minScale, out var maxScale, num3, num4);
 		float num5 = Mathf.Clamp(Mathf.Min((float)SystemInfo.maxTextureSize / (float)Mathf.Max(num3, num4), Mathf.Sqrt(budget / ((float)num3 * (float)num4))), minScale, maxScale);
 		int num6 = Mathf.Max(320, Mathf.RoundToInt((float)num3 * num5));
 		int num7 = Mathf.Max(180, Mathf.RoundToInt((float)num4 * num5));
@@ -8915,6 +8954,12 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 		bool flag = !_shaders.TryGetValue("ElmoLounge/BridgePostBloom", out value) || !(value != null) || (_bloomPyramidRts[0] != null && _bloomPyramidRts[0].IsCreated() && _frostedBlurRts[2] != null && _frostedBlurRts[2].IsCreated());
 		if (StageRenderTexture != null && StageDisplayTexture != null && StageRenderTexture.width == num6 && StageRenderTexture.height == num7 && StageDisplayTexture.width == num3 && StageDisplayTexture.height == num4 && flag && _afterEverythingCmd != null)
 		{
+			bool wantAa = WantBridgeAntiAliasing(num3, num4);
+			bool aaReady = !wantAa || (_stagePreAaRt != null && _stagePreAaRt.IsCreated() && _stagePreAaRt.width == num3 && _stagePreAaRt.height == num4);
+			if (_bridgeAaBuiltActive != wantAa || !aaReady)
+			{
+				RebuildAfterEverythingResolveCommandBuffer();
+			}
 			return StageDisplayTexture;
 		}
 		if (StageCamera != null)
@@ -9026,8 +9071,223 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 		return renderTexture;
 	}
 
+	internal void RefreshAntiAliasingSettings()
+	{
+		if (StageCamera == null || StageRenderTexture == null || StageDisplayTexture == null)
+		{
+			return;
+		}
+		_bridgeAaAllocFailed = false;
+		EnsureStageRenderTexture();
+	}
+
+	private bool WantBridgeAntiAliasing(int displayW, int displayH)
+	{
+		if (Plugin.CfgBridgeAntiAliasing != null && !Plugin.CfgBridgeAntiAliasing.Value)
+		{
+			return false;
+		}
+		if (_bridgeAaAllocFailed)
+		{
+			if (displayW == _bridgeAaFailedW && displayH == _bridgeAaFailedH)
+			{
+				return false;
+			}
+			_bridgeAaAllocFailed = false;
+		}
+		EnsureBridgeAaShader();
+		return _bridgeAaShader != null;
+	}
+
+	private void EnsureBridgeAaShader()
+	{
+		if (_bridgeAaShaderProbed && _bridgeAaShader != null)
+		{
+			return;
+		}
+		if (_bridgeAaShaderProbed)
+		{
+			return;
+		}
+		_bridgeAaShaderProbed = true;
+		_bridgeAaShader = null;
+		Shader shader = Shader.Find("Hidden/PostProcessing/FinalPass");
+		if (shader != null && shader.isSupported && shader.passCount >= 1)
+		{
+			_bridgeAaShader = shader;
+		}
+	}
+
+	private void EnsureBridgeAaTriangle()
+	{
+		if (_bridgeAaTriangle != null)
+		{
+			return;
+		}
+		_bridgeAaTriangle = new Mesh
+		{
+			name = "ElmoBridgeAaFullscreenTriangle",
+			hideFlags = HideFlags.HideAndDontSave
+		};
+		_bridgeAaTriangle.vertices = new Vector3[3]
+		{
+			new Vector3(-1f, -1f, 0f),
+			new Vector3(-1f, 3f, 0f),
+			new Vector3(3f, -1f, 0f)
+		};
+		_bridgeAaTriangle.uv = new Vector2[3]
+		{
+			new Vector2(0f, 0f),
+			new Vector2(0f, 2f),
+			new Vector2(2f, 0f)
+		};
+		_bridgeAaTriangle.triangles = new int[3] { 0, 1, 2 };
+		_bridgeAaTriangle.UploadMeshData(markNoLongerReadable: true);
+	}
+
+	private static void DestroyRtSafely(RenderTexture rt)
+	{
+		if (rt == null)
+		{
+			return;
+		}
+		try
+		{
+			if (RenderTexture.active == rt)
+			{
+				RenderTexture.active = null;
+			}
+			if (rt.IsCreated())
+			{
+				rt.Release();
+			}
+			UnityEngine.Object.Destroy(rt);
+		}
+		catch
+		{
+		}
+	}
+
+	private bool TryPrepareBridgeAntiAliasing(RenderTexture displayRt, out RenderTexture preAaRt, out RenderTexture retiredOld)
+	{
+		preAaRt = null;
+		retiredOld = null;
+		if (displayRt == null || !displayRt.IsCreated())
+		{
+			return false;
+		}
+		int width = displayRt.width;
+		int height = displayRt.height;
+		if (!WantBridgeAntiAliasing(width, height))
+		{
+			retiredOld = _stagePreAaRt;
+			_stagePreAaRt = null;
+			return false;
+		}
+		try
+		{
+			RenderTextureDescriptor descriptor = displayRt.descriptor;
+			descriptor.depthBufferBits = 0;
+			descriptor.msaaSamples = 1;
+			descriptor.useMipMap = false;
+			descriptor.autoGenerateMips = false;
+			if (_stagePreAaRt != null && _stagePreAaRt.IsCreated() && _stagePreAaRt.width == width && _stagePreAaRt.height == height && _stagePreAaRt.descriptor.Equals(descriptor))
+			{
+				preAaRt = _stagePreAaRt;
+			}
+			else
+			{
+				retiredOld = _stagePreAaRt;
+				RenderTexture renderTexture = new RenderTexture(descriptor)
+				{
+					name = "ElmoBridgeStagePreAA_RT",
+					antiAliasing = 1,
+					useMipMap = false,
+					autoGenerateMips = false,
+					wrapMode = TextureWrapMode.Clamp,
+					filterMode = FilterMode.Bilinear
+				};
+				if (!renderTexture.Create() || !renderTexture.IsCreated())
+				{
+					DestroyRtSafely(renderTexture);
+					_stagePreAaRt = null;
+					_bridgeAaAllocFailed = true;
+					_bridgeAaFailedW = width;
+					_bridgeAaFailedH = height;
+					_log?.LogWarning($"[ElmoMainMenu] Bridge Pre-AA RT ({width}x{height}) failed to create; keeping non-AA resolve.");
+					return false;
+				}
+				_stagePreAaRt = renderTexture;
+				preAaRt = renderTexture;
+			}
+			EnsureBridgeAaTriangle();
+			if (_bridgeAaProps == null)
+			{
+				_bridgeAaProps = new MaterialPropertyBlock();
+			}
+			if (_bridgeAaMaterial == null || _bridgeAaMaterial.shader != _bridgeAaShader)
+			{
+				if (_bridgeAaMaterial != null)
+				{
+					UnityEngine.Object.Destroy(_bridgeAaMaterial);
+				}
+				_bridgeAaMaterial = new Material(_bridgeAaShader)
+				{
+					name = "ElmoBridge.PostFXAA",
+					hideFlags = HideFlags.HideAndDontSave
+				};
+			}
+			_bridgeAaMaterial.DisableKeyword("FXAA_LOW");
+			_bridgeAaMaterial.DisableKeyword("STEREO_INSTANCING_ENABLED");
+			_bridgeAaMaterial.EnableKeyword("FXAA");
+			_bridgeAaMaterial.EnableKeyword("FXAA_KEEP_ALPHA");
+			return true;
+		}
+		catch (Exception ex)
+		{
+			_bridgeAaAllocFailed = true;
+			_bridgeAaFailedW = width;
+			_bridgeAaFailedH = height;
+			_log?.LogWarning("[ElmoMainMenu] Bridge FXAA setup fell back cleanly: " + ex.GetType().Name);
+			return false;
+		}
+	}
+
+	private bool RecordBridgeAntiAliasingPass(CommandBuffer cmd, RenderTexture srcRt, RenderTexture dstRt)
+	{
+		if (cmd == null || srcRt == null || dstRt == null || !srcRt.IsCreated() || !dstRt.IsCreated() || _bridgeAaMaterial == null || _bridgeAaTriangle == null || ReferenceEquals(srcRt, dstRt) || srcRt.GetInstanceID() == dstRt.GetInstanceID())
+		{
+			return false;
+		}
+		int width = dstRt.width;
+		int height = dstRt.height;
+		if (_bridgeAaProps == null)
+		{
+			_bridgeAaProps = new MaterialPropertyBlock();
+		}
+		_bridgeAaProps.Clear();
+		_bridgeAaProps.SetTexture(AaMainTexId, srcRt);
+		_bridgeAaProps.SetVector(AaMainTexTexelSizeId, new Vector4(1f / (float)Mathf.Max(1, width), 1f / (float)Mathf.Max(1, height), width, height));
+		_bridgeAaProps.SetFloat(AaRenderViewportScaleFactorId, 1f);
+		_bridgeAaProps.SetVector(AaUvTransformId, SystemInfo.graphicsUVStartsAtTop ? new Vector4(1f, -1f, 0f, 1f) : new Vector4(1f, 1f, 0f, 0f));
+		_bridgeAaProps.SetTexture(AaDitheringTexId, _midGreyTex != null ? _midGreyTex : Texture2D.grayTexture);
+		_bridgeAaProps.SetVector(AaDitheringCoordsId, Vector4.zero);
+		cmd.SetRenderTarget(new RenderTargetIdentifier(dstRt));
+		cmd.SetViewport(new Rect(0f, 0f, width, height));
+		cmd.DrawMesh(_bridgeAaTriangle, Matrix4x4.identity, _bridgeAaMaterial, 0, 0, _bridgeAaProps);
+		if (!_bridgeAaActiveLogged)
+		{
+			_bridgeAaActiveLogged = true;
+			_log?.LogInfo($"[ElmoMainMenu] Bridge anti-aliasing active: FXAA 3.11 Quality ({_bridgeAaShader.name}, pass=0, {width}x{height}).");
+		}
+		return true;
+	}
+
 	private void ReleaseBloomPyramidResources()
 	{
+		DestroyRtSafely(_stagePreAaRt);
+		_stagePreAaRt = null;
+		_bridgeAaBuiltActive = false;
 		for (int i = 0; i < _bloomMaterials.Count; i++)
 		{
 			if (_bloomMaterials[i] != null)
@@ -9153,6 +9413,9 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 		{
 			_afterEverythingCmd.Clear();
 		}
+		bool useBridgeAa = TryPrepareBridgeAntiAliasing(StageDisplayTexture, out RenderTexture preAaRt, out RenderTexture retiredPreAaRt);
+		RenderTexture compositeTarget = useBridgeAa ? preAaRt : StageDisplayTexture;
+		_bridgeAaBuiltActive = false;
 		if (_shaders.TryGetValue("ElmoLounge/BridgePostBloom", out var value) && value != null && _bloomPyramidRts[0] != null && _bloomPyramidRts[6] != null)
 		{
 			for (int i = 0; i < _bloomMaterials.Count; i++)
@@ -9184,7 +9447,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 			Material material7 = CreateConfiguredBloomPassMat(value, "Bloom_Up2", renderTexture2, renderTexture5, renderTexture7.width, renderTexture7.height, new Vector4(0f, 0f, 1.35f, 0.82f));
 			Material material8 = CreateConfiguredBloomPassMat(value, "Bloom_Up1", renderTexture7, renderTexture4, renderTexture8.width, renderTexture8.height, new Vector4(0f, 0f, 1.35f, 0.78f));
 			Material material9 = CreateConfiguredBloomPassMat(value, "Bloom_Up0", renderTexture8, renderTexture3, renderTexture9.width, renderTexture9.height, new Vector4(0f, 0f, 1.3f, 0.75f));
-			Material material10 = CreateConfiguredBloomPassMat(value, "Bloom_CompositeOpaque", stageRenderTexture, renderTexture9, StageDisplayTexture.width, StageDisplayTexture.height, new Vector4(0.94f, 0.08f, 1f, 0.24f));
+			Material material10 = CreateConfiguredBloomPassMat(value, "Bloom_CompositeOpaque", stageRenderTexture, renderTexture9, compositeTarget.width, compositeTarget.height, new Vector4(0.94f, 0.08f, 1f, 0.24f));
 			_afterEverythingCmd.SetRenderTarget(new RenderTargetIdentifier(renderTexture3));
 			_afterEverythingCmd.DrawMesh(_alphaSealQuadMesh, Matrix4x4.identity, material, 0, 0);
 			_afterEverythingCmd.SetRenderTarget(new RenderTargetIdentifier(renderTexture4));
@@ -9203,13 +9466,18 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 			_afterEverythingCmd.DrawMesh(_alphaSealQuadMesh, Matrix4x4.identity, material8, 0, 2);
 			_afterEverythingCmd.SetRenderTarget(new RenderTargetIdentifier(renderTexture9));
 			_afterEverythingCmd.DrawMesh(_alphaSealQuadMesh, Matrix4x4.identity, material9, 0, 2);
-			_afterEverythingCmd.SetRenderTarget(new RenderTargetIdentifier(StageDisplayTexture));
+			_afterEverythingCmd.SetRenderTarget(new RenderTargetIdentifier(compositeTarget));
 			_afterEverythingCmd.DrawMesh(_alphaSealQuadMesh, Matrix4x4.identity, material10, 0, 3);
 			if (_projectionMultiply != null)
 			{
 				_afterEverythingCmd.DrawMesh(_alphaSealQuadMesh, Matrix4x4.identity, _projectionMultiply, 0, 2);
 			}
 			RecordOpticScatter();
+			if (useBridgeAa)
+			{
+				_bridgeAaBuiltActive = RecordBridgeAntiAliasingPass(_afterEverythingCmd, preAaRt, StageDisplayTexture);
+				_afterEverythingCmd.SetViewProjectionMatrices(Matrix4x4.identity, proj);
+			}
 			if (_frostedBlurRts[0] != null && _frostedBlurRts[1] != null && _frostedBlurRts[2] != null)
 			{
 				RenderTexture renderTexture10 = _frostedBlurRts[0];
@@ -9224,6 +9492,10 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 				_afterEverythingCmd.DrawMesh(_alphaSealQuadMesh, Matrix4x4.identity, material12, 0, 1);
 				_afterEverythingCmd.SetRenderTarget(new RenderTargetIdentifier(renderTexture12));
 				_afterEverythingCmd.DrawMesh(_alphaSealQuadMesh, Matrix4x4.identity, material13, 0, 1);
+			}
+			if (retiredPreAaRt != null && !ReferenceEquals(retiredPreAaRt, _stagePreAaRt))
+			{
+				DestroyRtSafely(retiredPreAaRt);
 			}
 			return;
 		}
@@ -9248,13 +9520,21 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 			}
 		}
 		RenderTargetIdentifier source = new RenderTargetIdentifier(StageRenderTexture);
-		RenderTargetIdentifier renderTargetIdentifier = new RenderTargetIdentifier(StageDisplayTexture);
+		RenderTargetIdentifier renderTargetIdentifier = new RenderTargetIdentifier(compositeTarget);
 		_afterEverythingCmd.Blit(source, renderTargetIdentifier);
 		if (_alphaSealMat != null && _alphaSealQuadMesh != null)
 		{
 			_afterEverythingCmd.SetRenderTarget(renderTargetIdentifier);
 			_afterEverythingCmd.SetViewProjectionMatrices(Matrix4x4.identity, Matrix4x4.Ortho(-1f, 1f, -1f, 1f, -1f, 1f));
 			_afterEverythingCmd.DrawMesh(_alphaSealQuadMesh, Matrix4x4.identity, _alphaSealMat, 0, 0);
+		}
+		if (useBridgeAa)
+		{
+			_bridgeAaBuiltActive = RecordBridgeAntiAliasingPass(_afterEverythingCmd, preAaRt, StageDisplayTexture);
+		}
+		if (retiredPreAaRt != null && !ReferenceEquals(retiredPreAaRt, _stagePreAaRt))
+		{
+			DestroyRtSafely(retiredPreAaRt);
 		}
 	}
 
@@ -10103,10 +10383,14 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 		{
 			if (!flag3 || !IsLegacyTableEffect(list[i]))
 			{
-				ParticleSystem particleSystem = BridgeVfxBuilder.SpawnVfx(gameObject3.transform, list[i], array, GetOrLoadTexture, _softParticleTex, _whiteTex, _midGreyTex, value2, value3, _materials, position2);
-				if (particleSystem != null)
+				try
 				{
-					_vfxParticles.Add(particleSystem);
+					var emitter = BridgeVfxBuilder.SpawnVfx(gameObject3.transform, list[i], array, GetOrLoadTexture, _softParticleTex, _whiteTex, _midGreyTex, value2, value3, _materials, position2, ref _localCardQuad);
+					if (emitter) _vfxParticles.Add(emitter);
+				}
+				catch (Exception ex)
+				{
+					_log?.LogWarning("[Bridge] Skipped effect " + list[i]?.Name + " (" + ex.Message + ")");
 				}
 			}
 		}
@@ -10255,9 +10539,18 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 		}
 	}
 
+	private void StopBridgeParticles()
+	{
+		foreach (var system in _vfxParticles)
+		{
+			if (system) system.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+		}
+	}
+
 	public void ReleaseForRaid()
 	{
 		DropFace();
+		StopBridgeParticles();
 		if ((bool)StageCamera && StageCamera.enabled)
 		{
 			StageCamera.enabled = false;
@@ -10444,6 +10737,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 			{
 				_piPerfInit = type.GetProperty("Initialized", BindingFlags.Static | BindingFlags.Public);
 				_piPerfGen = type.GetProperty("Generation", BindingFlags.Static | BindingFlags.Public);
+				_piResolvedTier = type.GetProperty("ResolvedTier", BindingFlags.Static | BindingFlags.Public);
 				_piStageMaxPixels = type.GetProperty("StageMaxPixels", BindingFlags.Static | BindingFlags.Public);
 				_piStageMinScale = type.GetProperty("StageMinScale", BindingFlags.Static | BindingFlags.Public);
 				_piStageMaxScale = type.GetProperty("StageMaxScale", BindingFlags.Static | BindingFlags.Public);
@@ -10465,6 +10759,14 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 				int num = ((_piPerfGen != null) ? ((int)_piPerfGen.GetValue(null, null)) : 0);
 				if (num != _cachedPerfGen || _cachedPerfGen < 0)
 				{
+					if (_piResolvedTier != null)
+					{
+						object tierVal = _piResolvedTier.GetValue(null, null);
+						if (tierVal != null)
+						{
+							_cachedResolvedTier = Convert.ToInt32(tierVal);
+						}
+					}
 					if (_piStageMaxPixels != null)
 					{
 						_cachedStageMaxPixels = (float)_piStageMaxPixels.GetValue(null, null);
@@ -10497,33 +10799,92 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 		return false;
 	}
 
-	private static void ReadStageBudget(out float budget, out float minScale, out float maxScale)
+	private void ReadStageBudget(out float budget, out float minScale, out float maxScale, int displayW, int displayH)
 	{
-		if (IsPerfProfileReady() && _piStageMaxPixels != null && _piStageMinScale != null && _piStageMaxScale != null)
+		bool perfReady = IsPerfProfileReady() && _piStageMaxPixels != null && _piStageMinScale != null && _piStageMaxScale != null;
+		if (perfReady)
 		{
 			budget = _cachedStageMaxPixels;
 			minScale = _cachedStageMinScale;
 			maxScale = _cachedStageMaxScale;
-			return;
-		}
-		int graphicsMemorySize = SystemInfo.graphicsMemorySize;
-		if (graphicsMemorySize >= 15000 && (Screen.width >= 3200 || Screen.height >= 1800))
-		{
-			budget = 8294400f;
-			minScale = 1f;
-			maxScale = 1.5f;
-		}
-		else if (graphicsMemorySize >= 11264)
-		{
-			budget = 3686400f;
-			minScale = 0.75f;
-			maxScale = 1f;
 		}
 		else
 		{
-			budget = 2073600f;
-			minScale = 0.5f;
-			maxScale = 1f;
+			int graphicsMemorySize = SystemInfo.graphicsMemorySize;
+			if (graphicsMemorySize >= 15000 && (Screen.width >= 3200 || Screen.height >= 1800))
+			{
+				budget = 8294400f;
+				minScale = 1f;
+				maxScale = 1.5f;
+			}
+			else if (graphicsMemorySize >= 11264)
+			{
+				budget = 3686400f;
+				minScale = 0.75f;
+				maxScale = 1f;
+			}
+			else
+			{
+				budget = 2073600f;
+				minScale = 0.5f;
+				maxScale = 1f;
+			}
+		}
+		if (Plugin.CfgBridgeHighTierSupersampling == null || Plugin.CfgBridgeHighTierSupersampling.Value)
+		{
+			bool upgraded = false;
+			if (perfReady && _cachedResolvedTier > 0)
+			{
+				if (_cachedResolvedTier == 4)
+				{
+					if (budget < 12960000f) { budget = 12960000f; upgraded = true; }
+					if (maxScale < 1.25f) { maxScale = 1.25f; upgraded = true; }
+				}
+				else if (_cachedResolvedTier == 3)
+				{
+					if (budget < 5760000f) { budget = 5760000f; upgraded = true; }
+					if (maxScale < 1.25f) { maxScale = 1.25f; upgraded = true; }
+				}
+			}
+			else
+			{
+				if (Mathf.Approximately(budget, 8294400f))
+				{
+					budget = 12960000f;
+					if (maxScale < 1.25f) maxScale = 1.25f;
+					upgraded = true;
+				}
+				else if (Mathf.Approximately(budget, 3686400f))
+				{
+					budget = 5760000f;
+					if (maxScale < 1.25f) maxScale = 1.25f;
+					upgraded = true;
+				}
+			}
+			if (upgraded && !_bridgeSsaaLogged)
+			{
+				_bridgeSsaaLogged = true;
+				_log?.LogInfo($"[ElmoMainMenu] Bridge high-tier SSAA active: StageMaxPixels={budget:F0}, maxScale={maxScale:F2}.");
+			}
+		}
+		int maxTex = SystemInfo.maxTextureSize;
+		if (maxTex > 0 && displayW > 0 && displayH > 0 && budget > 0f)
+		{
+			float hardCap = Mathf.Min((float)maxTex / (float)Mathf.Max(displayW, displayH), Mathf.Sqrt(budget / ((float)displayW * (float)displayH)));
+			long maxPx = (long)Math.Floor(budget);
+			for (int step = 0; step < 4 && hardCap > 0.05f; step++)
+			{
+				int rw = Mathf.RoundToInt((float)displayW * hardCap);
+				int rh = Mathf.RoundToInt((float)displayH * hardCap);
+				if (rw <= maxTex && rh <= maxTex && (long)rw * (long)rh <= maxPx)
+				{
+					break;
+				}
+				hardCap -= 0.0005f;
+			}
+			if (maxScale > hardCap) maxScale = hardCap;
+			if (minScale > hardCap) minScale = hardCap;
+			if (minScale > maxScale) minScale = maxScale;
 		}
 	}
 
@@ -10565,6 +10926,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 				ApplyStandingPose();
 			}
 			ApplyAdjutantGaze();
+			PlaceStrands(_adjutantActor);
 			if (!ResidentMotionEnabled || _adjutantActor?.Resident == null)
 			{
 				SettleHangingPanels();
@@ -10791,6 +11153,22 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 				return array;
 			}
 			object obj2 = _daType.GetField("catalog", BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(obj);
+			// Use the same enabled slots and profile choices as the wardrobe preview.
+			var readSeats = _daType.GetMethod("GetRequestedEscortIds", AllFlags, null, Type.EmptyTypes, null);
+			if (readSeats != null)
+			{
+				if (!(readSeats.Invoke(obj, null) is string[] requested) || requested.Length != array.Length) return array;
+				for (int slot = 0; slot < array.Length; slot++)
+				{
+					array[slot] = DollChoice(obj2, requested[slot], out var actorData);
+					if (!string.IsNullOrEmpty(array[slot]))
+					{
+						charNames[slot] = actorData?.GetType().GetField("name", AllFlags)?.GetValue(actorData) as string ?? array[slot];
+					}
+				}
+				return array;
+			}
+			// Older wardrobe builds expose only the individual settings and assignments.
 			object obj3 = _daType.GetProperty("Assignments", BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(obj) ?? _daType.GetField("assignments", BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(obj);
 			bool flag = true;
 			MethodInfo methodInfo = null;
@@ -10947,6 +11325,7 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 				spawnedDollActor.Joints = array2;
 				spawnedDollActor.JointIndex = dictionary3;
 				spawnedDollActor.Sight = BindAdjutantGaze(gameObject.transform, array2, dictionary3);
+				BindLook(spawnedDollActor);
 				spawnedDollActor.Stance = BindStandingPose(spawnedDollActor, array2, dictionary3);
 			}
 			object obj6 = type2.GetProperty("OriginalLibrary", BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(obj3) ?? type2.GetField("originalLibrary", BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(obj3);
@@ -11422,6 +11801,13 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 	private void OnDestroy()
 	{
 		DropFace();
+		StopBridgeParticles();
+		_vfxParticles.Clear();
+		if (_localCardQuad)
+		{
+			UnityEngine.Object.Destroy(_localCardQuad);
+			_localCardQuad = null;
+		}
 		if ((bool)StageCamera)
 		{
 			StageCamera.enabled = false;
@@ -11460,6 +11846,19 @@ internal sealed class BridgeSceneStage : MonoBehaviour
 			_alphaSealQuadMesh = null;
 		}
 		ReleaseBloomPyramidResources();
+		if (_bridgeAaMaterial != null)
+		{
+			UnityEngine.Object.Destroy(_bridgeAaMaterial);
+			_bridgeAaMaterial = null;
+		}
+		if (_bridgeAaTriangle != null)
+		{
+			UnityEngine.Object.Destroy(_bridgeAaTriangle);
+			_bridgeAaTriangle = null;
+		}
+		_bridgeAaProps = null;
+		_bridgeAaShader = null;
+		_bridgeAaShaderProbed = false;
 		if (_bridgeProbeCubemap != null)
 		{
 			_bridgeProbeCubemap.Release();

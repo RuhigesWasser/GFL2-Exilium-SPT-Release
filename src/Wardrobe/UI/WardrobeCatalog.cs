@@ -218,6 +218,8 @@ namespace Gfl2.Destroyer
         internal static string DescribeFootwear(string footwear)
         {
             if (string.IsNullOrEmpty(footwear)) return "随衣装默认";
+            var profile = CharacterAudio.TryDescribeFootwearProfile(footwear);
+            if (!string.IsNullOrEmpty(profile)) return profile;
             switch (footwear)
             {
                 case "Heels": return "高跟鞋";

@@ -108,7 +108,7 @@ internal static class BridgeNavigation
 		}
 	}
 
-	internal static void Open(MenuScreen menu, EMenuType destination, bool refit = false, bool tasks = false)
+	internal static void Open(MenuScreen menu, EMenuType destination, bool refit = false, EInventoryTab stashTab = EInventoryTab.Unchanged)
 	{
 		if (BridgeInput.Held || !Plugin.IsBridgeActive || !OwnsMenu(menu) || _dispatching || _lastDispatch == Time.frameCount)
 		{
@@ -121,9 +121,9 @@ internal static class BridgeNavigation
 		{
 			if (destination == EMenuType.Player)
 			{
-				if (tasks && _hooked)
+				if (_hooked && (stashTab == EInventoryTab.Gear || stashTab == EInventoryTab.Notes || stashTab == EInventoryTab.Skills))
 				{
-					_request = new PendingTab(null, EInventoryTab.Notes)
+					_request = new PendingTab(null, stashTab)
 					{
 						ForceTab = true
 					};
@@ -206,7 +206,10 @@ internal static class BridgeNavigation
 				return;
 			}
 			_request = null;
-			if (Plugin.CfgEnableOverhaul.Value && !inventoryScreenController.InRaid && !inventoryScreenController.IsInventoryBlocked && inventoryScreenController == EftScreenManager.Instance.CurrentScreenController && (__0 == EInventoryTab.Gear || __0 == EInventoryTab.Unchanged))
+			// Show substitutes LastSelectedTab before calling ShowWithTab. An explicit
+			// native shortcut must win even if the last page was Skills, Map, etc.
+			if (Plugin.CfgEnableOverhaul.Value && !inventoryScreenController.InRaid && !inventoryScreenController.IsInventoryBlocked && inventoryScreenController == EftScreenManager.Instance.CurrentScreenController &&
+				(request.Assembly == null || __0 == EInventoryTab.Gear || __0 == EInventoryTab.Unchanged))
 			{
 				IReadOnlyDictionary<EInventoryTab, Tab> tabDictionary = __instance._tabDictionary;
 				if (tabDictionary == null || !tabDictionary.TryGetValue(request.Key, out var value) || value == null || !value.isActiveAndEnabled || !value.Interactable || (request.Assembly != null && (!(TabController.GetValue(value) is ITabController tabController) || tabController.GetType().Assembly != request.Assembly)))

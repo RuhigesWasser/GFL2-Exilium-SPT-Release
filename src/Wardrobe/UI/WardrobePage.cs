@@ -917,7 +917,7 @@ internal sealed partial class WardrobePage : IDisposable
 		["OnDeath"] = new TriggerMeta(144, "injury", "战损退场", "力战倒下退出战斗")
 	};
 
-	private static readonly (string Key, string Title)[] AuditionCategories = new(string, string)[11]
+	private static readonly (string Key, string Title)[] AuditionCategories = new(string, string)[]
 	{
 		("all", "全部"),
 		("daily", "日常与指令"),
@@ -1023,9 +1023,11 @@ internal sealed partial class WardrobePage : IDisposable
 	{
 		get
 		{
-			if (screenState == RefitScreen.L2_DollHub && loungeChoice != null && committedHubChoice != null)
+			if (screenState == RefitScreen.L2_DollHub && loungeChoice != null)
 			{
-				return !string.Equals(loungeChoice.Id, committedHubChoice.Id, StringComparison.Ordinal);
+				if (activeSlotKey == WardrobeAssignments.RemotePlayer)
+					return !string.Equals(loungeChoice.Id, plugin.Assignments.GetRawRule(activeSlotKey), StringComparison.Ordinal);
+				return committedHubChoice != null && !string.Equals(loungeChoice.Id, committedHubChoice.Id, StringComparison.Ordinal);
 			}
 			return false;
 		}
@@ -2218,15 +2220,32 @@ internal sealed partial class WardrobePage : IDisposable
 		pickerStaggerElapsed = 0f;
 		float num = 1156f;
 		RectTransform rectTransform = LockerDraw.Chamfer(area, "PickerDispatchBar", 26f, 16f, num, 42f, LockerDraw.C(18, 23, 33, 228), LockerDraw.C(11, 14, 21, 240), LockerDraw.C(90, 106, 134, 96), 6f, 5f).rectTransform;
-		string value = ((activeSlotKey == "self") ? "BAY-00 // COMMAND LEAD" : ((activeSlotKey == "self.scav") ? "SCAV // COVERT OPS" : ("BAY-0" + activeSlotKey.Replace("escort.", "") + " // ESCORT SLOT")));
+		bool remote = activeSlotKey == WardrobeAssignments.RemotePlayer;
+		string value = remote ? "CO-OP // TEAMMATES" : ((activeSlotKey == "self") ? "BAY-00 // COMMAND LEAD" : ((activeSlotKey == "self.scav") ? "SCAV // COVERT OPS" : ("BAY-0" + activeSlotKey.Replace("escort.", "") + " // ESCORT SLOT")));
 		RectTransform rectTransform2 = LockerDraw.Chamfer(rectTransform, "BayChip", 10f, 8f, 168f, 26f, LockerDraw.C(48, 28, 16), LockerDraw.C(28, 16, 10), LockerDraw.Accent, 4f, 4f).rectTransform;
 		V5Label(rectTransform2, "Code", value, 6f, 0f, 156f, 26f, 10, LockerDraw.AccentBright, TextAnchor.MiddleCenter, bold: true, tech: true);
 		WardrobeChoice wardrobeChoice = ResolveCurrentEquippedChoiceForSlot(activeSlotKey);
 		string text = ((wardrobeChoice?.Character != null) ? wardrobeChoice.Character.name : "未指派");
 		string value2 = ExiliumLanguage.Choice("正在调配：","Assign: ") + ExiliumLanguage.Display(DescribeSlotDisplayName(activeSlotKey)) + ExiliumLanguage.Choice("（当前在岗："," (Current: ") + ExiliumLanguage.Display(text) + ExiliumLanguage.Choice("）",")");
-		V5Label(rectTransform, "TargetDesc", value2, 190f, 0f, 428f, 42f, 13, LockerDraw.Ink, TextAnchor.MiddleLeft, bold: true);
+		if (remote)
+		{
+			value2 = wardrobeChoice != null ? ExiliumLanguage.Choice("指定：", "Co-op: ") + ExiliumLanguage.Display(text)
+				: plugin.Assignments.GetRawRule(activeSlotKey) == WardrobeAssignments.Original
+					? ExiliumLanguage.Choice("当前：原版外观", "Current: Original")
+					: ExiliumLanguage.Choice("当前：同步队友", "Current: Synced");
+			ConsoleButton(rectTransform, "CoopSync", "secondary", 368f, 5f, 78f, 32f, null,
+				ExiliumLanguage.Choice("同步少前", "Sync"), () => SetRemoteMode(WardrobeAssignments.SyncPmc), 13);
+			ConsoleButton(rectTransform, "CoopOriginal", "secondary", 452f, 5f, 78f, 32f, null,
+				ExiliumLanguage.Choice("原版外观", "Original"), () => SetRemoteMode(WardrobeAssignments.Original), 13);
+			ConsoleButton(rectTransform, "CoopOutfit", "secondary", 536f, 5f, 78f, 32f, null,
+				ExiliumLanguage.Choice("更换衣装", "Outfit"), () =>
+				{
+					if (RemotePickerReady && CanDispatchSearchChoice && loungeChoice != null && !loungeChoice.Character.selfOnly)
+						OpenDollHub(activeSlotKey, loungeChoice, DollHubTab.Outfit, RefitScreen.L2_CharPicker);
+				}, 13);
+		}
+		V5Label(rectTransform, "TargetDesc", value2, 190f, 0f, remote ? 170f : 428f, 42f, 13, LockerDraw.Ink, TextAnchor.MiddleLeft, bold: true);
 		BuildDollSearch(rectTransform, 626f, 5f, 240f, RefreshFriendlyDollSearch, PreviewSinglePickerResult);
-		pickerScopeValueLabel = V5Label(rectTransform, "ScopeVal", "检索范围：全部所属小队", 876f, 0f, 266f, 42f, 12, LockerDraw.C(196, 208, 226), TextAnchor.MiddleRight, bold: true);
 		float num2 = 70f;
 		float num3 = 800f - num2 - 18f;
 		RectTransform rectTransform3 = LockerDraw.Chamfer(area, "PickerFramelessSpine", 26f, num2, 264f, num3, LockerDraw.C(12, 16, 23, 242), LockerDraw.C(8, 11, 16, 248), LockerDraw.C(168, 184, 208, 30), 6f, 6f, 1f, LockerDraw.Accent).rectTransform;
@@ -2238,7 +2257,7 @@ internal sealed partial class WardrobePage : IDisposable
 			pickerGiantCrestRaw = ContainRaw(rectTransform3, "GiantCrestAnchor", texture2D, -24f, num3 - 224f, 224f, 224f, new Color(1f, 1f, 1f, 0.065f));
 		}
 		pickerSquadScroll = new LockerList(rectTransform3, "SpineScroll", 0f, 4f, 262f, num3 - 30f);
-		V5Label(rectTransform3, "SpineFoot", "滚轮切换全部所属编制", 12f, num3 - 22f, 240f, 18f, 10, LockerDraw.C(110, 124, 146), TextAnchor.MiddleLeft, bold: false, tech: false, 0);
+		BuildPickerMotionControls(rectTransform, rectTransform3, num3);
 		BuildFramelessPickerSpineRows();
 		float num4 = 314f;
 		float w = 1182f - num4;
@@ -2518,7 +2537,7 @@ internal sealed partial class WardrobePage : IDisposable
 
 	private void OnPickerCardClickedV5(WardrobeCharacter ch, WardrobeSkin preferredSkin)
 	{
-		if (ch == null)
+		if (!PickerPageReady || pickerPreviewPending || ch == null)
 		{
 			return;
 		}
@@ -2527,21 +2546,11 @@ internal sealed partial class WardrobePage : IDisposable
 			ConfirmCharacterPickerDispatch();
 			return;
 		}
+		if (preferredSkin == null && (ch.skins == null || ch.skins.Length == 0)) return;
+		if (!TryPickerPreview(FirstVariantChoice(ch, preferredSkin ?? ch.skins[0]))) return;
 		PlayUiSfx(ElmoSfx.PickerTick, 0.74f);
-		WardrobeChoice wardrobeChoice = FirstVariantChoice(ch, preferredSkin ?? ch.skins[0]);
-		if (wardrobeChoice != null)
-		{
-			loungeChoice = wardrobeChoice;
-			try
-			{
-				plugin.PreviewWardrobeChoice(wardrobeChoice.Id);
-			}
-			catch
-			{
-			}
-			SyncPickerCardSelectionVisualsV5();
-			RefreshTopGantryState();
-		}
+		SyncPickerCardSelectionVisualsV5();
+		RefreshTopGantryState();
 	}
 
 	private void SyncPickerCardSelectionVisualsV5()
@@ -2576,7 +2585,7 @@ internal sealed partial class WardrobePage : IDisposable
 
 	private void ConfirmCharacterPickerDispatch()
 	{
-		if (loungeChoice != null && CanDispatchSearchChoice)
+		if (PickerPageReady && loungeChoice != null && CanDispatchSearchChoice)
 		{
 			WardrobeChoice choice = loungeChoice;
 			string slotKey = activeSlotKey;
@@ -2584,7 +2593,7 @@ internal sealed partial class WardrobePage : IDisposable
 			bool allowSelfOnly = activeSlotKey == "self" || activeSlotKey == "self.scav";
 			ApplyChoiceToSlot(activeSlotKey, loungeChoice, allowSelfOnly);
 			ReturnToFriendlyL1();
-			TriggerRefitSlotOrSortieVoice(slotKey, choice);
+			if (slotKey != WardrobeAssignments.RemotePlayer) TriggerRefitSlotOrSortieVoice(slotKey, choice);
 		}
 	}
 
@@ -5478,6 +5487,9 @@ internal sealed partial class WardrobePage : IDisposable
 
 	private static readonly string[] VoiceTabs = { "All", "Daily", "Combat", "Loot", "Injury", "Rescue", "Partner", "Squad", "Refit", "Original", "Radio" };
 
+	private static string DossierVoiceHint =>
+		ExiliumLanguage.Choice("支持日常指令、接敌交战、搜撤受创、互救陪伴与小队协同全收录回放","Browse orders, combat, extraction, injury, rescue and squad dialogue.");
+
     private void PopulateDossierFramelessVoiceRail(RectTransform rail, float w, float h, WardrobeChoice choice)
 	{
 		LockerDraw.Clear(rail);
@@ -5487,7 +5499,7 @@ internal sealed partial class WardrobePage : IDisposable
 		IReadOnlyList<AuditionPlayItem> allItems = GetAuditionItemsForChoice(choice, hostileMode: false, out modeNote);
 		List<(string, string)> list = new List<(string, string)>(8);
 		bool english = ExiliumLanguage.Active;
-        string[] array = english ? VoiceTabs : new[] { "全部", "日常", "交战", "搜撤", "受创", "互救", "陪伴", "协同", "整备", "原声", "电台" };
+        string[] array = english ? VoiceTabs : new[] { "全部", "日常", "交战", "搜撤", "受创", "互救", "陪伴", "协同", "整备", "原声", "电台", "中文" };
         for (int i = 0; i < AuditionCategories.Length; i++)
 		{
 			string ck = AuditionCategories[i].Key;
@@ -5531,13 +5543,13 @@ internal sealed partial class WardrobePage : IDisposable
 			}
 			IReadOnlyList<AuditionPlayItem> source = readOnlyList2;
 			List<AuditionPlayItem> list2 = source.Where((AuditionPlayItem it) => it.AudioReady && (dossierVoiceCategory != "all" || !IsArchiveExtra(it))).ToList();
-			List<AuditionPlayItem> list3 = ((list2.Count > 0) ? list2 : source.ToList());
+			List<AuditionPlayItem> list3 = list2.Count > 0 ? list2 : source.ToList();
 			if (list3.Count > 0)
 			{
 				ToggleAuditionItemPlayback(list3[UnityEngine.Random.Range(0, list3.Count)]);
 			}
 		});
-		dossierNowTrackLyric = V5Label(parent, "TrackLyric", ExiliumLanguage.Choice("支持日常指令、接敌交战、搜撤受创、互救陪伴与小队协同全收录回放","Browse orders, combat, extraction, injury, rescue and squad dialogue."), 34f, 44f, w - 48f, 22f, 11, LockerDraw.C(94, 75, 56), TextAnchor.MiddleLeft, bold: false, tech: false, 2);
+		dossierNowTrackLyric = V5Label(parent, "TrackLyric", DossierVoiceHint, 34f, 44f, w - 48f, 22f, 11, LockerDraw.C(94, 75, 56), TextAnchor.MiddleLeft, bold: false, tech: false, 2);
 		if (english)
         {
             dossierNowTrackLyric.horizontalOverflow = HorizontalWrapMode.Wrap;
@@ -5722,7 +5734,7 @@ internal sealed partial class WardrobePage : IDisposable
         }
         if (dossierNowTrackLyric != null)
         {
-            dossierNowTrackLyric.text = ((!string.IsNullOrEmpty(auditionCurrentSubtitle)) ? auditionCurrentSubtitle : ExiliumLanguage.Choice("支持日常指令、接敌交战、搜撤受创、互救陪伴与小队协同全收录回放","Browse orders, combat, extraction, injury, rescue and squad dialogue."));
+            dossierNowTrackLyric.text = !string.IsNullOrEmpty(auditionCurrentSubtitle) ? auditionCurrentSubtitle : DossierVoiceHint;
 		}
 	}
 
@@ -6208,7 +6220,7 @@ case RefitScreen.L2_Signature: label="◁ 返回"; textCol=Ink; label2=Signature
 			label = "◁ 返回";
 			textCol = LockerDraw.C(232, 236, 244);
 			string text = ((loungeChoice?.Character != null) ? loungeChoice.Character.name : "人形");
-			label2 = CanDispatchSearchChoice ? ExiliumLanguage.Choice("确认派遣 · ","Assign ") + ExiliumLanguage.Display(text)
+			label2 = CanDispatchSearchChoice ? (activeSlotKey == WardrobeAssignments.RemotePlayer ? ExiliumLanguage.Choice("指定外观 · ", "Use ") : ExiliumLanguage.Choice("确认派遣 · ","Assign ")) + ExiliumLanguage.Display(text)
 				: ExiliumLanguage.Choice("请选择人形", "Select a Doll");
 			textCol2 = LockerDraw.C(byte.MaxValue, 244, 230);
 			glowCol2 = new Color(0.95f, 0.44f, 0.12f, 0.28f);
@@ -6335,7 +6347,7 @@ case RefitScreen.L2_Signature: label="◁ 返回"; textCol=Ink; label2=Signature
 case RefitScreen.L2_Signature: GuardLeaveCurrentScreen(ReturnToFriendlyL1); break;
 
 		case RefitScreen.L1_Friendly:
-			CycleRemoteCoopSyncMode();
+			OpenCharacterPicker(WardrobeAssignments.RemotePlayer);
 			break;
 		case RefitScreen.L2_CharPicker:
 			ReturnToFriendlyL1();
@@ -6436,30 +6448,14 @@ case RefitScreen.L2_Signature: if (!SignatureDirty || SaveSignature()) ReturnToF
 		}
 	}
 
-	private void CycleRemoteCoopSyncMode()
+	private bool RemotePickerReady => PickerPageReady &&
+		activeSlotKey == WardrobeAssignments.RemotePlayer && !pickerPreviewPending;
+
+	private void SetRemoteMode(string mode)
 	{
-		string rawRule = plugin.Assignments.GetRawRule("player.remote");
-		if (string.IsNullOrEmpty(rawRule) || rawRule == "$sync_pmc")
-		{
-			WardrobeCharacter wardrobeCharacter = plugin.Catalog.PlayableCharacters.FirstOrDefault((WardrobeCharacter c) => c != null && !c.selfOnly);
-			WardrobeChoice wardrobeChoice = ((wardrobeCharacter != null) ? FirstVariantChoice(wardrobeCharacter, wardrobeCharacter.skins[0]) : plugin.Catalog.FirstPlayable);
-			if (wardrobeChoice != null)
-			{
-				plugin.Assignments.Assign("player.remote", wardrobeChoice.Id);
-				EnqueueSystemToast("联机协战", ExiliumLanguage.Choice("联机队友：指定人形 · ","Co-op: ") + ExiliumLanguage.Display(wardrobeChoice.Character.name), "可随时再次点击切换为原版或同步少前");
-			}
-		}
-		else if (rawRule != "$original")
-		{
-			plugin.Assignments.Assign("player.remote", "$original");
-			EnqueueSystemToast("联机协战", "联机队友：塔科夫原版外观", "局内联机协战队友将显示原版装备模型", "muted");
-		}
-		else
-		{
-			plugin.Assignments.Assign("player.remote", "$sync_pmc");
-			EnqueueSystemToast("联机协战", "联机队友：同步少前形象", "自动接收并渲染队友所选少前2人形穿搭", "ok");
-		}
-		RefreshTopGantryState();
+		if (!RemotePickerReady) return;
+		plugin.Assignments.Assign(WardrobeAssignments.RemotePlayer, mode);
+		ReturnToFriendlyL1();
 	}
 
 	private void GuardLeaveCurrentScreen(Action nextAction)
@@ -8356,11 +8352,7 @@ case RefitScreen.L2_Signature: BuildSignatureScreen(activeScreenPane); break;
 
 	private static bool IsArchiveExtra(AuditionPlayItem item)
 	{
-		if (item.Category != "voice")
-		{
-			return item.Category == "radio";
-		}
-		return true;
+		return item.Category == "voice" || item.Category == "radio";
 	}
 
 	private bool IsAuditionItemCurrentlyPlaying(string itemId)
@@ -8596,7 +8588,8 @@ case RefitScreen.L2_Signature: BuildSignatureScreen(activeScreenPane); break;
 		}
 		if (auditionNowSubText != null)
 		{
-			auditionNowSubText.text = ((!string.IsNullOrEmpty(auditionCurrentSubtitle)) ? ("「" + auditionCurrentSubtitle + "」") : ExiliumLanguage.Choice("已按作战情境、战地互救、独处铭契与小队协同分类归档，战局内自动触发","Combat, rescue, companion and squad lines play automatically in raids."));
+			auditionNowSubText.text = !string.IsNullOrEmpty(auditionCurrentSubtitle) ? "「" + auditionCurrentSubtitle + "」" :
+				ExiliumLanguage.Choice("已按作战情境、战地互救、独处铭契与小队协同分类归档，战局内自动触发","Combat, rescue, companion and squad lines play automatically in raids.");
 			auditionNowSubText.color = ((!string.IsNullOrEmpty(auditionCurrentSubtitle)) ? LockerDraw.Ink : LockerDraw.Muted);
 		}
 	}
@@ -9082,7 +9075,7 @@ case RefitScreen.L2_Signature: BuildSignatureScreen(activeScreenPane); break;
 			filteredAuditionItems = cachedAuditionItems;
 		}
 		List<AuditionPlayItem> list = filteredAuditionItems.Where((AuditionPlayItem x) => x.AudioReady && (auditionCategory != "all" || !IsArchiveExtra(x))).ToList();
-		List<AuditionPlayItem> list2 = ((list.Count > 0) ? list : filteredAuditionItems);
+		List<AuditionPlayItem> list2 = list.Count > 0 ? list : filteredAuditionItems.ToList();
 		if (list2.Count == 0)
 		{
 			Notify("当前角色暂无可鉴赏的语音条目");

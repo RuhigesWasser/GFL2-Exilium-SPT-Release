@@ -34,9 +34,11 @@ namespace Gfl2.Destroyer
                 {
                     using (var gb = mesh.GetVertexBuffer(stream))
                     {
-                        if (gb == null) return null;
+                        if (gb == null || !gb.IsValid()) return null;
                         stride = gb.stride;
-                        raw = new byte[gb.count * stride];
+                        int gbCount = gb.count;
+                        if (stride <= 0 || gbCount <= 0) return null;
+                        raw = new byte[checked(gbCount * stride)];
                         gb.GetData(raw);
                     }
                     break;
@@ -82,8 +84,11 @@ namespace Gfl2.Destroyer
                 {
                     using (var ib = mesh.GetIndexBuffer())
                     {
-                        if (ib == null) return null;
-                        raw = new byte[ib.count * ib.stride];
+                        if (ib == null || !ib.IsValid()) return null;
+                        int ibCount = ib.count;
+                        int ibStride = ib.stride;
+                        if (ibCount <= 0 || ibStride <= 0) return null;
+                        raw = new byte[checked(ibCount * ibStride)];
                         ib.GetData(raw);
                     }
                     break;
@@ -155,9 +160,11 @@ namespace Gfl2.Destroyer
                 {
                     using (var gbI = mesh.GetVertexBuffer(iStream))
                     {
-                        if (gbI == null) return null;
+                        if (gbI == null || !gbI.IsValid()) return null;
                         iStride = gbI.stride;
-                        iRaw = new byte[gbI.count * iStride];
+                        int ic = gbI.count;
+                        if (iStride <= 0 || ic <= 0) return null;
+                        iRaw = new byte[checked(ic * iStride)];
                         gbI.GetData(iRaw);
                     }
                     if (wStream == iStream)
@@ -169,9 +176,11 @@ namespace Gfl2.Destroyer
                     {
                         using (var gbW = mesh.GetVertexBuffer(wStream))
                         {
-                            if (gbW == null) return null;
+                            if (gbW == null || !gbW.IsValid()) return null;
                             wStride = gbW.stride;
-                            wRaw = new byte[gbW.count * wStride];
+                            int wc = gbW.count;
+                            if (wStride <= 0 || wc <= 0) return null;
+                            wRaw = new byte[checked(wc * wStride)];
                             gbW.GetData(wRaw);
                         }
                     }

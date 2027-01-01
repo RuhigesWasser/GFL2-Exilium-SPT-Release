@@ -31,45 +31,45 @@ namespace Gfl2.Destroyer
                 "Facial",
                 "EnableFacialExpressions",
                 true,
-                "总开关：启用战局与预览的动态面部表情系统（涵盖友军护航、自机第三人称/联机、心智幻化敌军）。");
+                "动态表情总开关\n总开关：启用战局与预览的动态面部表情系统（涵盖友军护航、自机第三人称/联机、心智幻化敌军）。");
 
             raidPerformance = config.Bind(
                 "Facial", "EnableLivingRaidFaces", true,
-                "战局内使用角色自己的少前 2 表情动画，随注意力、动作和说话节奏变化。关闭可切回旧版战局表情。预览和试演沿用原逻辑。");
+                "战局动态表情\n战局内使用角色自己的少前 2 表情动画，随注意力、动作和说话节奏变化。关闭可切回旧版战局表情。预览和试演沿用原逻辑。");
 
             personalRaidFaces = config.Bind(
                 "Facial", "EnablePersonalRaidFaces", true,
-                "战局内启用人形本人的表情演出、特殊眼部状态和救援反应。关闭后保留原有普通战局表情及语音口型。");
+                "人形专属表情\n战局内启用人形本人的表情演出、特殊眼部状态和救援反应。关闭后保留原有普通战局表情及语音口型。");
 
             spokenRaidFaces = config.Bind(
                 "Facial", "EnableSpokenRaidFaces", true,
-                "按战局中人形实际说的那句台词、重音和气口切换本人的表情。关闭后保留个人战局表情、特殊眼部状态、救援反应和语音口型。");
+                "说话表情\n按战局中人形实际说的那句台词、重音和气口切换本人的表情。关闭后保留个人战局表情、特殊眼部状态、救援反应和语音口型。");
 
             enableLipSync = config.Bind(
                 "Facial",
                 "EnableRaidLipSync",
                 true,
-                "启用 20Hz PCM 情感分层实时口型同步（说话时随音量与情绪张嘴，不受距离衰减影响）。");
+                "战局语音口型同步\n启用 20Hz PCM 情感分层实时口型同步（说话时随音量与情绪张嘴，不受距离衰减影响）。");
 
             enableEyeGaze = config.Bind(
                 "Facial",
                 "EnableMicroEyeGaze",
                 true,
-                "战局里根据注视对象、警戒和装填改变视线。瞄准与交火时保持前视。关闭后眼球回到原位。");
+                "眼神微动\n战局里根据注视对象、警戒和装填改变视线。瞄准与交火时保持前视。关闭后眼球回到原位。");
 
             intensityScale = config.Bind(
                 "Facial",
                 "ExpressionIntensity",
                 1.0f,
                 new ConfigDescription(
-                    "战局表情强度。默认 1.00，范围 0.25–1.35。眨眼闭合量受模型自身安全范围限制。",
+                    "表情强度\n战局表情强度。默认 1.00，范围 0.25–1.35。眨眼闭合量受模型自身安全范围限制。",
                     new AcceptableValueRange<float>(0.25f, 1.35f)));
 
             experimentalLounge = config.Bind(
                 "Facial",
                 "ExperimentalLoungeExpressions",
                 true,
-                "【实验性 · 随时可关】在整备室/休息室预览中启用语音试听/赠礼联动表情与口型（若观感违和，关闭此项立即恢复原厂静默待机）。");
+                "休息室表情测试\n【实验性 · 随时可关】在整备室/休息室预览中启用语音试听/赠礼联动表情与口型（若观感违和，关闭此项立即恢复原厂静默待机）。");
         }
     }
 }

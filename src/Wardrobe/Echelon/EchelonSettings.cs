@@ -132,7 +132,11 @@ internal static class EchelonSettings
 				configPath = Path.Combine(BepInEx.Paths.ConfigPath, "local.gfl2.echelon.json");
 				if (File.Exists(configPath))
 				{
-					EchelonConfigFile echelonConfigFile = JsonConvert.DeserializeObject<EchelonConfigFile>(File.ReadAllText(configPath));
+					var json = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(configPath));
+                    var tier = json.GetValue("DemoTier", StringComparison.OrdinalIgnoreCase);
+                    if (tier != null && (tier.Type != Newtonsoft.Json.Linq.JTokenType.Integer || tier.ToString() != "5"))
+                        tier.Replace(new Newtonsoft.Json.Linq.JValue(3));
+                    EchelonConfigFile echelonConfigFile = json.ToObject<EchelonConfigFile>();
 					if (echelonConfigFile != null)
 					{
 						if (echelonConfigFile.Version < 3)
@@ -163,12 +167,12 @@ internal static class EchelonSettings
 			{
 				data = new EchelonConfigFile();
 			}
-			if (data.Slots == null || data.Slots.Length < 4)
+			if (data.Slots == null || data.Slots.Length != 4 || Array.IndexOf(data.Slots, null) >= 0)
 			{
 				EchelonSlotConfig[] array = new EchelonSlotConfig[4];
 				for (int j = 0; j < array.Length; j++)
 				{
-					array[j] = ((data.Slots != null && j < data.Slots.Length && data.Slots[j] != null) ? data.Slots[j] : new EchelonSlotConfig());
+					array[j] = ((data.Slots != null && j < data.Slots.Length && data.Slots[j] != null) ? data.Slots[j] : new EchelonSlotConfig { DeployEnabled = false });
 				}
 				data.Slots = array;
 			}

@@ -2,6 +2,7 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/CHANGELOG-R4.md
 !/LICENSE
 !/THIRD_PARTY.md
 !/Build.ps1

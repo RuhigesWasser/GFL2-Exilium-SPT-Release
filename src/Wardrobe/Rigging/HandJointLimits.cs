@@ -376,6 +376,10 @@ namespace Gfl2.Destroyer
             void TryArc(float origin,float bend,float forward=0)
             {
                 bool baseline=origin==0 && bend==0 && forward==0;
+                // The other loss terms are nonnegative and pressure only grows.
+                // Skip unreachable winners before sampling the full glove.
+                float angleCost=(origin*origin*1.7f+bend*bend+forward*forward)*1.8e-9f;
+                if(angleCost>=best)return;
                 var turn=Quaternion.AngleAxis(forward,forwardAxis)*Quaternion.AngleAxis(origin,baseAxis);
                 var close=Quaternion.AngleAxis(bend,distalAxis);
                 var rel=start*close*mid*axis[9];
@@ -395,6 +399,7 @@ namespace Gfl2.Destroyer
                     if(point.x>0)return;
                     float d=section.BearingDistance(point);
                     pressure=Mathf.Max(pressure,d);
+                    if(!baseline && (pressure>limit || 18f*pressure*pressure+angleCost>=best))return;
                     if(pad.Weight.boneIndex0!=10)continue;
                     if(d<=-.0159f)d=Mathf.Min(d,section.SignedOverlap(point));
                     peak=Mathf.Max(peak,d);
@@ -403,8 +408,7 @@ namespace Gfl2.Destroyer
                 if(count<3)return;
                 if(baseline){initial=peak;limit=Mathf.Max(limit,pressure);}
                 float gap=Mathf.Min(0,peak+.0012f);
-                float loss=gap*gap+18f*pressure*pressure+
-                    (origin*origin*1.7f+bend*bend+forward*forward)*1.8e-9f;
+                float loss=gap*gap+18f*pressure*pressure+angleCost;
                 if(loss>=best || pressure>limit)return;
                 best=loss;bestRoot=turn;bestMid=distal;
             }
